@@ -44,10 +44,10 @@ LAUNCHAGENT_LABEL = "com.cortexx.nexusmind.local-router"
 MAX_TELEMETRY_BYTES = 10 * 1024 * 1024  # 10 MB
 
 CANONICAL_GROUP_KEYS: dict[str, str] = {
-    "nexusmind_openai": "sk-2ee0581e607d02f3485e0efcad2ff686e2b889720f63497813b8fb45eb9d0f08",
-    "nexusmind_anthropic": "sk-bd4137aa79f121bbf4e110d788a7f587b68b49432d333ad9abd88051ba393b1c",
-    "nexusmind_antigravity": "sk-cf8ffed3d96eff9ca80093aee98c589dcf67cf6932c76cd45e223429204051a0",
-    "nexusmind_grok": "sk-f37b255eada36a40a2520cc43700e6583e9773d16b3543a77a147ce87043a3df",
+    "nexusmind_openai": "",
+    "nexusmind_anthropic": "",
+    "nexusmind_antigravity": "",
+    "nexusmind_grok": "",
 }
 
 TIER_ALIAS_TO_GROUP: dict[str, str] = {
