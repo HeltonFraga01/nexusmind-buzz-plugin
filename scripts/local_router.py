@@ -296,17 +296,54 @@ class RouterState:
                 return False
         return True
 
+    def get_manual_tier_ladders(self) -> dict[str, list[dict[str, Any]]]:
+        pol = self.get_routing_policy()
+        raw = pol.get("manualTierLadders")
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, list[dict[str, Any]]] = {}
+        for gkey, entries in raw.items():
+            if not isinstance(entries, list) or len(entries) == 0:
+                continue
+            cleaned: list[dict[str, Any]] = []
+            seen: set[tuple[str, str]] = set()
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                m = str(entry.get("model") or "").strip()
+                if not m:
+                    continue
+                p = str(entry.get("provider") or infer_provider(m)).strip()
+                sig = (m.lower(), p.lower())
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                cleaned.append({"model": m, "provider": p, "manual": True})
+            if cleaned:
+                out[str(gkey)] = cleaned
+        return out
+
     def get_effective_tier_groups(self) -> dict[str, list[dict[str, Any]]]:
         """Retorna tierFallbackGroups já filtrados ao vivo por blockedModels, disabledModels e vipModels.
 
-        Para tiers VIP (`group/vip-iris` e `group/vip-leadership`), mantém VIPs no topo com prioridade
-        absoluta e completa até 5 slots com os melhores modelos `group/frontier` aprovados caso haja
-        poucos VIPs online (evita ficar com apenas 1 modelo).
+        Se o usuário definiu uma escada manual em `manualTierLadders` (nexusmind-routing-policy.json),
+        a ordem e o par (modelo, API) escolhidos manualmente têm precedência absoluta naquele tier,
+        independente da classificação automática ou proteção VIP/Anthropic.
         """
         cp = self.get_control_plane()
         raw_groups = cp.get("tierFallbackGroups") or {}
+        manual_ladders = self.get_manual_tier_ladders()
         out: dict[str, list[dict[str, Any]]] = {}
-        for gkey, entries in raw_groups.items():
+        all_keys = list(raw_groups.keys())
+        for mk in manual_ladders.keys():
+            if mk not in all_keys:
+                all_keys.append(mk)
+
+        for gkey in all_keys:
+            if gkey in manual_ladders:
+                out[gkey] = list(manual_ladders[gkey])
+                continue
+            entries = raw_groups.get(gkey)
             if not isinstance(entries, list):
                 continue
             filtered: list[dict[str, Any]] = []
@@ -323,9 +360,11 @@ class RouterState:
                 filtered.append(entry)
             out[gkey] = filtered
 
-        # Backfill de segurança nos tiers VIP: VIP primeiro, mas completa até 5 com top frontier/code se faltar VIP
+        # Backfill de segurança nos tiers VIP apenas quando NÃO estiverem em modo manual
         safety_pool = (out.get("group/frontier") or []) + (out.get("group/code") or [])
         for vip_key in ("group/vip-leadership", "group/vip-iris"):
+            if vip_key in manual_ladders:
+                continue
             cur = out.get(vip_key)
             if isinstance(cur, list) and len(cur) < 5:
                 seen_v = {str(x.get("model") or "").strip().lower() for x in cur}
@@ -507,16 +546,20 @@ class RouterState:
                     {"model": "gemini-4-hydrogen-high", "provider": "nexusmind_antigravity"},
                 ]
 
-        # Filtra rigorosamente contra VIP, blockedModels e disabledModels ao vivo
+        manual_ladders = self.get_manual_tier_ladders()
+        is_manual_group = bool(group_key and group_key in manual_ladders)
+
+        # Em modo manual, respeita exatamente os modelos/APIs escolhidos pelo usuário.
+        # Em modo automático, filtra contra VIP, blockedModels e disabledModels ao vivo.
         filtered: list[dict[str, str]] = []
-        seen: set[str] = set()
+        seen: set[tuple[str, str]] = set()
         for c in raw_ladder:
-            ml = c["model"].lower()
-            if ml in seen:
+            sig = (c["model"].lower(), c["provider"].lower())
+            if sig in seen:
                 continue
-            if not self._is_model_allowed_in_group(c["model"], c["provider"], effective_group):
+            if not is_manual_group and not self._is_model_allowed_in_group(c["model"], c["provider"], effective_group):
                 continue
-            seen.add(ml)
+            seen.add(sig)
             filtered.append(c)
 
         now_t = time.time()
@@ -527,7 +570,8 @@ class RouterState:
             and not self.is_provider_circuit_open(c["provider"], now_t)
         ]
         cooled = [c for c in filtered if c not in healthy]
-        return (healthy + cooled[:1])[:5] if healthy else cooled[:3]
+        max_len = 8 if is_manual_group else 5
+        return (healthy + cooled[:1])[:max_len] if healthy else cooled[:3]
 
     def _rotate_telemetry_if_needed(self) -> None:
         try:
@@ -789,7 +833,7 @@ def make_handler(state: RouterState):
                     {
                         "ok": True,
                         "service": "nexusmind-local-router",
-                        "version": "2.2.1",
+                        "version": "2.3.0",
                         "pid": os.getpid(),
                         "uptime_sec": round(time.time() - state.started_at, 1),
                         "stats": state.stats,
@@ -801,6 +845,7 @@ def make_handler(state: RouterState):
                             "delay_sec": state.vip_sticky_delay_sec,
                         },
                         "discovery_report": disc_report,
+                        "manualTierGroups": list(state.get_manual_tier_ladders().keys()),
                         "tierFallbackGroups": state.get_effective_tier_groups(),
                     },
                 )
@@ -1435,6 +1480,90 @@ def _local_http_call(
         }
 
 
+def set_manual_tier_ladder(
+    group_key: str,
+    entries: list[dict[str, Any]],
+    buzz_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Salva escada manual (modelo + API + ordem exata) em nexusmind-routing-policy.json e model-control-plane.json."""
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    gkey = TIER_ALIAS_TO_GROUP.get(group_key.strip().lower(), group_key.strip())
+    if not gkey:
+        return {"ok": False, "error": "group_key vazio"}
+
+    cleaned: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        m = str(e.get("model") or "").strip()
+        if not m:
+            continue
+        p = str(e.get("provider") or infer_provider(m)).strip()
+        sig = (m.lower(), p.lower())
+        if sig in seen:
+            continue
+        seen.add(sig)
+        cleaned.append({"model": m, "provider": p, "manual": True})
+
+    if not cleaned:
+        return {"ok": False, "error": "A escada precisa ter pelo menos 1 modelo."}
+
+    pol_path = scratch / "nexusmind-routing-policy.json"
+    pol: dict[str, Any] = {}
+    if pol_path.exists():
+        try:
+            pol = json.loads(pol_path.read_text(encoding="utf-8"))
+        except Exception:
+            pol = {}
+    if not isinstance(pol, dict):
+        pol = {}
+    manual_map = pol.get("manualTierLadders")
+    if not isinstance(manual_map, dict):
+        manual_map = {}
+    manual_map[gkey] = cleaned
+    pol["manualTierLadders"] = manual_map
+    pol["updatedAt"] = datetime.now(timezone.utc).isoformat()
+    pol_path.write_text(json.dumps(pol, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Espelha também no model-control-plane.json para consistência visual imediata
+    cp_path = scratch / "model-control-plane.json"
+    if cp_path.exists():
+        try:
+            cp = json.loads(cp_path.read_text(encoding="utf-8"))
+            if isinstance(cp, dict):
+                tfg = cp.get("tierFallbackGroups")
+                if not isinstance(tfg, dict):
+                    tfg = {}
+                tfg[gkey] = cleaned
+                cp["tierFallbackGroups"] = tfg
+                cp["updatedAt"] = datetime.now(timezone.utc).isoformat()
+                cp_path.write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
+    return {"ok": True, "group": gkey, "count": len(cleaned), "entries": cleaned}
+
+
+def clear_manual_tier_ladder(group_key: str, buzz_dir: Path | None = None) -> dict[str, Any]:
+    """Remove o override manual de um tier para voltar à ordenação automática do Control Plane."""
+    bdir = buzz_dir or _resolve_buzz_dir()
+    pol_path = bdir / ".scratch" / "nexusmind-routing-policy.json"
+    gkey = TIER_ALIAS_TO_GROUP.get(group_key.strip().lower(), group_key.strip())
+    if pol_path.exists():
+        try:
+            pol = json.loads(pol_path.read_text(encoding="utf-8"))
+            if isinstance(pol, dict) and isinstance(pol.get("manualTierLadders"), dict):
+                pol["manualTierLadders"].pop(gkey, None)
+                pol["updatedAt"] = datetime.now(timezone.utc).isoformat()
+                pol_path.write_text(json.dumps(pol, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    return {"ok": True, "group": gkey, "manual": False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="NexusMind Local LLM Router (porta 4199)")
     parser.add_argument("--host", default=DEFAULT_HOST)
@@ -1451,10 +1580,29 @@ def main() -> int:
     parser.add_argument("--metrics-json", action="store_true", help="Consulta /metrics do roteador local e imprime JSON")
     parser.add_argument("--reset-circuits", action="store_true", help="Reseta circuitos via POST /circuits/reset e imprime JSON")
     parser.add_argument("--probe-tier", default="", help="Envia probe de 4 tokens para o tier informado e imprime JSON")
+    parser.add_argument("--set-tier-ladder", nargs=2, metavar=("GROUP", "JSON"), help="Define escada manual (modelo+API+ordem) para um tier")
+    parser.add_argument("--clear-tier-ladder", default="", metavar="GROUP", help="Remove escada manual de um tier (volta ao automático)")
     parser.add_argument("--discover-and-eval", action="store_true", help="Descobre todos os modelos ativos nas 4 APIs, roda Eval de tool-calling e atualiza escadas")
     parser.add_argument("--max-models", type=int, default=80, help="Limite de modelos no --discover-and-eval (0 = todos)")
     parser.add_argument("--force", action="store_true", help="Força reteste ignorando cache de 6h no --discover-and-eval")
     args = parser.parse_args()
+
+    if args.set_tier_ladder:
+        grp, raw_json = args.set_tier_ladder
+        try:
+            entries = json.loads(raw_json)
+            if not isinstance(entries, list):
+                raise ValueError("JSON deve ser uma lista de {model, provider}")
+            res = set_manual_tier_ladder(grp, entries)
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
+    if args.clear_tier_ladder:
+        res = clear_manual_tier_ladder(args.clear_tier_ladder)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
 
     if args.register_provider:
         res = register_router_provider(host=args.host, port=args.port)

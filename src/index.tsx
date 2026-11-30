@@ -2504,6 +2504,7 @@ print("SYNC_SUCCESS")
                 })
               : activeSection === "router"
               ? h(LocalRouterTab, {
+                  models,
                   onNotify: setStatusMessage,
                 })
               : activeSection === "autopilot"

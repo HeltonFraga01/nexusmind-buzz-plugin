@@ -4530,6 +4530,7 @@ async function getRouterHealth(ctx) {
         open_provider_circuits: data.open_provider_circuits || {},
         vip_sticky_policy: data.vip_sticky_policy,
         discovery_report: data.discovery_report || null,
+        manualTierGroups: Array.isArray(data.manualTierGroups) ? data.manualTierGroups : [],
         tierFallbackGroups: data.tierFallbackGroups || {}
       };
     }
@@ -4763,6 +4764,40 @@ async function testRouterTier(ctx, tierId) {
     };
   }
 }
+async function saveManualTierLadder(ctx, groupKey, entries) {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, [
+      "--set-tier-ladder",
+      groupKey,
+      JSON.stringify(entries)
+    ]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
+      return {
+        ok: true,
+        message: `Escada manual salva para ${groupKey} (${entries.length} modelo${entries.length === 1 ? "" : "s"}). Roteador atualizado ao vivo.`
+      };
+    }
+    return { ok: false, message: (parsed == null ? void 0 : parsed.error) || `Falha ao salvar escada (exit ${code}): ${stdout.slice(0, 140)}` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao salvar escada manual: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function clearManualTierLadder(ctx, groupKey) {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, ["--clear-tier-ladder", groupKey]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
+      return {
+        ok: true,
+        message: `Tier ${groupKey} restaurado para ordenação automática.`
+      };
+    }
+    return { ok: false, message: (parsed == null ? void 0 : parsed.error) || `Falha ao restaurar tier (exit ${code}).` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao restaurar tier: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
 const TIER_DISPLAY = [
   { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP · Sticky Retry 2×5s" },
   { alias: "tier/diretoria", groupKey: "group/vip-leadership", label: "Diretoria & Conselho", badge: "VIP" },
@@ -4771,6 +4806,17 @@ const TIER_DISPLAY = [
   { alias: "tier/code", groupKey: "group/code", label: "Código / Dev (Pool Auto)" },
   { alias: "tier/fast", groupKey: "group/fast", label: "Rápido / Operações (Pool Auto)" }
 ];
+const API_PROVIDERS = [
+  { id: "nexusmind_openai", shortLabel: "OpenAI", label: "OpenAI / Nvidia / Mistral (nexusmind_openai)" },
+  { id: "nexusmind_anthropic", shortLabel: "Anthropic", label: "Anthropic Claude (nexusmind_anthropic)" },
+  { id: "nexusmind_antigravity", shortLabel: "Antigravity", label: "Antigravity / Gemini (nexusmind_antigravity)" },
+  { id: "nexusmind_grok", shortLabel: "Grok", label: "xAI Grok (nexusmind_grok)" }
+];
+function providerShortLabel(providerId) {
+  const found = API_PROVIDERS.find((p) => p.id === providerId);
+  if (found) return found.shortLabel;
+  return String(providerId || "OpenAI").replace(/^nexusmind_/, "");
+}
 function formatUptime(sec) {
   if (!sec || sec < 0) return "—";
   if (sec < 60) return `${Math.round(sec)}s`;
@@ -4800,6 +4846,50 @@ function createLocalRouterTabComponent(ctx) {
     const [busyAction, setBusyAction] = React.useState(null);
     const [tierProbes, setTierProbes] = React.useState({});
     const [testingTier, setTestingTier] = React.useState(null);
+    const [editingTier, setEditingTier] = React.useState(null);
+    const [draftApi, setDraftApi] = React.useState("nexusmind_anthropic");
+    const [draftModel, setDraftModel] = React.useState("");
+    const [draftCustomModel, setDraftCustomModel] = React.useState("");
+    const [draftPosition, setDraftPosition] = React.useState("0");
+    const [savingTier, setSavingTier] = React.useState(null);
+    const catalogModels = React.useMemo(() => {
+      if (Array.isArray(props.models) && props.models.length > 0) return props.models;
+      try {
+        const cached = localStorage.getItem("nexusmind_cached_models");
+        return cached ? JSON.parse(cached) : [];
+      } catch {
+        return [];
+      }
+    }, [props.models]);
+    const modelsForDraftApi = React.useMemo(() => {
+      const list = catalogModels.filter((m) => {
+        const grps = Array.isArray(m == null ? void 0 : m.groups) ? m.groups : (m == null ? void 0 : m.primaryGroup) ? [m.primaryGroup] : [];
+        return grps.includes(draftApi);
+      }).map((m) => String((m == null ? void 0 : m.id) || "").trim()).filter(Boolean);
+      const unique = Array.from(new Set(list)).sort((a, b) => a.localeCompare(b));
+      if (unique.length > 0) return unique;
+      if (draftApi === "nexusmind_anthropic") {
+        return ["claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
+      }
+      if (draftApi === "nexusmind_antigravity") {
+        return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.8-flash", "claude-opus-4-6-thinking"];
+      }
+      if (draftApi === "nexusmind_grok") {
+        return ["grok-4.5", "grok-4", "grok-3"];
+      }
+      return [
+        "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nvidia/nemotron-3.5-bolt-e4b",
+        "nvidia/mistralai/mistral-large-4-1t-a52b",
+        "gpt-6.1-terra",
+        "gpt-6.2-sol"
+      ];
+    }, [catalogModels, draftApi]);
+    React.useEffect(() => {
+      if (!modelsForDraftApi.includes(draftModel)) {
+        setDraftModel(modelsForDraftApi[0] || "");
+      }
+    }, [modelsForDraftApi, draftModel]);
     const refreshAll = React.useCallback(async () => {
       const [hRes, mRes] = await Promise.all([getRouterHealth(ctx), getRouterMetrics(ctx)]);
       setHealth(hRes);
@@ -4838,9 +4928,67 @@ function createLocalRouterTabComponent(ctx) {
         setTestingTier(null);
       }
     };
+    const persistTierEntries = async (groupKey, nextEntries) => {
+      var _a;
+      setSavingTier(groupKey);
+      try {
+        const res = await saveManualTierLadder(ctx, groupKey, nextEntries);
+        (_a = props.onNotify) == null ? void 0 : _a.call(props, { type: res.ok ? "success" : "error", text: res.message });
+        await refreshAll();
+      } finally {
+        setSavingTier(null);
+      }
+    };
+    const handleMoveModel = async (groupKey, currentLadder, idx, delta) => {
+      const targetIdx = idx + delta;
+      if (targetIdx < 0 || targetIdx >= currentLadder.length) return;
+      const next = currentLadder.map((x) => ({ model: x.model, provider: x.provider }));
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      await persistTierEntries(groupKey, next);
+    };
+    const handleRemoveModel = async (groupKey, currentLadder, idx) => {
+      var _a;
+      if (currentLadder.length <= 1) {
+        (_a = props.onNotify) == null ? void 0 : _a.call(props, { type: "error", text: "Mantenha pelo menos 1 modelo no tier ou clique em 'Voltar p/ Auto'." });
+        return;
+      }
+      const next = currentLadder.filter((_, i) => i !== idx).map((x) => ({ model: x.model, provider: x.provider }));
+      await persistTierEntries(groupKey, next);
+    };
+    const handleAddModelToTier = async (groupKey, currentLadder) => {
+      var _a;
+      const chosenModel = draftCustomModel.trim() || draftModel.trim();
+      if (!chosenModel) {
+        (_a = props.onNotify) == null ? void 0 : _a.call(props, { type: "error", text: "Selecione ou digite um modelo para adicionar." });
+        return;
+      }
+      const base = currentLadder.filter((x) => !(x.model.toLowerCase() === chosenModel.toLowerCase() && x.provider.toLowerCase() === draftApi.toLowerCase())).map((x) => ({ model: x.model, provider: x.provider }));
+      const newEntry = { model: chosenModel, provider: draftApi };
+      if (draftPosition === "last") {
+        base.push(newEntry);
+      } else {
+        const pos = Math.max(0, Math.min(base.length, Number(draftPosition) || 0));
+        base.splice(pos, 0, newEntry);
+      }
+      setDraftCustomModel("");
+      await persistTierEntries(groupKey, base);
+    };
+    const handleClearManualTier = async (groupKey) => {
+      var _a;
+      setSavingTier(groupKey);
+      try {
+        const res = await clearManualTierLadder(ctx, groupKey);
+        (_a = props.onNotify) == null ? void 0 : _a.call(props, { type: res.ok ? "success" : "error", text: res.message });
+        await refreshAll();
+      } finally {
+        setSavingTier(null);
+      }
+    };
     const isOnline = Boolean(health == null ? void 0 : health.online);
     const openModelCircuits = (health == null ? void 0 : health.open_circuits) || {};
     const openProviderCircuits = (health == null ? void 0 : health.open_provider_circuits) || {};
+    const manualTierGroups = new Set((health == null ? void 0 : health.manualTierGroups) || []);
     const totalOpenCircuits = Object.keys(openModelCircuits).length + Object.keys(openProviderCircuits).length;
     const absorbedEntries = Object.entries((metrics == null ? void 0 : metrics.absorbed_errors) || {});
     const totalAbsorbed = absorbedEntries.reduce((acc, [, n]) => acc + Number(n || 0), 0);
@@ -4968,11 +5116,7 @@ function createLocalRouterTabComponent(ctx) {
           "div",
           { className: "nm-kpi-card" },
           h("span", { className: "nm-kpi-label" }, "TAXA DE SUCESSO"),
-          h(
-            "div",
-            { className: "nm-kpi-val" },
-            `${((metrics == null ? void 0 : metrics.success_rate_pct) ?? 100).toFixed(1)}%`
-          ),
+          h("div", { className: "nm-kpi-val" }, `${((metrics == null ? void 0 : metrics.success_rate_pct) ?? 100).toFixed(1)}%`),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
@@ -5002,7 +5146,7 @@ function createLocalRouterTabComponent(ctx) {
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `SSE Keepalive 15s · Hot-path determinístico`
+            "Circuit Breaker de latência ativo (60s/120s)"
           )
         ),
         h(
@@ -5017,7 +5161,7 @@ function createLocalRouterTabComponent(ctx) {
           )
         )
       ),
-      // 3. Circuitos Abertos (apenas se houver algum em cooldown)
+      // 3. Circuitos Abertos
       totalOpenCircuits > 0 && h(
         "div",
         {
@@ -5041,30 +5185,20 @@ function createLocalRouterTabComponent(ctx) {
           ...Object.entries(openProviderCircuits).map(
             ([prov, info]) => h(
               "span",
-              {
-                key: `prov-${prov}`,
-                className: "nm-pill",
-                "data-tone": "err",
-                title: info.reason
-              },
+              { key: `prov-${prov}`, className: "nm-pill", "data-tone": "err", title: info.reason },
               `PROVEDOR ${prov} · ${Math.round(info.remaining_sec)}s`
             )
           ),
           ...Object.entries(openModelCircuits).map(
             ([mod, info]) => h(
               "span",
-              {
-                key: `mod-${mod}`,
-                className: "nm-pill",
-                "data-tone": "warn",
-                title: info.reason
-              },
+              { key: `mod-${mod}`, className: "nm-pill", "data-tone": "warn", title: info.reason },
               `${mod} · ${Math.round(info.remaining_sec)}s`
             )
           )
         )
       ),
-      // 3.5 Cobertura das 4 APIs (última varredura dinâmica)
+      // 3.5 Cobertura das 4 APIs
       (health == null ? void 0 : health.discovery_report) && h(
         "div",
         {
@@ -5102,16 +5236,17 @@ function createLocalRouterTabComponent(ctx) {
           `${health.discovery_report.autoApprovedCount ?? 0} Auto · ${health.discovery_report.vipApprovedCount ?? 0} VIP · ${formatShortTime(health.discovery_report.updatedAt)}`
         )
       ),
-      // 4. Escadas Ativas por Tier (Top-5 do Control Plane)
+      // 4. Escadas Ativas por Tier (com Editor Manual de API + Modelo + Posição)
       h(
         "div",
         {
           className: "nm-surface",
+          "data-tier-ladder-editor": "true",
           style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }
         },
         h(
           "div",
-          { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+          { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
           h(
             "span",
             { style: { fontSize: "13px", fontWeight: 600, color: "var(--nm-fg)" } },
@@ -5120,7 +5255,7 @@ function createLocalRouterTabComponent(ctx) {
           h(
             "span",
             { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            "Priority routing (preserva Prompt Cache) · Intercalação entre provedores"
+            "Clique em Editar em qualquer tier para escolher API, modelo e posição (#1 ao último)"
           )
         ),
         h(
@@ -5131,83 +5266,298 @@ function createLocalRouterTabComponent(ctx) {
             const ladder = ((_a = health == null ? void 0 : health.tierFallbackGroups) == null ? void 0 : _a[tier.groupKey]) || [];
             const probe = tierProbes[tier.alias];
             const isTesting = testingTier === tier.alias;
+            const isEditing = editingTier === tier.groupKey;
+            const isManual = manualTierGroups.has(tier.groupKey);
+            const isSaving = savingTier === tier.groupKey;
             return h(
               "div",
               {
                 key: tier.alias,
                 style: {
                   display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: "10px",
-                  padding: "9px 11px",
+                  flexDirection: "column",
+                  gap: "8px",
+                  padding: "10px 12px",
                   borderRadius: "8px",
                   backgroundColor: "var(--surface-inset, #101010)",
-                  border: "1px solid var(--border-primary, #2a2a2a)"
+                  border: `1px solid ${isEditing ? "var(--nm-primary, #eab308)" : "var(--border-primary, #2a2a2a)"}`
                 }
               },
+              // Linha principal do Tier
               h(
                 "div",
-                { style: { display: "flex", flexDirection: "column", gap: "5px", minWidth: "220px", flex: 1 } },
+                {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "10px"
+                  }
+                },
                 h(
                   "div",
-                  { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                  { style: { display: "flex", flexDirection: "column", gap: "6px", minWidth: "240px", flex: 1 } },
                   h(
-                    "code",
-                    { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)" } },
-                    tier.alias
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                    h(
+                      "code",
+                      { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)" } },
+                      tier.alias
+                    ),
+                    h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, tier.label),
+                    tier.badge && h(
+                      "span",
+                      { className: "nm-pill", "data-tone": "accent", style: { fontSize: "10px" } },
+                      tier.badge
+                    ),
+                    isManual && h(
+                      "span",
+                      { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px" } },
+                      "Ordem Manual"
+                    )
                   ),
-                  h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, tier.label),
-                  tier.badge && h(
-                    "span",
-                    { className: "nm-pill", "data-tone": "accent", style: { fontSize: "10px" } },
-                    tier.badge
+                  h(
+                    "div",
+                    { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+                    ladder.length === 0 ? h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, "Aguardando Control Plane...") : ladder.slice(0, 8).map((item, idx) => {
+                      const modOpen = Boolean(openModelCircuits[item.model.toLowerCase()]);
+                      const provOpen = Boolean(openProviderCircuits[item.provider.toLowerCase()]);
+                      const tone = modOpen || provOpen ? "warn" : idx === 0 ? "ok" : void 0;
+                      return h(
+                        "span",
+                        {
+                          key: `${tier.alias}-${item.provider}-${item.model}-${idx}`,
+                          className: "nm-pill nm-mono",
+                          "data-tone": tone,
+                          style: {
+                            fontSize: "10.5px",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "5px",
+                            padding: isEditing ? "2px 6px" : void 0
+                          },
+                          title: `API: ${item.provider}${modOpen ? " (circuito modelo aberto)" : provOpen ? " (circuito provedor aberto)" : ""}`
+                        },
+                        h("span", null, `#${idx + 1} ${item.model}`),
+                        h(
+                          "span",
+                          { style: { opacity: 0.72, fontSize: "9.5px" } },
+                          `· ${providerShortLabel(item.provider)}`
+                        ),
+                        isEditing && h(
+                          "span",
+                          { style: { display: "inline-flex", alignItems: "center", gap: "2px", marginLeft: "3px" } },
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              disabled: isSaving || idx === 0,
+                              onClick: () => void handleMoveModel(tier.groupKey, ladder, idx, -1),
+                              title: "Subir colocação",
+                              style: {
+                                background: "transparent",
+                                border: "none",
+                                color: "inherit",
+                                cursor: idx === 0 ? "default" : "pointer",
+                                opacity: idx === 0 ? 0.3 : 0.9,
+                                padding: "0 2px",
+                                fontSize: "10px"
+                              }
+                            },
+                            "◀"
+                          ),
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              disabled: isSaving || idx === ladder.length - 1,
+                              onClick: () => void handleMoveModel(tier.groupKey, ladder, idx, 1),
+                              title: "Descer colocação",
+                              style: {
+                                background: "transparent",
+                                border: "none",
+                                color: "inherit",
+                                cursor: idx === ladder.length - 1 ? "default" : "pointer",
+                                opacity: idx === ladder.length - 1 ? 0.3 : 0.9,
+                                padding: "0 2px",
+                                fontSize: "10px"
+                              }
+                            },
+                            "▶"
+                          ),
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              disabled: isSaving,
+                              onClick: () => void handleRemoveModel(tier.groupKey, ladder, idx),
+                              title: "Remover deste tier",
+                              style: {
+                                background: "transparent",
+                                border: "none",
+                                color: "var(--red-11, #ff9592)",
+                                cursor: "pointer",
+                                padding: "0 2px",
+                                fontSize: "11px",
+                                fontWeight: 700
+                              }
+                            },
+                            "×"
+                          )
+                        )
+                      );
+                    })
                   )
                 ),
                 h(
                   "div",
-                  { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-                  ladder.length === 0 ? h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, "Aguardando Control Plane...") : ladder.slice(0, 5).map((item, idx) => {
-                    const modOpen = Boolean(openModelCircuits[item.model.toLowerCase()]);
-                    const provOpen = Boolean(openProviderCircuits[item.provider.toLowerCase()]);
-                    const tone = modOpen || provOpen ? "warn" : idx === 0 ? "ok" : void 0;
-                    return h(
-                      "span",
-                      {
-                        key: `${tier.alias}-${item.model}`,
-                        className: "nm-pill nm-mono",
-                        "data-tone": tone,
-                        style: { fontSize: "10.5px" },
-                        title: `${item.provider}${modOpen ? " (circuito modelo aberto)" : provOpen ? " (circuito provedor aberto)" : ""}`
-                      },
-                      `#${idx + 1} ${item.model}`
-                    );
-                  })
+                  { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
+                  probe && h(
+                    "span",
+                    {
+                      className: "nm-pill nm-mono",
+                      "data-tone": probe.ok ? "ok" : "err",
+                      style: { fontSize: "10.5px" }
+                    },
+                    probe.ok ? `${probe.actualModel || "OK"} · hop ${probe.hop} · ${probe.latencyMs}ms` : `HTTP ${probe.status || "ERR"}`
+                  ),
+                  isManual && h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "nm-btn",
+                      "data-variant": "ghost",
+                      disabled: isSaving,
+                      onClick: () => void handleClearManualTier(tier.groupKey),
+                      style: { fontSize: "10.5px", padding: "4px 8px" }
+                    },
+                    "Voltar p/ Auto"
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "nm-btn",
+                      "data-variant": isEditing ? "primary" : void 0,
+                      onClick: () => setEditingTier(isEditing ? null : tier.groupKey),
+                      style: { fontSize: "11px", padding: "4px 10px" }
+                    },
+                    isEditing ? "Concluir" : "Editar"
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "nm-btn",
+                      disabled: !isOnline || isTesting,
+                      onClick: () => void handleProbeTier(tier.alias),
+                      style: { fontSize: "11px", padding: "4px 10px" }
+                    },
+                    isTesting ? "Testando..." : "Testar"
+                  )
                 )
               ),
-              h(
+              // Painel Inline de Adição (API + Modelo + Posição) quando o Tier está em edição
+              isEditing && h(
                 "div",
-                { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                probe && h(
-                  "span",
+                {
+                  style: {
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: "8px",
+                    paddingTop: "8px",
+                    borderTop: "1px dashed var(--border-primary, #2e2e2e)"
+                  }
+                },
+                h(
+                  "select",
                   {
-                    className: "nm-pill nm-mono",
-                    "data-tone": probe.ok ? "ok" : "err",
-                    style: { fontSize: "10.5px" }
+                    value: draftApi,
+                    onChange: (e) => setDraftApi(String(e.target.value)),
+                    title: "API / Provedor",
+                    style: {
+                      backgroundColor: "var(--bg-panel, #1a1a1a)",
+                      border: "1px solid var(--border-primary, #333333)",
+                      color: "var(--nm-fg, #ffffff)",
+                      borderRadius: "6px",
+                      padding: "5px 8px",
+                      fontSize: "11.5px"
+                    }
                   },
-                  probe.ok ? `${probe.actualModel || "OK"} · hop ${probe.hop} · ${probe.latencyMs}ms` : `HTTP ${probe.status || "ERR"}`
+                  API_PROVIDERS.map((ap) => h("option", { key: ap.id, value: ap.id }, ap.label))
+                ),
+                h(
+                  "select",
+                  {
+                    value: draftModel,
+                    onChange: (e) => setDraftModel(String(e.target.value)),
+                    title: "Modelo do catálogo desta API",
+                    style: {
+                      backgroundColor: "var(--bg-panel, #1a1a1a)",
+                      border: "1px solid var(--border-primary, #333333)",
+                      color: "var(--nm-fg, #ffffff)",
+                      borderRadius: "6px",
+                      padding: "5px 8px",
+                      fontSize: "11.5px",
+                      minWidth: "220px",
+                      maxWidth: "320px"
+                    }
+                  },
+                  modelsForDraftApi.map((mid) => h("option", { key: mid, value: mid }, mid))
+                ),
+                h("input", {
+                  type: "text",
+                  placeholder: "ou digite ID exato do modelo...",
+                  value: draftCustomModel,
+                  onChange: (e) => setDraftCustomModel(String(e.target.value)),
+                  style: {
+                    backgroundColor: "var(--bg-panel, #1a1a1a)",
+                    border: "1px solid var(--border-primary, #333333)",
+                    color: "var(--nm-fg, #ffffff)",
+                    borderRadius: "6px",
+                    padding: "5px 8px",
+                    fontSize: "11.5px",
+                    width: "190px"
+                  }
+                }),
+                h(
+                  "select",
+                  {
+                    value: draftPosition,
+                    onChange: (e) => setDraftPosition(String(e.target.value)),
+                    title: "Posição na escada",
+                    style: {
+                      backgroundColor: "var(--bg-panel, #1a1a1a)",
+                      border: "1px solid var(--border-primary, #333333)",
+                      color: "var(--nm-fg, #ffffff)",
+                      borderRadius: "6px",
+                      padding: "5px 8px",
+                      fontSize: "11.5px"
+                    }
+                  },
+                  [
+                    { v: "0", label: "#1 (Primeiro)" },
+                    ...Array.from({ length: Math.max(4, ladder.length) }, (_, i) => ({
+                      v: String(i + 1),
+                      label: `#${i + 2}`
+                    })),
+                    { v: "last", label: "Último" }
+                  ].map((opt) => h("option", { key: opt.v, value: opt.v }, opt.label))
                 ),
                 h(
                   "button",
                   {
                     type: "button",
                     className: "nm-btn",
-                    disabled: !isOnline || isTesting,
-                    onClick: () => void handleProbeTier(tier.alias),
-                    style: { fontSize: "11px", padding: "4px 10px" }
+                    "data-variant": "primary",
+                    disabled: isSaving,
+                    onClick: () => void handleAddModelToTier(tier.groupKey, ladder),
+                    style: { fontSize: "11px", padding: "5px 12px" }
                   },
-                  isTesting ? "Testando..." : "Testar"
+                  isSaving ? "Salvando..." : "+ Adicionar na Posição"
                 )
               )
             );
@@ -7895,6 +8245,7 @@ print("SYNC_SUCCESS")
           onUpdateQualityBench: setQualityBench,
           quarantines
         }) : activeSection === "router" ? h(LocalRouterTab, {
+          models,
           onNotify: setStatusMessage
         }) : activeSection === "autopilot" ? h(AutopilotFailoverTab, {
           models,

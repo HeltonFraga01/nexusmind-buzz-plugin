@@ -46,7 +46,8 @@ export interface RouterHealthResponse {
     vipApprovedCount?: number;
     apis?: Array<{ provider: string; platform: string; online: boolean; rawCount: number; approvedCount?: number }>;
   } | null;
-  tierFallbackGroups: Record<string, Array<{ model: string; provider: string; score?: number }>>;
+  manualTierGroups?: string[];
+  tierFallbackGroups: Record<string, Array<{ model: string; provider: string; score?: number; manual?: boolean }>>;
   error?: string;
 }
 
@@ -146,6 +147,7 @@ export async function getRouterHealth(ctx: any): Promise<RouterHealthResponse> {
         open_provider_circuits: data.open_provider_circuits || {},
         vip_sticky_policy: data.vip_sticky_policy,
         discovery_report: data.discovery_report || null,
+        manualTierGroups: Array.isArray(data.manualTierGroups) ? data.manualTierGroups : [],
         tierFallbackGroups: data.tierFallbackGroups || {},
       };
     }
@@ -392,5 +394,48 @@ export async function testRouterTier(ctx: any, tierId: string): Promise<TierProb
       latencyMs: Date.now() - t0,
       error: err?.message || "Falha de comunicação com roteador local",
     };
+  }
+}
+
+export async function saveManualTierLadder(
+  ctx: any,
+  groupKey: string,
+  entries: Array<{ model: string; provider: string }>
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, [
+      "--set-tier-ladder",
+      groupKey,
+      JSON.stringify(entries),
+    ]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && parsed?.ok) {
+      return {
+        ok: true,
+        message: `Escada manual salva para ${groupKey} (${entries.length} modelo${entries.length === 1 ? "" : "s"}). Roteador atualizado ao vivo.`,
+      };
+    }
+    return { ok: false, message: parsed?.error || `Falha ao salvar escada (exit ${code}): ${stdout.slice(0, 140)}` };
+  } catch (err: any) {
+    return { ok: false, message: `Erro ao salvar escada manual: ${err?.message || String(err)}` };
+  }
+}
+
+export async function clearManualTierLadder(
+  ctx: any,
+  groupKey: string
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, ["--clear-tier-ladder", groupKey]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && parsed?.ok) {
+      return {
+        ok: true,
+        message: `Tier ${groupKey} restaurado para ordenação automática.`,
+      };
+    }
+    return { ok: false, message: parsed?.error || `Falha ao restaurar tier (exit ${code}).` };
+  } catch (err: any) {
+    return { ok: false, message: `Erro ao restaurar tier: ${err?.message || String(err)}` };
   }
 }
