@@ -6153,6 +6153,35 @@ const CANONICAL_GROUPS = {
     telemetrySummary: "Hoje: 1.2k tokens • 1 req"
   }
 };
+const NEXUSMIND_AUTH_JSON_PATHS = [
+  "~/.buzz/.pi/auth.json",
+  "~/.buzz/.pi/agent/auth.json"
+];
+async function resolveGroupKey(ctx, grupo) {
+  var _a;
+  if (!grupo || typeof ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile) !== "function") return "";
+  for (const p of NEXUSMIND_AUTH_JSON_PATHS) {
+    try {
+      const raw = await ctx.host.readFile(p);
+      if (!raw) continue;
+      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+      const data = JSON.parse(text);
+      const entry = data == null ? void 0 : data[grupo];
+      const key = entry && typeof entry.key === "string" ? entry.key : "";
+      if (key) return key;
+    } catch {
+    }
+  }
+  return "";
+}
+async function hydrateCanonicalGroupKeys(ctx) {
+  for (const g of Object.values(CANONICAL_GROUPS)) {
+    try {
+      g.defaultKey = await resolveGroupKey(ctx, g.id);
+    } catch {
+    }
+  }
+}
 const ANTHROPIC_ONLY_CLAUDE = /* @__PURE__ */ new Set([
   "claude-fable-5-2",
   "claude-haiku-4-5-20251001",
@@ -6303,6 +6332,7 @@ function apply(ctx) {
   var _a, _b, _c;
   const React = ctx.react;
   const h = React.createElement;
+  void hydrateCanonicalGroupKeys(ctx);
   function NexusMindComponent({ isSettingsCard = false }) {
     const [mcpToken, setMcpToken] = React.useState(() => {
       try {
@@ -6810,10 +6840,10 @@ subprocess.run([sys.executable, script_path])
       });
       try {
         const groupKeys = {
-          nexusmind_openai: CANONICAL_GROUPS.nexusmind_openai.defaultKey,
-          nexusmind_anthropic: CANONICAL_GROUPS.nexusmind_anthropic.defaultKey,
-          nexusmind_antigravity: CANONICAL_GROUPS.nexusmind_antigravity.defaultKey,
-          nexusmind_grok: CANONICAL_GROUPS.nexusmind_grok.defaultKey
+          nexusmind_openai: await resolveGroupKey(ctx, "nexusmind_openai"),
+          nexusmind_anthropic: await resolveGroupKey(ctx, "nexusmind_anthropic"),
+          nexusmind_antigravity: await resolveGroupKey(ctx, "nexusmind_antigravity"),
+          nexusmind_grok: await resolveGroupKey(ctx, "nexusmind_grok")
         };
         const aggregatedMap = /* @__PURE__ */ new Map();
         const promises = Object.entries(groupKeys).map(async ([gid, key]) => {
@@ -6890,7 +6920,7 @@ subprocess.run([sys.executable, script_path])
       } else {
         targetGroup = "nexusmind_openai";
       }
-      const keyToUse = CANONICAL_GROUPS[targetGroup].defaultKey;
+      const keyToUse = await resolveGroupKey(ctx, targetGroup);
       const isAnthropic = targetGroup === "nexusmind_anthropic";
       const endpointUrl = isAnthropic ? "https://api.nexusmind.digital/v1/messages" : "https://api.nexusmind.digital/v1/chat/completions";
       const reqHeaders = isAnthropic ? {
@@ -7031,10 +7061,10 @@ subprocess.run([sys.executable, script_path])
       });
       try {
         const effectiveKeys = {
-          nexusmind_openai: CANONICAL_GROUPS.nexusmind_openai.defaultKey,
-          nexusmind_anthropic: CANONICAL_GROUPS.nexusmind_anthropic.defaultKey,
-          nexusmind_antigravity: CANONICAL_GROUPS.nexusmind_antigravity.defaultKey,
-          nexusmind_grok: CANONICAL_GROUPS.nexusmind_grok.defaultKey
+          nexusmind_openai: await resolveGroupKey(ctx, "nexusmind_openai"),
+          nexusmind_anthropic: await resolveGroupKey(ctx, "nexusmind_anthropic"),
+          nexusmind_antigravity: await resolveGroupKey(ctx, "nexusmind_antigravity"),
+          nexusmind_grok: await resolveGroupKey(ctx, "nexusmind_grok")
         };
         const controlPlaneApproved = /* @__PURE__ */ new Set();
         const controlPlaneBlocked = /* @__PURE__ */ new Set();
@@ -7282,9 +7312,15 @@ for p in pi_paths:
                 "contextWindow": cfg["default_ctx"],
                 "maxTokens": cfg["default_out"]
             }
+        prov_key = keys.get(pid, "")
+        if not prov_key:
+            # Anti-mina P0-KEYS-RUNTIME: nunca gravar chave vazia — preserva o valor existente
+            existing_prov = (pi_data.get("providers") or {}).get(pid)
+            if isinstance(existing_prov, dict):
+                prov_key = existing_prov.get("apiKey", "") or ""
         pi_data["providers"][pid] = {
             "baseUrl": cfg["pi_baseUrl"],
-            "apiKey": keys.get(pid, ""),
+            "apiKey": prov_key,
             "api": cfg["pi_api"],
             "models": pi_models
         }
@@ -7309,9 +7345,15 @@ for ap in pi_auth_paths:
         except Exception:
             pass
     for pid in CANONICAL.keys():
+        new_key = keys.get(pid, "")
+        if not new_key:
+            # Anti-mina P0-KEYS-RUNTIME: sync NUNCA grava chave vazia — preserva o valor existente no auth.json
+            existing_entry = auth_data.get(pid)
+            if isinstance(existing_entry, dict):
+                new_key = existing_entry.get("key", "") or ""
         auth_data[pid] = {
             "type": "api_key",
-            "key": keys.get(pid, "")
+            "key": new_key
         }
     with open(ap, "w", encoding="utf-8") as f:
         json.dump(auth_data, f, indent=2)
@@ -9082,7 +9124,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
               var _a2, _b2, _c2, _d;
               const t0 = performance.now();
               try {
-                const res = await hostGetJson("https://api.nexusmind.digital/v1/models", grp.defaultKey, 1e4);
+                const res = await hostGetJson("https://api.nexusmind.digital/v1/models", await resolveGroupKey(ctx, grp.id || key), 1e4);
                 if (res.status < 200 || res.status >= 300) {
                   const apiErr = ((_b2 = (_a2 = res.json) == null ? void 0 : _a2.error) == null ? void 0 : _b2.message) || ((_c2 = res.json) == null ? void 0 : _c2.message) || `HTTP ${res.status}`;
                   groupResults[key] = {
@@ -9168,7 +9210,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
                 var _a2, _b2, _c2, _d;
                 const t0 = performance.now();
                 try {
-                  const res = await hostGetJson("https://api.nexusmind.digital/v1/models", grp.defaultKey, 1e4);
+                  const res = await hostGetJson("https://api.nexusmind.digital/v1/models", await resolveGroupKey(ctx, grp.id || key), 1e4);
                   if (res.status >= 200 && res.status < 300) {
                     const modelsCount = Array.isArray((_a2 = res.json) == null ? void 0 : _a2.data) ? res.json.data.length : 0;
                     groupsTelemetry[key] = {
@@ -9503,6 +9545,7 @@ export {
   CANONICAL_GROUPS,
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
+  NEXUSMIND_AUTH_JSON_PATHS,
   NEXUSMIND_THEME_CSS,
   OFFICIAL_ENDPOINTS,
   SESSION_FILE_PATHS,
@@ -9515,6 +9558,7 @@ export {
   executeAgentFailover,
   getModelAccessMode,
   getModelGroups,
+  hydrateCanonicalGroupKeys,
   inject,
   isVipAgent,
   loadGatewayUsageByModel,
@@ -9526,6 +9570,7 @@ export {
   quarantineModel,
   readPrivateSessionFile,
   releaseQuarantine,
+  resolveGroupKey,
   runBatchQualityBench,
   runModelQualityProbe,
   saveVipPolicy,
