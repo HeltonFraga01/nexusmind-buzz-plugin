@@ -1582,6 +1582,7 @@ def main() -> int:
     parser.add_argument("--probe-tier", default="", help="Envia probe de 4 tokens para o tier informado e imprime JSON")
     parser.add_argument("--set-tier-ladder", nargs=2, metavar=("GROUP", "JSON"), help="Define escada manual (modelo+API+ordem) para um tier")
     parser.add_argument("--clear-tier-ladder", default="", metavar="GROUP", help="Remove escada manual de um tier (volta ao automático)")
+    parser.add_argument("--qualify-model", nargs=2, metavar=("MODEL", "PROVIDER"), help="Roda teste real de qualificação (Tool-Calling + Schema + Score) em um modelo e atualiza os Tiers")
     parser.add_argument("--discover-and-eval", action="store_true", help="Descobre todos os modelos ativos nas 4 APIs, roda Eval de tool-calling e atualiza escadas")
     parser.add_argument("--max-models", type=int, default=80, help="Limite de modelos no --discover-and-eval (0 = todos)")
     parser.add_argument("--force", action="store_true", help="Força reteste ignorando cache de 6h no --discover-and-eval")
@@ -1654,6 +1655,13 @@ def main() -> int:
         )
         print(json.dumps(res, ensure_ascii=False))
         return 0
+
+    if args.qualify_model:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import discover_eval  # type: ignore
+        res = discover_eval.qualify_single_model(args.qualify_model[0], args.qualify_model[1], upstream_base=args.upstream)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
 
     if args.discover_and_eval:
         sys.path.insert(0, str(Path(__file__).resolve().parent))

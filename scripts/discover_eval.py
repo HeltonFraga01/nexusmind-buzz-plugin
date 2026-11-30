@@ -760,12 +760,242 @@ def run_discover_and_eval(
     return report
 
 
+def qualify_single_model(
+    model_id: str,
+    provider_id: str,
+    buzz_dir: Path | None = None,
+    upstream_base: str = UPSTREAM_BASE,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Roda teste real de qualificação (Tool-Calling + Schema JSON + Score >= 70) em 1 modelo
+    e atualiza atomicamente model-control-plane.json + tierFallbackGroups + router-discovery-report.json.
+    """
+    mid = (model_id or "").strip()
+    if not mid:
+        return {"ok": False, "error": "model_id vazio"}
+
+    prov = (provider_id or "nexusmind_openai").strip()
+    if prov not in PLATFORM_BY_PROVIDER:
+        prov = "nexusmind_openai"
+
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    cp_path = scratch / "model-control-plane.json"
+    report_path = scratch / "router-discovery-report.json"
+
+    api_keys = load_api_keys(bdir)
+    key = api_keys.get(prov) or next((v for v in api_keys.values() if v), "")
+    if not key:
+        return {"ok": False, "model": mid, "provider": prov, "error": f"Chave de API ausente para {prov}"}
+
+    blocked, vip, auto_overrides, auto_protect_anthropic, pol_raw = load_policy(scratch)
+    usage_sample, nm_usage = load_nm_usage(scratch)
+    prod_24h = load_prod_24h()
+
+    ml = mid.lower()
+    is_vip = (ml in vip and ml not in auto_overrides) or (
+        auto_protect_anthropic and prov == "nexusmind_anthropic" and ml not in auto_overrides
+    )
+    policy_state = "vip" if is_vip else "auto"
+
+    probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base, timeout=timeout)
+    calls = int((nm_usage.get(mid) or {}).get("calls") or 0)
+    prod = prod_24h.get(mid) or {}
+    prod_pct = prod.get("successRate24hPct")
+
+    tier_scores = {
+        t: score_for_tier(mid, t, probe["latencyMs"], calls, prod_pct) if probe["toolCallOk"] else 0.0
+        for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
+    }
+    eval_score = tier_scores["geral"]
+    approved = bool(probe["online"] and probe["toolCallOk"] and eval_score >= 70.0)
+
+    now_ts = time.time()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    row = {
+        "model": mid,
+        "provider": prov,
+        "group": prov,
+        "platform": PLATFORM_BY_PROVIDER.get(prov, "openai"),
+        "online": probe["online"],
+        "evalApproved": approved,
+        "toolCallOk": probe["toolCallOk"],
+        "eligibleForAuto": bool(approved and policy_state == "auto"),
+        "evalScore": eval_score,
+        "qualityScore": int(round(eval_score)),
+        "tierScores": tier_scores,
+        "toolCallRate": probe["toolCallRate"],
+        "schemaFidelity": probe["schemaFidelity"],
+        "latencyMs": probe["latencyMs"],
+        "calls": calls,
+        "isFree": is_free_model(mid),
+        "policyState": policy_state,
+        "error": probe["error"],
+        "testedAt": now_iso,
+        "testedAtTs": now_ts,
+    }
+
+    prev_cp: dict[str, Any] = {}
+    merged_by_model: dict[str, dict[str, Any]] = {}
+    if cp_path.exists():
+        try:
+            prev_cp = json.loads(cp_path.read_text(encoding="utf-8"))
+            for m in prev_cp.get("models") or []:
+                if m.get("model"):
+                    merged_by_model[str(m["model"]).lower()] = m
+        except Exception:
+            prev_cp = {}
+
+    merged_by_model[ml] = row
+
+    all_rows = sorted(
+        merged_by_model.values(),
+        key=lambda r: (1 if r.get("evalApproved") else 0, float(r.get("evalScore") or 0), -(r.get("latencyMs") or 999999)),
+        reverse=True,
+    )
+
+    approved_all = [r for r in all_rows if r.get("evalApproved") and r.get("online") and r["model"].lower() not in blocked]
+    auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and r["model"].lower() != "gpt-6.1-terra"]
+    vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
+    vip_non_iris = [r for r in vip_pool if r["model"].lower() != "gpt-6.1-terra"]
+
+    frontier_ladder = _interleave_by_provider(auto_pool, "tier3_frontier", 5)
+
+    def _vip_first_with_auto_backfill(
+        vip_rows: list[dict[str, Any]],
+        fallback_rows: list[dict[str, Any]],
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for r in vip_rows:
+            rml = r["model"].lower()
+            if rml in seen:
+                continue
+            seen.add(rml)
+            out.append({"model": r["model"], "provider": r["provider"], "score": r.get("evalScore", 0)})
+            if len(out) >= limit:
+                return out
+        for entry in fallback_rows:
+            eml = str(entry["model"]).lower()
+            if eml in seen or eml == "gpt-6.1-terra":
+                continue
+            seen.add(eml)
+            out.append(entry)
+            if len(out) >= limit:
+                break
+        return out
+
+    iris_sorted = sorted(
+        vip_pool,
+        key=lambda r: (1 if r["model"].lower() == "gpt-6.1-terra" else 0, float(r.get("evalScore") or 0)),
+        reverse=True,
+    )
+    vip_leadership_sorted = _interleave_by_provider(vip_non_iris, "tier3_frontier", 5)
+    vip_leadership_rows = [
+        {"model": x["model"], "provider": x["provider"], "evalScore": x.get("score", 0)}
+        for x in vip_leadership_sorted
+    ]
+
+    tier_groups = {
+        "group/vip-iris": _vip_first_with_auto_backfill(iris_sorted, frontier_ladder, 5),
+        "group/vip-leadership": _vip_first_with_auto_backfill(vip_leadership_rows, frontier_ladder, 5),
+        "group/frontier": frontier_ladder,
+        "group/reasoning": _interleave_by_provider(auto_pool, "reasoning", 5),
+        "group/code": _interleave_by_provider(auto_pool, "tier2_balanced", 5),
+        "group/fast": _interleave_by_provider(auto_pool, "tier1_fast", 5),
+    }
+
+    # Preserva escadas manuais salvas em nexusmind-routing-policy.json no espelho do control-plane
+    manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
+    if isinstance(manual_ladders, dict):
+        for gkey, entries in manual_ladders.items():
+            if isinstance(entries, list) and entries:
+                tier_groups[gkey] = entries
+
+    cp_out = dict(prev_cp) if isinstance(prev_cp, dict) else {}
+    prev_summary = cp_out.get("summary") if isinstance(cp_out.get("summary"), dict) else {}
+    cp_out.update({
+        "evalVersion": cp_out.get("evalVersion") or "discovery-sota-v3",
+        "updatedAt": now_iso,
+        "usageSampleSize": usage_sample or cp_out.get("usageSampleSize") or 30000,
+        "policy": pol_raw or cp_out.get("policy") or {},
+        "summary": {
+            **prev_summary,
+            "totalEvaluated": len(all_rows),
+            "approvedCount": len(approved_all),
+            "autoEligibleCount": len(auto_pool),
+            "vipApprovedCount": len(vip_pool),
+        },
+        "tierFallbackGroups": tier_groups,
+        "models": all_rows,
+    })
+
+    tmp_cp = cp_path.with_suffix(".json.tmp")
+    tmp_cp.write_text(json.dumps(cp_out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_cp.replace(cp_path)
+
+    # Atualiza contadores no router-discovery-report.json se existir
+    if report_path.exists():
+        try:
+            rep = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(rep, dict):
+                approved_by_prov: dict[str, int] = {}
+                for r in approved_all:
+                    p = str(r.get("provider") or "nexusmind_openai")
+                    approved_by_prov[p] = approved_by_prov.get(p, 0) + 1
+                rep["updatedAt"] = now_iso
+                rep["approvedCount"] = len(approved_all)
+                rep["autoApprovedCount"] = len(auto_pool)
+                rep["vipApprovedCount"] = len(vip_pool)
+                rep["tierCounts"] = {k: len(v) for k, v in tier_groups.items()}
+                if isinstance(rep.get("apis"), list):
+                    for info in rep["apis"]:
+                        if isinstance(info, dict) and info.get("provider"):
+                            info["approvedCount"] = approved_by_prov.get(str(info["provider"]), 0)
+                tmp_rep = report_path.with_suffix(".json.tmp")
+                tmp_rep.write_text(json.dumps(rep, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                tmp_rep.replace(report_path)
+        except Exception:
+            pass
+
+    qualified_tiers = [
+        gkey
+        for gkey, entries in tier_groups.items()
+        if any(str(e.get("model") or "").lower() == ml for e in entries)
+    ]
+
+    return {
+        "ok": True,
+        "model": mid,
+        "provider": prov,
+        "online": probe["online"],
+        "toolCallOk": probe["toolCallOk"],
+        "schemaFidelity": probe["schemaFidelity"],
+        "evalApproved": approved,
+        "evalScore": eval_score,
+        "tierScores": tier_scores,
+        "latencyMs": probe["latencyMs"],
+        "policyState": policy_state,
+        "qualifiedTiers": qualified_tiers,
+        "error": probe["error"],
+        "testedAt": now_iso,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Descoberta e Eval de Tool-Calling nas 4 APIs do NexusMind")
     parser.add_argument("--max-models", type=int, default=80, help="Máximo de modelos ativos para testar (0 = todos)")
     parser.add_argument("--force", action="store_true", help="Ignora cache de 6h e retesta todos os candidatos")
     parser.add_argument("--workers", type=int, default=4, help="Concorrência máxima de sondas (default: 4)")
+    parser.add_argument("--qualify-model", nargs=2, metavar=("MODEL", "PROVIDER"), help="Qualifica um único modelo para os Tiers")
     args = parser.parse_args()
+
+    if args.qualify_model:
+        res = qualify_single_model(args.qualify_model[0], args.qualify_model[1])
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
 
     res = run_discover_and_eval(max_models=args.max_models, force=args.force, workers=args.workers)
     print(json.dumps(res, indent=2, ensure_ascii=False))

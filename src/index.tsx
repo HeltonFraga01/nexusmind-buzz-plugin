@@ -20,6 +20,7 @@ import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
 import {
   getRouterHealth,
   getRouterMetrics,
+  qualifyModelForTier,
   registerRouterProviderViaPlugin,
   resetRouterCircuits,
 } from "./services/local-router";
@@ -842,6 +843,19 @@ export function apply(ctx: Context) {
       Record<string, { status: "testing" | "ok" | "error"; latency?: number; errorMsg?: string }>
     >({});
 
+    const [modelQualifications, setModelQualifications] = React.useState<
+      Record<
+        string,
+        {
+          status: "testing" | "approved" | "rejected";
+          score?: number;
+          latencyMs?: number | null;
+          qualifiedTiers?: string[];
+          error?: string | null;
+        }
+      >
+    >({});
+
     // Primary Workspace Section (Modelos | Ranking & Roteamento | Roteador Local | Autopiloto & VIP | Agentes Buzz)
     const [activeSection, setActiveSection] = React.useState<"catalog" | "ranking" | "router" | "autopilot" | "agents">("catalog");
     const [showGatewayDetails, setShowGatewayDetails] = React.useState<boolean>(false);
@@ -1496,6 +1510,99 @@ subprocess.run([sys.executable, script_path])
       }
     };
 
+    const handleQualifySingleModel = async (mid: string) => {
+      const modelObj = models.find((m) => m.id === mid);
+      const grps = getModelGroups(modelObj || mid);
+
+      type CanonicalGroupId = keyof typeof CANONICAL_GROUPS;
+      let targetGroup: CanonicalGroupId;
+      if (selectedGroupTab !== "all" && selectedGroupTab in CANONICAL_GROUPS && grps.includes(selectedGroupTab)) {
+        targetGroup = selectedGroupTab as CanonicalGroupId;
+      } else if (grps.includes("nexusmind_anthropic")) {
+        targetGroup = "nexusmind_anthropic";
+      } else if (grps.includes("nexusmind_antigravity")) {
+        targetGroup = "nexusmind_antigravity";
+      } else if (grps.includes("nexusmind_grok")) {
+        targetGroup = "nexusmind_grok";
+      } else {
+        targetGroup = "nexusmind_openai";
+      }
+
+      setModelQualifications((prev: any) => ({
+        ...prev,
+        [mid]: { status: "testing" },
+      }));
+
+      const res = await qualifyModelForTier(ctx, mid, targetGroup);
+      if (res.ok && res.evalApproved) {
+        setModelQualifications((prev: any) => ({
+          ...prev,
+          [mid]: {
+            status: "approved",
+            score: res.evalScore,
+            latencyMs: res.latencyMs,
+            qualifiedTiers: res.qualifiedTiers,
+            error: null,
+          },
+        }));
+        setModelTests((prev: any) => ({
+          ...prev,
+          [mid]: { status: "ok", latency: res.latencyMs ?? undefined },
+        }));
+        const tiersTxt =
+          res.qualifiedTiers.length > 0
+            ? ` Entrou nos Tiers: ${res.qualifiedTiers.join(", ")}.`
+            : " Aprovado no catálogo de Tiers (pronto para uso no Roteador Local).";
+        setStatusMessage({
+          type: "success",
+          text: `${mid} qualificado com ${res.evalScore} pts (${res.latencyMs ?? "-"}ms).${tiersTxt}`,
+        });
+      } else {
+        const errReason =
+          res.error ||
+          (!res.online ? "offline" : !res.toolCallOk ? "falhou em tool-calling/schema" : `score ${res.evalScore} < 70`);
+        setModelQualifications((prev: any) => ({
+          ...prev,
+          [mid]: {
+            status: "rejected",
+            score: res.evalScore,
+            latencyMs: res.latencyMs,
+            qualifiedTiers: [],
+            error: errReason,
+          },
+        }));
+        if (!res.online) {
+          setModelTests((prev: any) => ({
+            ...prev,
+            [mid]: { status: "error", errorMsg: errReason, latency: res.latencyMs ?? undefined },
+          }));
+        }
+        setStatusMessage({
+          type: "error",
+          text: `${mid} não qualificado para Tier: ${errReason}.`,
+        });
+      }
+    };
+
+    const handleBatchQualifyVisible = async () => {
+      const visible = paginatedModels.filter((m) => !disabledModels.includes(m.id));
+      if (visible.length === 0) return;
+
+      setStatusMessage({
+        type: "info",
+        text: `Rodando teste de qualificação de Tier (Tool-Calling + Schema) em ${visible.length} modelo(s) visíveis...`,
+      });
+
+      for (const m of visible) {
+        await handleQualifySingleModel(m.id);
+      }
+
+      setStatusMessage({
+        type: "success",
+        text: `Qualificação concluída para os ${visible.length} modelos visíveis. Escadas de Tier atualizadas.`,
+      });
+    };
+
     const handleBatchTestVisible = async () => {
       const visible = paginatedModels.filter((m) => !disabledModels.includes(m.id));
       if (visible.length === 0) return;
@@ -1925,7 +2032,7 @@ print("SYNC_SUCCESS")
         setLastSyncTime(now);
         localStorage.setItem("nexusmind_last_sync_time", now);
 
-        const totalActive = models.length - disabledModels.length;
+        const totalActive = models.filter((m: any) => !disabledModels.includes(m.id)).length;
         const gooseTotal = Object.values(gooseModelsMap).reduce((acc, arr) => acc + arr.length, 0);
         setStatusMessage({
           type: "success",
@@ -2542,7 +2649,7 @@ print("SYNC_SUCCESS")
                   null,
             // 3. KPI STRIP 4 CARDS (CodeDen Style + Buzz Accent Progress Bar)
             (() => {
-              const activeCount = Math.max(0, models.length - disabledModels.length);
+              const activeCount = models.filter((m: any) => !disabledModels.includes(m.id)).length;
               const activePct = models.length > 0 ? Math.round((activeCount / models.length) * 100) : 0;
               return h(
                 "div",
@@ -3001,6 +3108,20 @@ print("SYNC_SUCCESS")
                     h(
                       "button",
                       {
+                        onClick: handleBatchQualifyVisible,
+                        title: "Roda teste real de Tool-Calling + Schema nos modelos visíveis para qualificar nos Tiers",
+                        style: {
+                          ...btnNeutral,
+                          color: "var(--nm-primary-text)",
+                          borderColor: "var(--nm-primary-border, var(--border-primary, #333333))",
+                        },
+                      },
+                      SVG_ICONS.shield({ h, width: 12, height: 12 }),
+                      "Qualificar visíveis"
+                    ),
+                    h(
+                      "button",
+                      {
                         onClick: handleQuickProtectVips,
                         style: {
                           ...btnNeutral,
@@ -3122,6 +3243,7 @@ print("SYNC_SUCCESS")
                     lower.includes("luna");
                   const isFree = lower.includes(":free") || lower.includes("free");
                   const testRes = modelTests[mid];
+                  const qualRes = modelQualifications[mid];
 
                   return h(
                     "div",
@@ -3236,11 +3358,48 @@ print("SYNC_SUCCESS")
                             ? `${testRes.latency}ms · OK`
                             : `Erro · ${testRes.errorMsg || "Falha"}`
                         ),
+                      qualRes &&
+                        h(
+                          "span",
+                          {
+                            title:
+                              qualRes.status === "approved"
+                                ? qualRes.qualifiedTiers && qualRes.qualifiedTiers.length > 0
+                                  ? `Aprovado nos Tiers: ${qualRes.qualifiedTiers.join(", ")}`
+                                  : "Aprovado no Eval de Tool-Calling (>= 70 pts)"
+                                : qualRes.error || "Reprovado no Eval de Tier",
+                            style: {
+                              fontSize: "11px",
+                              padding: "2px 7px",
+                              borderRadius: "5px",
+                              fontFamily: "monospace",
+                              backgroundColor:
+                                qualRes.status === "approved"
+                                  ? "var(--green-3, #132d21)"
+                                  : qualRes.status === "testing"
+                                  ? "var(--blue-3, #13253a)"
+                                  : "var(--red-3, #3b1219)",
+                              color:
+                                qualRes.status === "approved"
+                                  ? "var(--green-11, #3dd68c)"
+                                  : qualRes.status === "testing"
+                                  ? "var(--blue-11, #70b8ff)"
+                                  : "var(--red-11, #ff9592)",
+                              fontWeight: "600",
+                            },
+                          },
+                          qualRes.status === "testing"
+                            ? "Qualificando..."
+                            : qualRes.status === "approved"
+                            ? `Tier ✓ ${qualRes.score ?? "-"} pts`
+                            : `Reprovado · ${qualRes.error || "Eval"}`
+                        ),
                       h(
                         "button",
                         {
                           onClick: () => handleTestSingleModel(mid),
                           disabled: testRes?.status === "testing",
+                          title: "Ping rápido de conectividade e latência",
                           style: {
                             borderRadius: "6px",
                             padding: "4px 9px",
@@ -3257,6 +3416,29 @@ print("SYNC_SUCCESS")
                         },
                         SVG_ICONS.pulse({ h, width: 11, height: 11 }),
                         "Testar"
+                      ),
+                      h(
+                        "button",
+                        {
+                          onClick: () => handleQualifySingleModel(mid),
+                          disabled: qualRes?.status === "testing",
+                          title: "Roda teste real de Tool-Calling + Schema JSON para qualificar o modelo a entrar nos Tiers",
+                          style: {
+                            borderRadius: "6px",
+                            padding: "4px 9px",
+                            backgroundColor: "var(--affordance-subtle, #232323)",
+                            color: "var(--nm-primary-text)",
+                            border: "1px solid var(--border-primary, #333333)",
+                            fontSize: "11px",
+                            fontWeight: "600",
+                            cursor: qualRes?.status === "testing" ? "not-allowed" : "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                          },
+                        },
+                        SVG_ICONS.shield({ h, width: 11, height: 11 }),
+                        qualRes?.status === "testing" ? "Qualificando..." : "Qualificar"
                       ),
                       (() => {
                         const rowGroup = item.primaryGroup || getModelGroups(item)[0];

@@ -439,3 +439,76 @@ export async function clearManualTierLadder(
     return { ok: false, message: `Erro ao restaurar tier: ${err?.message || String(err)}` };
   }
 }
+
+export interface ModelQualificationResult {
+  ok: boolean;
+  model: string;
+  provider: string;
+  online: boolean;
+  toolCallOk: boolean;
+  schemaFidelity: number;
+  evalApproved: boolean;
+  evalScore: number;
+  tierScores?: Record<string, number>;
+  latencyMs: number | null;
+  policyState?: string;
+  qualifiedTiers: string[];
+  error?: string | null;
+  testedAt?: string;
+}
+
+export async function qualifyModelForTier(
+  ctx: any,
+  modelId: string,
+  providerId: string
+): Promise<ModelQualificationResult> {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, ["--qualify-model", modelId, providerId]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && parsed?.ok) {
+      return {
+        ok: true,
+        model: String(parsed.model || modelId),
+        provider: String(parsed.provider || providerId),
+        online: Boolean(parsed.online),
+        toolCallOk: Boolean(parsed.toolCallOk),
+        schemaFidelity: Number(parsed.schemaFidelity || 0),
+        evalApproved: Boolean(parsed.evalApproved),
+        evalScore: Number(parsed.evalScore || 0),
+        tierScores: parsed.tierScores || {},
+        latencyMs: typeof parsed.latencyMs === "number" ? parsed.latencyMs : null,
+        policyState: parsed.policyState,
+        qualifiedTiers: Array.isArray(parsed.qualifiedTiers) ? parsed.qualifiedTiers : [],
+        error: parsed.error || null,
+        testedAt: parsed.testedAt,
+      };
+    }
+    return {
+      ok: false,
+      model: modelId,
+      provider: providerId,
+      online: false,
+      toolCallOk: false,
+      schemaFidelity: 0,
+      evalApproved: false,
+      evalScore: 0,
+      latencyMs: null,
+      qualifiedTiers: [],
+      error: parsed?.error || `Falha na qualificação (exit ${code}): ${stdout.slice(0, 120)}`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      model: modelId,
+      provider: providerId,
+      online: false,
+      toolCallOk: false,
+      schemaFidelity: 0,
+      evalApproved: false,
+      evalScore: 0,
+      latencyMs: null,
+      qualifiedTiers: [],
+      error: err?.message || "Erro ao executar teste de qualificação",
+    };
+  }
+}
