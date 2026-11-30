@@ -511,15 +511,51 @@ export const NEXUSMIND_AUTH_JSON_PATHS = [
   "~/.buzz/.pi/agent/auth.json",
 ];
 
+let _spawnedAuthCache: { ts: number; data: Record<string, any> } | null = null;
+
 export async function resolveGroupKey(ctx: any, grupo: string): Promise<string> {
-  if (!grupo || typeof ctx?.host?.readFile !== "function") return "";
-  for (const p of NEXUSMIND_AUTH_JSON_PATHS) {
+  if (!grupo) return "";
+  if (typeof ctx?.host?.readFile === "function") {
+    for (const p of NEXUSMIND_AUTH_JSON_PATHS) {
+      try {
+        const raw = await ctx.host.readFile(p);
+        if (!raw) continue;
+        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+        const data = JSON.parse(text);
+        const entry = data?.[grupo];
+        const key = entry && typeof entry.key === "string" ? entry.key : "";
+        if (key) return key;
+      } catch {}
+    }
+  }
+  // Fallback via host.spawn("python") quando readFile não resolve ~/.buzz/.pi/auth.json no sandbox da WebView
+  if (typeof ctx?.host?.spawn === "function") {
     try {
-      const raw = await ctx.host.readFile(p);
-      if (!raw) continue;
-      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-      const data = JSON.parse(text);
-      const entry = data?.[grupo];
+      const now = Date.now();
+      if (!_spawnedAuthCache || now - _spawnedAuthCache.ts > 60_000) {
+        const py = [
+          "import os, json",
+          "for p in [os.path.expanduser('~/.buzz/.pi/auth.json'), os.path.expanduser('~/.buzz/.pi/agent/auth.json')]:",
+          "  if os.path.exists(p):",
+          "    try:",
+          "      print(open(p, 'r', encoding='utf-8').read())",
+          "      break",
+          "    except Exception: pass",
+        ].join("\n");
+        let stdout = "";
+        const proc = await ctx.host.spawn("python", {
+          args: [py],
+          onStdout: (chunk: string) => {
+            stdout += chunk;
+          },
+        });
+        await proc.exited;
+        const parsed = stdout.trim() ? JSON.parse(stdout.trim()) : null;
+        if (parsed && typeof parsed === "object") {
+          _spawnedAuthCache = { ts: now, data: parsed };
+        }
+      }
+      const entry = _spawnedAuthCache?.data?.[grupo];
       const key = entry && typeof entry.key === "string" ? entry.key : "";
       if (key) return key;
     } catch {}

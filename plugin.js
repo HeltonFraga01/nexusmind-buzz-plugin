@@ -6560,16 +6560,51 @@ const NEXUSMIND_AUTH_JSON_PATHS = [
   "/Users/heltonfraga/.buzz/.pi/agent/auth.json",
   "~/.buzz/.pi/agent/auth.json"
 ];
+let _spawnedAuthCache = null;
 async function resolveGroupKey(ctx, grupo) {
-  var _a;
-  if (!grupo || typeof ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile) !== "function") return "";
-  for (const p of NEXUSMIND_AUTH_JSON_PATHS) {
+  var _a, _b, _c;
+  if (!grupo) return "";
+  if (typeof ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile) === "function") {
+    for (const p of NEXUSMIND_AUTH_JSON_PATHS) {
+      try {
+        const raw = await ctx.host.readFile(p);
+        if (!raw) continue;
+        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+        const data = JSON.parse(text);
+        const entry = data == null ? void 0 : data[grupo];
+        const key = entry && typeof entry.key === "string" ? entry.key : "";
+        if (key) return key;
+      } catch {
+      }
+    }
+  }
+  if (typeof ((_b = ctx == null ? void 0 : ctx.host) == null ? void 0 : _b.spawn) === "function") {
     try {
-      const raw = await ctx.host.readFile(p);
-      if (!raw) continue;
-      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-      const data = JSON.parse(text);
-      const entry = data == null ? void 0 : data[grupo];
+      const now = Date.now();
+      if (!_spawnedAuthCache || now - _spawnedAuthCache.ts > 6e4) {
+        const py = [
+          "import os, json",
+          "for p in [os.path.expanduser('~/.buzz/.pi/auth.json'), os.path.expanduser('~/.buzz/.pi/agent/auth.json')]:",
+          "  if os.path.exists(p):",
+          "    try:",
+          "      print(open(p, 'r', encoding='utf-8').read())",
+          "      break",
+          "    except Exception: pass"
+        ].join("\n");
+        let stdout = "";
+        const proc = await ctx.host.spawn("python", {
+          args: [py],
+          onStdout: (chunk) => {
+            stdout += chunk;
+          }
+        });
+        await proc.exited;
+        const parsed = stdout.trim() ? JSON.parse(stdout.trim()) : null;
+        if (parsed && typeof parsed === "object") {
+          _spawnedAuthCache = { ts: now, data: parsed };
+        }
+      }
+      const entry = (_c = _spawnedAuthCache == null ? void 0 : _spawnedAuthCache.data) == null ? void 0 : _c[grupo];
       const key = entry && typeof entry.key === "string" ? entry.key : "";
       if (key) return key;
     } catch {
