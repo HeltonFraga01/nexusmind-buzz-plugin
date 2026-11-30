@@ -210,6 +210,9 @@ class RouterState:
         self._provider_open_until: dict[str, float] = {}
         self._provider_reasons: dict[str, str] = {}
         self._provider_recent_failed_models: dict[str, dict[str, float]] = {}
+        self._consecutive_slow_turns: dict[str, int] = {}
+        self.slow_turn_threshold_ms: int = 60_000
+        self.extreme_turn_threshold_ms: int = 120_000
         self.api_keys = load_api_keys(self.buzz_dir)
         self.stats = {
             "total_requests": 0,
@@ -405,6 +408,24 @@ class RouterState:
                 if bucket:
                     bucket.pop(key, None)
 
+    def record_latency(self, model_id: str, latency_ms: int) -> None:
+        """Circuit breaker de latência: abre circuito se um modelo travar >=120s ou >=60s 2x seguidas."""
+        key = model_id.strip().lower()
+        if not key or latency_ms <= 0:
+            return
+        if latency_ms >= self.extreme_turn_threshold_ms:
+            self._consecutive_slow_turns[key] = 0
+            self.open_circuit(model_id, f"slow_turn_extreme ({latency_ms}ms >= {self.extreme_turn_threshold_ms}ms)")
+            return
+        if latency_ms >= self.slow_turn_threshold_ms:
+            cnt = self._consecutive_slow_turns.get(key, 0) + 1
+            self._consecutive_slow_turns[key] = cnt
+            if cnt >= 2:
+                self._consecutive_slow_turns[key] = 0
+                self.open_circuit(model_id, f"slow_turn_2x ({latency_ms}ms >= {self.slow_turn_threshold_ms}ms)")
+        else:
+            self._consecutive_slow_turns.pop(key, None)
+
     def reset_all_circuits(self) -> dict[str, int]:
         with self._lock:
             m_count = len(self._circuit_open_until)
@@ -414,6 +435,7 @@ class RouterState:
             self._provider_open_until.clear()
             self._provider_reasons.clear()
             self._provider_recent_failed_models.clear()
+            self._consecutive_slow_turns.clear()
             return {"models_cleared": m_count, "providers_cleared": p_count}
 
     def get_open_circuits(self) -> dict[str, dict[str, Any]]:
@@ -767,7 +789,7 @@ def make_handler(state: RouterState):
                     {
                         "ok": True,
                         "service": "nexusmind-local-router",
-                        "version": "2.2.0",
+                        "version": "2.2.1",
                         "pid": os.getpid(),
                         "uptime_sec": round(time.time() - state.started_at, 1),
                         "stats": state.stats,
@@ -932,6 +954,8 @@ def make_handler(state: RouterState):
                                 self.end_headers()
                                 self.wfile.write(resp_bytes)
 
+                            hop_latency_ms = int((time.time() - hop_t0) * 1000)
+                            state.record_latency(cand_model, hop_latency_ms)
                             telemetry_entry: dict[str, Any] = {
                                 "ts": datetime.now(timezone.utc).isoformat(),
                                 "requested_model": requested_model,
@@ -941,7 +965,7 @@ def make_handler(state: RouterState):
                                 "sticky_attempt": attempt_idx,
                                 "status": resp_status,
                                 "stream": is_stream,
-                                "latency_ms": int((time.time() - hop_t0) * 1000),
+                                "latency_ms": hop_latency_ms,
                                 "total_latency_ms": int((time.time() - t_start) * 1000),
                                 "failed_attempts": failed_attempts,
                             }
