@@ -582,10 +582,70 @@ class RouterState:
         }
 
 
+def _extract_usage_from_obj(obj: Any) -> dict[str, int] | None:
+    """Extrai métricas normalizadas de tokens de payloads OpenAI ou Anthropic (stream ou JSON)."""
+    if not isinstance(obj, dict):
+        return None
+    u = obj.get("usage")
+    if not isinstance(u, dict):
+        msg = obj.get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
+            u = msg["usage"]
+    if not isinstance(u, dict):
+        return None
+
+    in_tok = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
+    out_tok = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
+    p_details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+    cache_read = int(
+        u.get("cache_read_input_tokens")
+        or u.get("cache_read_tokens")
+        or p_details.get("cached_tokens")
+        or 0
+    )
+    cache_write = int(
+        u.get("cache_creation_input_tokens")
+        or u.get("cache_write_tokens")
+        or 0
+    )
+    tot_tok = int(u.get("total_tokens") or (in_tok + out_tok + cache_read + cache_write))
+    if tot_tok <= 0 and in_tok <= 0 and out_tok <= 0:
+        return None
+    return {
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "total_tokens": tot_tok,
+    }
+
+
+def _extract_usage_from_sse_block(block: bytes) -> dict[str, int] | None:
+    if b'"usage"' not in block:
+        return None
+    latest: dict[str, int] | None = None
+    for raw_line in block.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload or payload == b"[DONE]" or b'"usage"' not in payload:
+            continue
+        try:
+            parsed = json.loads(payload.decode("utf-8", errors="replace"))
+            u = _extract_usage_from_obj(parsed)
+            if u:
+                latest = u
+        except Exception:
+            continue
+    return latest
+
+
 def _stream_with_keepalive(
     upstream_resp: Any,
     wfile: Any,
     keepalive_sec: float = 15.0,
+    usage_out: dict[str, int] | None = None,
 ) -> bool:
     """Repassa SSE do upstream em fronteiras completas de evento (`\\n\\n`), enviando `: keepalive\\n\\n`
     apenas entre eventos completos (nunca no meio de um chunk JSON parcial).
@@ -643,6 +703,11 @@ def _stream_with_keepalive(
                 return True
             if isinstance(item, Exception):
                 return False
+            if usage_out is not None:
+                found_usage = _extract_usage_from_sse_block(item)
+                if found_usage:
+                    usage_out.clear()
+                    usage_out.update(found_usage)
             try:
                 wfile.write(item)
                 wfile.flush()
@@ -702,7 +767,7 @@ def make_handler(state: RouterState):
                     {
                         "ok": True,
                         "service": "nexusmind-local-router",
-                        "version": "2.1.1",
+                        "version": "2.2.0",
                         "pid": os.getpid(),
                         "uptime_sec": round(time.time() - state.started_at, 1),
                         "stats": state.stats,
@@ -835,6 +900,7 @@ def make_handler(state: RouterState):
                                 "X-NexusMind-Sticky-Attempt": str(attempt_idx),
                             }
 
+                            captured_usage: dict[str, int] = {}
                             if is_stream or "text/event-stream" in resp_ct.lower():
                                 self.send_response(resp_status)
                                 self.send_header("Content-Type", resp_ct)
@@ -843,10 +909,21 @@ def make_handler(state: RouterState):
                                 for k, v in extra_headers.items():
                                     self.send_header(k, v)
                                 self.end_headers()
-                                _stream_with_keepalive(resp, self.wfile, keepalive_sec=state.sse_keepalive_sec)
+                                _stream_with_keepalive(
+                                    resp,
+                                    self.wfile,
+                                    keepalive_sec=state.sse_keepalive_sec,
+                                    usage_out=captured_usage,
+                                )
                                 self.close_connection = True
                             else:
                                 resp_bytes = resp.read()
+                                try:
+                                    u = _extract_usage_from_obj(json.loads(resp_bytes.decode("utf-8", errors="replace")))
+                                    if u:
+                                        captured_usage.update(u)
+                                except Exception:
+                                    pass
                                 self.send_response(resp_status)
                                 self.send_header("Content-Type", resp_ct)
                                 self.send_header("Content-Length", str(len(resp_bytes)))
@@ -855,21 +932,22 @@ def make_handler(state: RouterState):
                                 self.end_headers()
                                 self.wfile.write(resp_bytes)
 
-                            state.record_telemetry(
-                                {
-                                    "ts": datetime.now(timezone.utc).isoformat(),
-                                    "requested_model": requested_model,
-                                    "actual_model": cand_model,
-                                    "provider": cand_prov,
-                                    "hop": hop_idx,
-                                    "sticky_attempt": attempt_idx,
-                                    "status": resp_status,
-                                    "stream": is_stream,
-                                    "latency_ms": int((time.time() - hop_t0) * 1000),
-                                    "total_latency_ms": int((time.time() - t_start) * 1000),
-                                    "failed_attempts": failed_attempts,
-                                }
-                            )
+                            telemetry_entry: dict[str, Any] = {
+                                "ts": datetime.now(timezone.utc).isoformat(),
+                                "requested_model": requested_model,
+                                "actual_model": cand_model,
+                                "provider": cand_prov,
+                                "hop": hop_idx,
+                                "sticky_attempt": attempt_idx,
+                                "status": resp_status,
+                                "stream": is_stream,
+                                "latency_ms": int((time.time() - hop_t0) * 1000),
+                                "total_latency_ms": int((time.time() - t_start) * 1000),
+                                "failed_attempts": failed_attempts,
+                            }
+                            if captured_usage:
+                                telemetry_entry.update(captured_usage)
+                            state.record_telemetry(telemetry_entry)
                             return
 
                     except urllib.error.HTTPError as http_err:
