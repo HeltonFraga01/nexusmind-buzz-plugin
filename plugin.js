@@ -6154,7 +6154,9 @@ const CANONICAL_GROUPS = {
   }
 };
 const NEXUSMIND_AUTH_JSON_PATHS = [
+  "/Users/heltonfraga/.buzz/.pi/auth.json",
   "~/.buzz/.pi/auth.json",
+  "/Users/heltonfraga/.buzz/.pi/agent/auth.json",
   "~/.buzz/.pi/agent/auth.json"
 ];
 async function resolveGroupKey(ctx, grupo) {

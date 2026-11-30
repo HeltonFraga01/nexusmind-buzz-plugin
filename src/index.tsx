@@ -504,7 +504,9 @@ export const CANONICAL_GROUPS = {
 // NUNCA logar o valor da chave; apenas o fato de estar vazia ou não.
 // ─────────────────────────────────────────────────────────────────────────────
 export const NEXUSMIND_AUTH_JSON_PATHS = [
+  "/Users/heltonfraga/.buzz/.pi/auth.json",
   "~/.buzz/.pi/auth.json",
+  "/Users/heltonfraga/.buzz/.pi/agent/auth.json",
   "~/.buzz/.pi/agent/auth.json",
 ];
 
