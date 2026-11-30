@@ -280,6 +280,27 @@ def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = U
                 else:
                     if gid not in catalog[mid]["providers"]:
                         catalog[mid]["providers"].append(gid)
+
+    # Atribuição determinística do provedor canônico (evita race condition de as_completed)
+    for mid, meta in catalog.items():
+        provs = meta["providers"]
+        ml = mid.lower()
+        if "nexusmind_grok" in provs and "grok" in ml:
+            meta["provider"] = "nexusmind_grok"
+        elif "nexusmind_antigravity" in provs and (
+            "gemini" in ml or "antigravity" in ml or "thinking" in ml or "gpt-oss" in ml
+        ):
+            meta["provider"] = "nexusmind_antigravity"
+        elif "nexusmind_anthropic" in provs and "claude" in ml:
+            meta["provider"] = "nexusmind_anthropic"
+        elif "nexusmind_anthropic" in provs:
+            meta["provider"] = "nexusmind_anthropic"
+        elif "nexusmind_grok" in provs:
+            meta["provider"] = "nexusmind_grok"
+        elif "nexusmind_antigravity" in provs:
+            meta["provider"] = "nexusmind_antigravity"
+        else:
+            meta["provider"] = provs[0]
     return catalog, api_summary
 
 
@@ -414,37 +435,37 @@ def probe_tool_calling(
 
 def score_for_tier(model_id: str, tier: str, latency_ms: int | None, calls: int, prod_pct: float | None) -> float:
     m = model_id.lower()
-    cap = 66.0
-    if any(k in m for k in ("opus", "gpt-6", "gpt-5", "sonnet-4-6", "sonnet-5", "hydrogen-high", "pro-high", "480b", "grok-4.3", "grok-4.20-multi-agent", "grok-4.6", "grok-4.7")):
+    cap = 76.0
+    if any(k in m for k in ("opus", "fable", "mythos", "gpt-6", "gpt-5", "o3", "sonnet-4-6", "sonnet-5", "hydrogen-high", "pro-high", "480b", "grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7", "grok-4.20-multi-agent", "deepseek-r1", "deepseek-v3")):
         cap = 93.0
-    elif any(k in m for k in ("sonnet", "codex", "qwen3-coder", "codestral", "mistral-large", "hydrogen-sonar", "grok-4.20", "gemini-3.8-flash-high", "gemini-3.5-flash-high", "gemini-2.5-pro", "gemini-3.1-pro", "nemotron-3.5-super")):
+    elif any(k in m for k in ("sonnet", "codex", "qwen3-coder", "qwen", "codestral", "devstral", "mistral-large", "hydrogen-sonar", "grok-4.20", "grok-build", "gemini-3.8-flash-high", "gemini-3.5-flash-high", "gemini-2.5-pro", "gemini-3.1-pro", "nemotron-3.5-super", "nemotron-3-ultra", "kimi", "glm-4", "glm-5", "minimax", "step-5", "laguna")):
         cap = 87.0
-    elif any(k in m for k in ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash", "hydrogen-low", "haiku", "nemotron")):
-        cap = 80.0
+    elif any(k in m for k in ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3-flash", "hydrogen-low", "haiku", "nemotron", "grok-composer", "deepseek", "llama-4", "gemma")):
+        cap = 81.0
     elif any(k in m for k in ("lite", "mini", "nano")):
-        cap = 70.0
+        cap = 74.0
 
-    tm = 75.0
+    tm = 76.0
     if tier in ("tier1_fast", "decision"):
-        if any(k in m for k in ("flash", "fast", "lite", "haiku", "mini")) and "thinking" not in m:
+        if any(k in m for k in ("flash", "fast", "bolt", "lite", "haiku", "mini", "laguna", "composer")) and "thinking" not in m:
             tm = 96.0
-        elif any(k in m for k in ("codex", "codestral", "non-reasoning")):
+        elif any(k in m for k in ("codex", "codestral", "non-reasoning", "step-5")):
             tm = 86.0
-        elif any(k in m for k in ("opus", "thinking", "reasoning", "480b")):
-            tm = 48.0
+        elif any(k in m for k in ("opus", "thinking", "reasoning", "480b", "550b", "1t-")):
+            tm = 50.0
     elif tier == "tier2_balanced":
-        if any(k in m for k in ("codex", "coder", "codestral", "sonnet", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash", "mistral-large", "grok-4.20")):
+        if any(k in m for k in ("codex", "coder", "codestral", "devstral", "sonnet", "fable", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-3.5-flash", "mistral-large", "grok-4.20", "grok-build", "qwen", "deepseek", "kimi", "laguna", "step-5")):
             tm = 95.0
     elif tier == "tier3_frontier":
-        if any(k in m for k in ("opus", "gpt-6", "sonnet", "hydrogen-high", "480b", "mistral-large", "grok-4.3", "grok-4.20-multi-agent", "pro")):
+        if any(k in m for k in ("opus", "fable", "mythos", "gpt-6", "gpt-5", "sonnet", "hydrogen-high", "480b", "550b", "1t-", "mistral-large", "grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7", "grok-4.20-multi-agent", "pro", "nemotron-3.5-super")):
             tm = 96.0
-        elif any(k in m for k in ("lite", "mini", "nano")):
-            tm = 45.0
+        elif any(k in m for k in ("lite", "mini", "nano", "bolt")):
+            tm = 48.0
     elif tier == "reasoning":
-        if any(k in m for k in ("thinking", "reasoning", "opus", "hydrogen-high", "grok-4.20-reasoning", "grok-4.20-multi-agent", "r1", "gpt-6")):
+        if any(k in m for k in ("thinking", "reasoning", "opus", "mythos", "o3", "o4", "hydrogen-high", "grok-4.20-reasoning", "grok-4.20-multi-agent", "r1", "gpt-6", "nemotron-3-ultra", "nemotron-3.5-super")):
             tm = 97.0
-        elif any(k in m for k in ("sonnet", "pro", "480b", "gemini-2.5-flash")):
-            tm = 85.0
+        elif any(k in m for k in ("sonnet", "fable", "pro", "480b", "gemini-2.5-flash", "deepseek", "kimi", "step-5")):
+            tm = 86.0
 
     speed = 70.0
     if isinstance(latency_ms, int) and latency_ms > 0:
@@ -499,12 +520,116 @@ def _interleave_by_provider(rows: list[dict[str, Any]], tier_key: str, limit: in
     return out
 
 
+def _model_family(model_id: str) -> str:
+    m = model_id.lower()
+    for fam in ("claude", "gemini", "grok", "gpt-", "codex", "deepseek", "qwen", "mistral", "nemotron", "kimi", "glm", "minimax", "stepfun", "poolside", "llama", "gemma"):
+        if fam in m:
+            return fam
+    return m.split("/")[0][:12]
+
+
+def _build_diverse_tier_ladders(
+    auto_pool: list[dict[str, Any]],
+    vip_pool: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Constrói escadas de failover garantindo diversidade de provedores e primários distintos entre tiers."""
+    used_primaries: set[str] = set()
+    used_families: set[str] = set()
+
+    def _pick_tier(pool: list[dict[str, Any]], tier_key: str, limit: int = 5) -> list[dict[str, Any]]:
+        ladder = _interleave_by_provider(pool, tier_key, limit=max(limit * 3, 15))
+        if not ladder:
+            return []
+        top_score = float(ladder[0].get("score") or 0)
+        chosen_idx = 0
+        for idx, cand in enumerate(ladder):
+            ml = str(cand["model"]).lower()
+            fam = _model_family(ml)
+            sc = float(cand.get("score") or 0)
+            if ml not in used_primaries and fam not in used_families and (top_score - sc) <= 14.0:
+                chosen_idx = idx
+                break
+        else:
+            for idx, cand in enumerate(ladder):
+                ml = str(cand["model"]).lower()
+                sc = float(cand.get("score") or 0)
+                if ml not in used_primaries and (top_score - sc) <= 14.0:
+                    chosen_idx = idx
+                    break
+        primary = ladder.pop(chosen_idx)
+        used_primaries.add(str(primary["model"]).lower())
+        used_families.add(_model_family(str(primary["model"])))
+        out = [primary]
+        seen = {str(primary["model"]).lower()}
+        for cand in ladder:
+            ml = str(cand["model"]).lower()
+            if ml in seen:
+                continue
+            seen.add(ml)
+            out.append(cand)
+            if len(out) >= limit:
+                break
+        return out
+
+    frontier_ladder = _pick_tier(auto_pool, "tier3_frontier", 5)
+    code_ladder = _pick_tier(auto_pool, "tier2_balanced", 5)
+    reasoning_ladder = _pick_tier(auto_pool, "reasoning", 5)
+    fast_ladder = _pick_tier(auto_pool, "tier1_fast", 5)
+
+    vip_non_iris = [r for r in vip_pool if r["model"].lower() != "gpt-6.1-terra"]
+
+    def _vip_first_with_auto_backfill(
+        vip_rows: list[dict[str, Any]],
+        fallback_rows: list[dict[str, Any]],
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for r in vip_rows:
+            ml = r["model"].lower()
+            if ml in seen:
+                continue
+            seen.add(ml)
+            out.append({"model": r["model"], "provider": r["provider"], "score": r.get("evalScore", 0)})
+            if len(out) >= limit:
+                return out
+        for entry in fallback_rows:
+            ml = str(entry["model"]).lower()
+            if ml in seen or ml == "gpt-6.1-terra":
+                continue
+            seen.add(ml)
+            out.append(entry)
+            if len(out) >= limit:
+                break
+        return out
+
+    iris_sorted = sorted(
+        vip_pool,
+        key=lambda r: (1 if r["model"].lower() == "gpt-6.1-terra" else 0, float(r.get("evalScore") or 0)),
+        reverse=True,
+    )
+    vip_leadership_sorted = _interleave_by_provider(vip_non_iris, "tier3_frontier", 5)
+    vip_leadership_rows = [
+        {"model": x["model"], "provider": x["provider"], "evalScore": x.get("score", 0)}
+        for x in vip_leadership_sorted
+    ]
+
+    return {
+        "group/vip-iris": _vip_first_with_auto_backfill(iris_sorted, frontier_ladder, 5),
+        "group/vip-leadership": _vip_first_with_auto_backfill(vip_leadership_rows, frontier_ladder, 5),
+        "group/frontier": frontier_ladder,
+        "group/reasoning": reasoning_ladder,
+        "group/code": code_ladder,
+        "group/fast": fast_ladder,
+    }
+
+
 def run_discover_and_eval(
     buzz_dir: Path | None = None,
     upstream_base: str = UPSTREAM_BASE,
-    max_models: int = 80,
+    max_models: int = 150,
     force: bool = False,
-    workers: int = 4,
+    workers: int = 6,
 ) -> dict[str, Any]:
     bdir = buzz_dir or _resolve_buzz_dir()
     scratch = bdir / ".scratch"
@@ -553,18 +678,43 @@ def run_discover_and_eval(
             "usageCalls": usage_calls,
         })
 
-    # Prioriza: VIPs, modelos com uso real, pagos antes de :free, intercalando provedores
-    active_candidates.sort(
-        key=lambda c: (
-            1 if c["policyState"] == "vip" else 0,
-            1 if not is_free_model(c["model"]) else 0,
-            c["usageCalls"],
-            c["model"],
-        ),
-        reverse=True,
-    )
-
-    to_eval = active_candidates if max_models <= 0 else active_candidates[:max_models]
+    # Intercala candidatos pelas 4 APIs para evitar que OpenAI monopolize o lote de testes
+    by_prov_cands: dict[str, list[dict[str, Any]]] = {}
+    for c in active_candidates:
+        by_prov_cands.setdefault(c["provider"], []).append(c)
+    for p_list in by_prov_cands.values():
+        p_list.sort(
+            key=lambda c: (
+                1 if c["policyState"] == "vip" else 0,
+                1 if not is_free_model(c["model"]) else 0,
+                c["usageCalls"],
+                c["model"],
+            ),
+            reverse=True,
+        )
+    if max_models <= 0:
+        to_eval = active_candidates
+    else:
+        interleaved: list[dict[str, Any]] = []
+        prov_order = ["nexusmind_anthropic", "nexusmind_grok", "nexusmind_antigravity", "nexusmind_openai"]
+        for p in list(by_prov_cands.keys()):
+            if p not in prov_order:
+                prov_order.append(p)
+        idx_by_p = {p: 0 for p in prov_order}
+        while len(interleaved) < max_models:
+            progressed = False
+            for p in prov_order:
+                lst = by_prov_cands.get(p) or []
+                i = idx_by_p[p]
+                if i < len(lst):
+                    interleaved.append(lst[i])
+                    idx_by_p[p] = i + 1
+                    progressed = True
+                    if len(interleaved) >= max_models:
+                        break
+            if not progressed:
+                break
+        to_eval = interleaved
 
     now_ts = time.time()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -650,55 +800,14 @@ def run_discover_and_eval(
     approved_all = [r for r in all_rows if r.get("evalApproved") and r.get("online")]
     auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and r["model"].lower() != "gpt-6.1-terra"]
     vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
-    vip_non_iris = [r for r in vip_pool if r["model"].lower() != "gpt-6.1-terra"]
 
-    # Escadas intercaladas por provedor (garante redundância multi-provedor real!)
-    frontier_ladder = _interleave_by_provider(auto_pool, "tier3_frontier", 5)
-
-    def _vip_first_with_auto_backfill(
-        vip_rows: list[dict[str, Any]],
-        fallback_rows: list[dict[str, Any]],
-        limit: int = 5,
-    ) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for r in vip_rows:
-            ml = r["model"].lower()
-            if ml in seen:
-                continue
-            seen.add(ml)
-            out.append({"model": r["model"], "provider": r["provider"], "score": r.get("evalScore", 0)})
-            if len(out) >= limit:
-                return out
-        for entry in fallback_rows:
-            ml = str(entry["model"]).lower()
-            if ml in seen or ml == "gpt-6.1-terra":
-                continue
-            seen.add(ml)
-            out.append(entry)
-            if len(out) >= limit:
-                break
-        return out
-
-    iris_sorted = sorted(
-        vip_pool,
-        key=lambda r: (1 if r["model"].lower() == "gpt-6.1-terra" else 0, float(r.get("evalScore") or 0)),
-        reverse=True,
-    )
-    vip_leadership_sorted = _interleave_by_provider(vip_non_iris, "tier3_frontier", 5)
-    vip_leadership_rows = [
-        {"model": x["model"], "provider": x["provider"], "evalScore": x.get("score", 0)}
-        for x in vip_leadership_sorted
-    ]
-
-    tier_groups = {
-        "group/vip-iris": _vip_first_with_auto_backfill(iris_sorted, frontier_ladder, 5),
-        "group/vip-leadership": _vip_first_with_auto_backfill(vip_leadership_rows, frontier_ladder, 5),
-        "group/frontier": frontier_ladder,
-        "group/reasoning": _interleave_by_provider(auto_pool, "reasoning", 5),
-        "group/code": _interleave_by_provider(auto_pool, "tier2_balanced", 5),
-        "group/fast": _interleave_by_provider(auto_pool, "tier1_fast", 5),
-    }
+    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
+    # Preserva escadas manuais salvas em nexusmind-routing-policy.json
+    manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
+    if isinstance(manual_ladders, dict):
+        for gkey, entries in manual_ladders.items():
+            if isinstance(entries, list) and entries:
+                tier_groups[gkey] = entries
 
     # Atualiza atomicamente model-control-plane.json preservando metadados úteis
     cp_out = dict(prev_cp) if isinstance(prev_cp, dict) else {}
@@ -858,54 +967,8 @@ def qualify_single_model(
     approved_all = [r for r in all_rows if r.get("evalApproved") and r.get("online") and r["model"].lower() not in blocked]
     auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and r["model"].lower() != "gpt-6.1-terra"]
     vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
-    vip_non_iris = [r for r in vip_pool if r["model"].lower() != "gpt-6.1-terra"]
 
-    frontier_ladder = _interleave_by_provider(auto_pool, "tier3_frontier", 5)
-
-    def _vip_first_with_auto_backfill(
-        vip_rows: list[dict[str, Any]],
-        fallback_rows: list[dict[str, Any]],
-        limit: int = 5,
-    ) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        for r in vip_rows:
-            rml = r["model"].lower()
-            if rml in seen:
-                continue
-            seen.add(rml)
-            out.append({"model": r["model"], "provider": r["provider"], "score": r.get("evalScore", 0)})
-            if len(out) >= limit:
-                return out
-        for entry in fallback_rows:
-            eml = str(entry["model"]).lower()
-            if eml in seen or eml == "gpt-6.1-terra":
-                continue
-            seen.add(eml)
-            out.append(entry)
-            if len(out) >= limit:
-                break
-        return out
-
-    iris_sorted = sorted(
-        vip_pool,
-        key=lambda r: (1 if r["model"].lower() == "gpt-6.1-terra" else 0, float(r.get("evalScore") or 0)),
-        reverse=True,
-    )
-    vip_leadership_sorted = _interleave_by_provider(vip_non_iris, "tier3_frontier", 5)
-    vip_leadership_rows = [
-        {"model": x["model"], "provider": x["provider"], "evalScore": x.get("score", 0)}
-        for x in vip_leadership_sorted
-    ]
-
-    tier_groups = {
-        "group/vip-iris": _vip_first_with_auto_backfill(iris_sorted, frontier_ladder, 5),
-        "group/vip-leadership": _vip_first_with_auto_backfill(vip_leadership_rows, frontier_ladder, 5),
-        "group/frontier": frontier_ladder,
-        "group/reasoning": _interleave_by_provider(auto_pool, "reasoning", 5),
-        "group/code": _interleave_by_provider(auto_pool, "tier2_balanced", 5),
-        "group/fast": _interleave_by_provider(auto_pool, "tier1_fast", 5),
-    }
+    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
 
     # Preserva escadas manuais salvas em nexusmind-routing-policy.json no espelho do control-plane
     manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
