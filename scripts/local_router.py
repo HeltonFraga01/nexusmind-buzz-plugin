@@ -369,9 +369,9 @@ class RouterState:
             if isinstance(cur, list):
                 seen_v = {str(x.get("model") or "").strip().lower() for x in cur}
                 cur_providers = {str(x.get("provider") or infer_provider(str(x.get("model") or ""))).strip() for x in cur}
-                # Primeiro garante pelo menos 1-2 backups de provedor diferente (evita SPOF se um provedor cair)
+                # Garante pelo menos 2 backups cross-provider DENTRO dos primeiros 5 slots (evita corte em [:5])
                 if len(cur_providers) < 2:
-                    cross_added = 0
+                    cross_backups: list[dict[str, Any]] = []
                     for cand in safety_pool:
                         cm = str(cand.get("model") or "").strip()
                         cpv = str(cand.get("provider") or infer_provider(cm)).strip()
@@ -381,10 +381,12 @@ class RouterState:
                         if not self._is_model_allowed_in_group(cm, cpv, vip_key):
                             continue
                         seen_v.add(cl)
-                        cur.append(cand)
-                        cross_added += 1
-                        if cross_added >= 2:
+                        cross_backups.append(cand)
+                        if len(cross_backups) >= 2:
                             break
+                    if cross_backups:
+                        keep_head = max(1, 5 - len(cross_backups))
+                        cur = cur[:keep_head] + cross_backups
                 if len(cur) < 5:
                     for cand in safety_pool:
                         cm = str(cand.get("model") or "").strip()
@@ -932,6 +934,8 @@ def make_handler(state: RouterState):
             for hop_idx, cand in enumerate(candidates):
                 cand_model = cand["model"]
                 cand_prov = cand["provider"]
+                if hop_idx > 0 and state.is_provider_circuit_open(cand_prov):
+                    continue
                 api_key = state.api_keys.get(cand_prov) or next(iter(state.api_keys.values()))
 
                 # VIP Sticky Retry: para Iris no modelo primário (hop 0), tenta até N retries antes de trocar
