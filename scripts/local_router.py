@@ -366,20 +366,38 @@ class RouterState:
             if vip_key in manual_ladders:
                 continue
             cur = out.get(vip_key)
-            if isinstance(cur, list) and len(cur) < 5:
+            if isinstance(cur, list):
                 seen_v = {str(x.get("model") or "").strip().lower() for x in cur}
-                for cand in safety_pool:
-                    cm = str(cand.get("model") or "").strip()
-                    cpv = str(cand.get("provider") or infer_provider(cm)).strip()
-                    cl = cm.lower()
-                    if not cm or cl in seen_v or cl == "gpt-6.1-terra":
-                        continue
-                    if not self._is_model_allowed_in_group(cm, cpv, vip_key):
-                        continue
-                    seen_v.add(cl)
-                    cur.append(cand)
-                    if len(cur) >= 5:
-                        break
+                cur_providers = {str(x.get("provider") or infer_provider(str(x.get("model") or ""))).strip() for x in cur}
+                # Primeiro garante pelo menos 1-2 backups de provedor diferente (evita SPOF se um provedor cair)
+                if len(cur_providers) < 2:
+                    cross_added = 0
+                    for cand in safety_pool:
+                        cm = str(cand.get("model") or "").strip()
+                        cpv = str(cand.get("provider") or infer_provider(cm)).strip()
+                        cl = cm.lower()
+                        if not cm or cl in seen_v or cl == "gpt-6.1-terra" or cpv in cur_providers:
+                            continue
+                        if not self._is_model_allowed_in_group(cm, cpv, vip_key):
+                            continue
+                        seen_v.add(cl)
+                        cur.append(cand)
+                        cross_added += 1
+                        if cross_added >= 2:
+                            break
+                if len(cur) < 5:
+                    for cand in safety_pool:
+                        cm = str(cand.get("model") or "").strip()
+                        cpv = str(cand.get("provider") or infer_provider(cm)).strip()
+                        cl = cm.lower()
+                        if not cm or cl in seen_v or cl == "gpt-6.1-terra":
+                            continue
+                        if not self._is_model_allowed_in_group(cm, cpv, vip_key):
+                            continue
+                        seen_v.add(cl)
+                        cur.append(cand)
+                        if len(cur) >= 5:
+                            break
                 out[vip_key] = cur
         return out
 

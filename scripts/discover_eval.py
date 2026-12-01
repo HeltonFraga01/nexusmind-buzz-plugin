@@ -585,15 +585,27 @@ def _build_diverse_tier_ladders(
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
+        # Reserve até 2 vagas para fallback cross-provider se houver alternativas fora do provedor VIP
+        has_cross_provider_fb = any(
+            str(fb.get("provider") or "") not in {str(r.get("provider") or "") for r in vip_rows}
+            for fb in fallback_rows
+        )
+        vip_cap = max(1, limit - 2) if has_cross_provider_fb else limit
         for r in vip_rows:
             ml = r["model"].lower()
             if ml in seen:
                 continue
             seen.add(ml)
             out.append({"model": r["model"], "provider": r["provider"], "score": r.get("evalScore", 0)})
-            if len(out) >= limit:
-                return out
-        for entry in fallback_rows:
+            if len(out) >= vip_cap:
+                break
+        # Garante primeiro candidatos de outro provedor para eliminar ponto único de falha
+        vip_providers = {str(x.get("provider") or "") for x in out}
+        ordered_fb = sorted(
+            fallback_rows,
+            key=lambda e: 0 if str(e.get("provider") or "") not in vip_providers else 1,
+        )
+        for entry in ordered_fb:
             ml = str(entry["model"]).lower()
             if ml in seen or ml == "gpt-6.1-terra":
                 continue
