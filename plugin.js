@@ -2566,6 +2566,221 @@ function createModelRankingTabComponent(ctx, groups) {
     );
   };
 }
+function resolveNativeAgentActivityTab(ctx, target) {
+  var _a, _b;
+  if (!target) return null;
+  try {
+    const agentsApi = ctx == null ? void 0 : ctx.agents;
+    const snapAgents = Array.isArray((_b = (_a = agentsApi == null ? void 0 : agentsApi.snapshot) == null ? void 0 : _a.call(agentsApi)) == null ? void 0 : _b.agents) ? agentsApi.snapshot().agents : [];
+    const pkLow = String(target.pubkey || "").trim().toLowerCase();
+    const keyStr = String(target.agentKey || "").trim();
+    const nameLow = String(target.name || "").trim().toLowerCase();
+    const rawAgent = (keyStr ? snapAgents.find((a) => String((a == null ? void 0 : a.key) || "") === keyStr) : null) || (pkLow ? snapAgents.find((a) => String((a == null ? void 0 : a.pubkey) || "").toLowerCase() === pkLow) : null) || (nameLow ? snapAgents.find((a) => String((a == null ? void 0 : a.name) || "").toLowerCase() === nameLow) : null) || null;
+    if (!rawAgent) return null;
+    const types = typeof (agentsApi == null ? void 0 : agentsApi.types) === "function" ? agentsApi.types() : [];
+    const agentType = types.find((t) => String((t == null ? void 0 : t.key) || "") === String(rawAgent.type || ""));
+    const tabs = Array.isArray(agentType == null ? void 0 : agentType.tabs) ? agentType.tabs : [];
+    const activityTab = tabs.find((t) => (t == null ? void 0 : t.role) === "activity" && typeof (t == null ? void 0 : t.component) === "function") || tabs.find(
+      (t) => typeof (t == null ? void 0 : t.component) === "function" && /activity|transcript/i.test(String((t == null ? void 0 : t.id) || (t == null ? void 0 : t.title) || ""))
+    ) || null;
+    if (!(activityTab == null ? void 0 : activityTab.component)) return null;
+    return { rawAgent, ActivityTabComponent: activityTab.component };
+  } catch {
+    return null;
+  }
+}
+function createNexusAgentActivityDrawer(ctx) {
+  const React = ctx.react;
+  const h = React.createElement;
+  const ErrorBoundary = typeof (React == null ? void 0 : React.Component) === "function" ? class NexusActivityErrorBoundary extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { error: null };
+    }
+    static getDerivedStateFromError(err) {
+      return { error: err instanceof Error ? err.message : String(err || "Erro ao renderizar Transcript") };
+    }
+    componentDidUpdate(prevProps) {
+      if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+        this.setState({ error: null });
+      }
+    }
+    render() {
+      if (this.state.error) {
+        return h(
+          "div",
+          { style: { padding: "16px", display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" } },
+          h("div", { style: { fontWeight: 600, color: "var(--nm-danger)" } }, "Não foi possível renderizar o Transcript nativo aqui."),
+          h("div", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, this.state.error)
+        );
+      }
+      return this.props.children;
+    }
+  } : ({ children }) => children ?? null;
+  return function NexusAgentActivityDrawer({
+    target,
+    onClose
+  }) {
+    var _a, _b;
+    React.useEffect(() => {
+      if (!target) return;
+      const onKey = (ev) => {
+        if (ev.key === "Escape") onClose();
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
+    }, [target, onClose]);
+    const resolved = React.useMemo(
+      () => resolveNativeAgentActivityTab(ctx, target),
+      [target == null ? void 0 : target.agentKey, target == null ? void 0 : target.pubkey, target == null ? void 0 : target.name, target == null ? void 0 : target.opening]
+    );
+    const noopDone = React.useCallback(() => {
+    }, []);
+    const noopSave = React.useCallback(async () => {
+    }, []);
+    const conversation = React.useMemo(() => {
+      if (!(target == null ? void 0 : target.channelId)) return void 0;
+      return {
+        channelId: target.channelId,
+        ...target.rootId ? { rootId: target.rootId } : {}
+      };
+    }, [target == null ? void 0 : target.channelId, target == null ? void 0 : target.rootId]);
+    const initialTranscript = React.useMemo(() => {
+      if (!(target == null ? void 0 : target.channelId)) return void 0;
+      return { opening: target.opening, done: noopDone };
+    }, [target == null ? void 0 : target.channelId, target == null ? void 0 : target.opening, noopDone]);
+    if (!target) return null;
+    const rawAgent = (resolved == null ? void 0 : resolved.rawAgent) || null;
+    const ActivityTabComponent = (resolved == null ? void 0 : resolved.ActivityTabComponent) || null;
+    const displayName = (rawAgent == null ? void 0 : rawAgent.name) || target.name || target.agentKey || "Agente";
+    const modelLabel = ((_a = rawAgent == null ? void 0 : rawAgent.config) == null ? void 0 : _a.model) ? `${((_b = rawAgent == null ? void 0 : rawAgent.config) == null ? void 0 : _b.provider) || "goose"} · ${rawAgent.config.model}` : "";
+    const resetKey = `${(rawAgent == null ? void 0 : rawAgent.key) || target.agentKey || ""}:${target.channelId || ""}:${target.opening}`;
+    return h(
+      "div",
+      {
+        "data-nm-activity-drawer": "true",
+        onClick: (e) => {
+          if (e.target === e.currentTarget) onClose();
+        },
+        style: {
+          position: "fixed",
+          inset: 0,
+          zIndex: 60,
+          background: "rgba(0, 0, 0, 0.45)",
+          display: "flex",
+          justifyContent: "flex-end"
+        }
+      },
+      h(
+        "aside",
+        {
+          role: "complementary",
+          "aria-label": `Atividade de ${displayName}`,
+          style: {
+            width: "min(560px, 95vw)",
+            height: "100%",
+            background: "var(--nm-card)",
+            borderLeft: "1px solid var(--nm-border)",
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden"
+          }
+        },
+        h(
+          "style",
+          null,
+          `
+            [data-nm-activity-body="true"] > div { min-height: 100%; }
+            [data-nm-activity-body="true"] section[aria-label] {
+              position: absolute;
+              inset: 0;
+              z-index: 5;
+              display: flex;
+              flex-direction: column;
+              min-height: 0;
+              height: 100%;
+              overflow: hidden;
+              background: var(--nm-card);
+            }
+          `
+        ),
+        h(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              padding: "12px 16px",
+              borderBottom: "1px solid var(--nm-border)",
+              flexShrink: 0
+            }
+          },
+          (rawAgent == null ? void 0 : rawAgent.picture) ? h("img", {
+            src: rawAgent.picture,
+            alt: displayName,
+            style: {
+              width: "26px",
+              height: "26px",
+              borderRadius: "6px",
+              objectFit: "cover",
+              border: "1px solid var(--nm-border)",
+              flexShrink: 0
+            }
+          }) : h("span", { className: "nm-brand-icon", style: { width: "26px", height: "26px", fontSize: "11px" } }, displayName.charAt(0).toUpperCase()),
+          h(
+            "div",
+            { style: { flex: 1, minWidth: 0 } },
+            h("div", { style: { fontWeight: 600, fontSize: "13px", color: "var(--nm-fg)" } }, `${displayName} · Atividade`),
+            modelLabel && h("div", { className: "nm-mono", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, modelLabel)
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              onClick: onClose,
+              "aria-label": "Fechar atividade",
+              style: { padding: "4px 9px", fontSize: "12px" }
+            },
+            "×"
+          )
+        ),
+        h(
+          "div",
+          {
+            "data-nm-activity-body": "true",
+            style: {
+              position: "relative",
+              flex: 1,
+              minHeight: 0,
+              overflowY: "auto",
+              padding: "14px 16px",
+              display: "flex",
+              flexDirection: "column"
+            }
+          },
+          ActivityTabComponent && rawAgent ? h(
+            ErrorBoundary,
+            { resetKey },
+            h(ActivityTabComponent, {
+              key: `${rawAgent.key}:${target.channelId || ""}:${target.rootId || ""}`,
+              agent: rawAgent,
+              conversation,
+              initialTranscript,
+              close: onClose,
+              save: noopSave
+            })
+          ) : h(
+            "div",
+            { className: "nm-surface", style: { padding: "14px", fontSize: "12px", color: "var(--nm-muted)" } },
+            `Aba nativa de atividade indisponível para ${displayName} neste dispositivo.`
+          )
+        )
+      )
+    );
+  };
+}
 function isFreeModel(modelId) {
   const low = String(modelId || "").toLowerCase();
   return low.includes(":free") || low.includes("-free") || low.endsWith("free");
@@ -2588,6 +2803,7 @@ function readBuzzAgents(ctx) {
         const cfg = (raw == null ? void 0 : raw.config) && typeof raw.config === "object" ? raw.config : {};
         list.push({
           key,
+          pubkey: typeof (raw == null ? void 0 : raw.pubkey) === "string" ? raw.pubkey : void 0,
           name: String((raw == null ? void 0 : raw.name) || (cfg == null ? void 0 : cfg.name) || key),
           picture: typeof (raw == null ? void 0 : raw.picture) === "string" ? raw.picture : void 0,
           running: runningKeys.has(key) || (raw == null ? void 0 : raw.status) === "running",
@@ -2609,6 +2825,7 @@ function readBuzzAgents(ctx) {
 function createNexusMindAgentsTabComponent(ctx, groups) {
   const React = ctx.react;
   const h = React.createElement;
+  const NexusAgentActivityDrawer = createNexusAgentActivityDrawer(ctx);
   return function NexusMindAgentsTab({
     models,
     disabledModels,
@@ -2624,6 +2841,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
     const [savingKey, setSavingKey] = React.useState(null);
     const [draftModelByAgent, setDraftModelByAgent] = React.useState({});
     const [bestModelInfo, setBestModelInfo] = React.useState(null);
+    const [activityTarget, setActivityTarget] = React.useState(null);
     const refreshAgents = React.useCallback(() => {
       setAgents(readBuzzAgents(ctx));
     }, []);
@@ -2931,18 +3149,9 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
             null,
             h(
               "tr",
-              {
-                style: {
-                  borderBottom: "1px solid var(--border-primary, #2e2e2e)",
-                  textAlign: "left",
-                  color: "var(--text-tertiary, #808080)",
-                  fontSize: "10px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.04em"
-                }
-              },
+              null,
               ["Agente", "Status", "Provedor", "Modelo Atual", "Trocar Modelo", "Ação"].map(
-                (col) => h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
+                (col) => h("th", { key: col }, col)
               )
             )
           ),
@@ -2954,7 +3163,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
               null,
               h(
                 "td",
-                { colSpan: 6, style: { padding: "24px", textAlign: "center", color: "var(--text-tertiary, #808080)" } },
+                { colSpan: 6, style: { padding: "24px", textAlign: "center", color: "var(--nm-muted)" } },
                 agents.length === 0 ? "Nenhum agente retornado por ctx.agents.snapshot()." : "Nenhum agente corresponde ao filtro atual."
               )
             ) : filteredAgents.map((agent) => {
@@ -2964,16 +3173,11 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
               const hasPendingChange = selectedDraft && selectedDraft !== agent.model;
               return h(
                 "tr",
-                {
-                  key: agent.key,
-                  style: {
-                    borderBottom: "1px solid var(--border-subtle, rgba(255,255,255,0.05))"
-                  }
-                },
+                { key: agent.key },
                 // Agente (avatar real do Buzz + nome)
                 h(
                   "td",
-                  { style: { padding: "8px 12px" } },
+                  null,
                   h(
                     "div",
                     { style: { display: "flex", alignItems: "center", gap: "8px" } },
@@ -2985,7 +3189,8 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                         height: "22px",
                         borderRadius: "6px",
                         objectFit: "cover",
-                        backgroundColor: "var(--surface-inset, #101010)"
+                        backgroundColor: "var(--nm-inset)",
+                        border: "1px solid var(--nm-border)"
                       }
                     }) : h(
                       "div",
@@ -2994,8 +3199,8 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                           width: "22px",
                           height: "22px",
                           borderRadius: "6px",
-                          backgroundColor: "var(--affordance-subtle, #282828)",
-                          color: "var(--text-secondary, #c7c7c7)",
+                          backgroundColor: "var(--nm-surface)",
+                          color: "var(--nm-fg-secondary)",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "center",
@@ -3014,14 +3219,14 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                         h("span", { style: { fontWeight: "600", color: "var(--nm-fg)" } }, agent.name),
                         vipPolicy && isVipAgent(agent.name, vipPolicy) && h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "9.5px", padding: "1px 5px" } }, "VIP")
                       ),
-                      h("div", { style: { fontSize: "10px", color: "var(--nm-muted)", fontFamily: "monospace" } }, agent.harness)
+                      h("div", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, agent.harness)
                     )
                   )
                 ),
                 // Status
                 h(
                   "td",
-                  { style: { padding: "8px 12px" } },
+                  null,
                   h(
                     "span",
                     {
@@ -3030,7 +3235,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                         alignItems: "center",
                         gap: "5px",
                         fontSize: "11px",
-                        color: agent.running ? "var(--green-11, #3dd68c)" : "var(--text-tertiary, #808080)"
+                        color: agent.running ? "var(--nm-ok)" : "var(--nm-muted)"
                       }
                     },
                     h("span", {
@@ -3038,7 +3243,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                         width: "6px",
                         height: "6px",
                         borderRadius: "50%",
-                        backgroundColor: agent.running ? "var(--green-11, #3dd68c)" : "var(--text-tertiary, #666666)"
+                        backgroundColor: agent.running ? "var(--nm-ok)" : "var(--nm-muted)"
                       }
                     }),
                     agent.running ? "Online" : "Inativo"
@@ -3047,26 +3252,20 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                 // Provedor
                 h(
                   "td",
-                  { style: { padding: "8px 12px", fontFamily: "monospace", fontSize: "11px", color: "var(--text-secondary, #c7c7c7)" } },
+                  { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-fg-secondary)" } },
                   agent.provider.replace("nexusmind_", "")
                 ),
                 // Modelo Atual
                 h(
                   "td",
-                  { style: { padding: "8px 12px", fontFamily: "monospace", fontSize: "11px", color: "var(--text-primary, #ffffff)" } },
+                  { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-fg)" } },
                   h("span", null, agent.model),
                   agentIsFree && h(
                     "span",
                     {
-                      style: {
-                        marginLeft: "6px",
-                        fontSize: "9px",
-                        padding: "1px 5px",
-                        borderRadius: "4px",
-                        backgroundColor: "var(--amber-3, #302008)",
-                        color: "var(--amber-11, #ffca16)",
-                        fontWeight: "600"
-                      }
+                      className: "nm-pill",
+                      "data-tone": "warn",
+                      style: { marginLeft: "6px", fontSize: "9px", padding: "1px 5px" }
                     },
                     "FREE"
                   )
@@ -3074,21 +3273,14 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                 // Select para trocar modelo
                 h(
                   "td",
-                  { style: { padding: "8px 12px" } },
+                  null,
                   h(
                     "select",
                     {
+                      className: "nm-select",
                       value: selectedDraft,
                       onChange: (e) => setDraftModelByAgent((prev) => ({ ...prev, [agent.key]: e.target.value })),
-                      style: {
-                        backgroundColor: "var(--surface-inset, #101010)",
-                        color: "var(--text-primary, #ffffff)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        borderRadius: "6px",
-                        padding: "4px 8px",
-                        fontSize: "11px",
-                        maxWidth: "220px"
-                      }
+                      style: { fontSize: "11px", maxWidth: "220px" }
                     },
                     !ROUTER_TIER_OPTIONS.some((o) => o.id === agent.model) && !activeCatalogOptions.some((o) => o.id === agent.model) && h("option", { key: "__current", value: agent.model }, agent.model),
                     h(
@@ -3114,10 +3306,27 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                 // Ações
                 h(
                   "td",
-                  { style: { padding: "8px 12px", whiteSpace: "nowrap" } },
+                  { style: { whiteSpace: "nowrap" } },
                   h(
                     "div",
                     { style: { display: "flex", gap: "6px" } },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "nm-btn",
+                        "data-variant": "ghost",
+                        onClick: () => setActivityTarget({
+                          agentKey: agent.key,
+                          pubkey: agent.pubkey,
+                          name: agent.name,
+                          opening: Date.now()
+                        }),
+                        title: `Ver atividade / Transcript nativo de ${agent.name}`,
+                        style: { padding: "4px 8px", fontSize: "10.5px" }
+                      },
+                      "Atividade"
+                    ),
                     h(
                       "button",
                       {
@@ -3181,7 +3390,11 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
             })
           )
         )
-      )
+      ),
+      h(NexusAgentActivityDrawer, {
+        target: activityTarget,
+        onClose: () => setActivityTarget(null)
+      })
     );
   };
 }
