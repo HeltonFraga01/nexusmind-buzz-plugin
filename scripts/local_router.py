@@ -178,6 +178,7 @@ class RouterState:
         buzz_dir: Path | None = None,
         upstream_base: str = UPSTREAM_BASE,
         circuit_ttl_sec: float = 180.0,
+        not_found_ttl_sec: float = 21600.0,
         provider_circuit_ttl_sec: float = 180.0,
         provider_trip_threshold: int = 2,
         request_timeout_sec: float = 90.0,
@@ -192,6 +193,7 @@ class RouterState:
         self.telemetry_path = self.scratch_dir / "router-telemetry.jsonl"
         self.upstream_base = upstream_base.rstrip("/")
         self.circuit_ttl_sec = circuit_ttl_sec
+        self.not_found_ttl_sec = not_found_ttl_sec
         self.provider_circuit_ttl_sec = provider_circuit_ttl_sec
         self.provider_trip_threshold = max(1, provider_trip_threshold)
         self.request_timeout_sec = request_timeout_sec
@@ -207,6 +209,7 @@ class RouterState:
         self._policy_cache: dict[str, Any] = {}
         self._circuit_open_until: dict[str, float] = {}
         self._circuit_reasons: dict[str, str] = {}
+        self._circuit_strikes: dict[str, int] = {}
         self._provider_open_until: dict[str, float] = {}
         self._provider_reasons: dict[str, str] = {}
         self._provider_recent_failed_models: dict[str, dict[str, float]] = {}
@@ -435,11 +438,21 @@ class RouterState:
         reason: str,
         provider_id: str | None = None,
         provider_wide: bool = False,
+        http_status: int | None = None,
     ) -> None:
         now_t = time.time()
         key = model_id.strip().lower()
+        low_reason = (reason or "").lower()
+        is_not_found = http_status == 404 or "http 404" in low_reason or "not found" in low_reason
         with self._lock:
-            self._circuit_open_until[key] = now_t + self.circuit_ttl_sec
+            strikes = self._circuit_strikes.get(key, 0) + 1
+            self._circuit_strikes[key] = strikes
+            if is_not_found:
+                ttl = self.not_found_ttl_sec
+            else:
+                # Backoff exponencial limitado a 30 min em reincidencias 429/503
+                ttl = min(1800.0, self.circuit_ttl_sec * (2 ** min(strikes - 1, 3)))
+            self._circuit_open_until[key] = now_t + ttl
             self._circuit_reasons[key] = reason[:160]
             if provider_id and provider_wide:
                 pkey = provider_id.strip().lower()
@@ -459,6 +472,7 @@ class RouterState:
         with self._lock:
             self._circuit_open_until.pop(key, None)
             self._circuit_reasons.pop(key, None)
+            self._circuit_strikes.pop(key, None)
             if provider_id:
                 pkey = provider_id.strip().lower()
                 self._provider_open_until.pop(pkey, None)
@@ -491,6 +505,7 @@ class RouterState:
             p_count = len(self._provider_open_until)
             self._circuit_open_until.clear()
             self._circuit_reasons.clear()
+            self._circuit_strikes.clear()
             self._provider_open_until.clear()
             self._provider_reasons.clear()
             self._provider_recent_failed_models.clear()
@@ -589,6 +604,31 @@ class RouterState:
             if not self.is_circuit_open(c["model"], now_t)
             and not self.is_provider_circuit_open(c["provider"], now_t)
         ]
+        # Backfill cross-tier automatico quando o tier primario perde modelos saudaveis (ex.: 404/429 em cascata)
+        if not is_manual_group and len(healthy) < 2:
+            backfill_order = ("group/reasoning", "group/frontier", "group/code", "group/fast")
+            seen_h = {(c["model"].lower(), c["provider"].lower()) for c in healthy}
+            for bgrp in backfill_order:
+                if bgrp == effective_group:
+                    continue
+                for entry in groups.get(bgrp) or []:
+                    bm = str(entry.get("model") or "").strip()
+                    bp = str(entry.get("provider") or infer_provider(bm)).strip()
+                    if not bm:
+                        continue
+                    sig = (bm.lower(), bp.lower())
+                    if sig in seen_h:
+                        continue
+                    if not self._is_model_allowed_in_group(bm, bp, effective_group):
+                        continue
+                    if self.is_circuit_open(bm, now_t) or self.is_provider_circuit_open(bp, now_t):
+                        continue
+                    seen_h.add(sig)
+                    healthy.append({"model": bm, "provider": bp})
+                    if len(healthy) >= 3:
+                        break
+                if len(healthy) >= 3:
+                    break
         cooled = [c for c in filtered if c not in healthy]
         max_len = 8 if is_manual_group else 5
         return (healthy + cooled[:1])[:max_len] if healthy else cooled[:3]
@@ -1075,6 +1115,7 @@ def make_handler(state: RouterState):
                                 f"HTTP {err_status}: {err_text[:100]}",
                                 provider_id=cand_prov,
                                 provider_wide=is_provider_wide_error(err_status, err_text),
+                                http_status=err_status,
                             )
                             break  # passa para o próximo hop
                         # Erro 4xx determinístico do cliente -> devolve imediatamente
