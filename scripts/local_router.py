@@ -1005,11 +1005,46 @@ def _extract_usage_from_sse_block(block: bytes) -> dict[str, int] | None:
     return latest
 
 
+def _extract_error_from_sse_block(block: bytes) -> str | None:
+    """Detecta erro fatal de upstream embutido em stream HTTP 200 SSE (ex.: upstream_malformed_function_call)."""
+    low = block.lower()
+    markers = (
+        b"upstream_malformed_function_call",
+        b"malformed_function_call",
+        b"upstream_error",
+        b"no available accounts",
+        b"overloaded_error",
+        b"rate limit exceeded",
+    )
+    if not any(m in low for m in markers):
+        return None
+    for raw_line in block.splitlines():
+        line = raw_line.strip()
+        if line.startswith(b"data:"):
+            payload = line[5:].strip()
+            if payload and payload != b"[DONE]":
+                try:
+                    parsed = json.loads(payload.decode("utf-8", errors="replace"))
+                    if isinstance(parsed, dict):
+                        err = parsed.get("error")
+                        if isinstance(err, dict):
+                            msg = str(err.get("message") or err.get("code") or err.get("type") or "")
+                            if msg:
+                                return msg[:160]
+                        elif isinstance(err, str) and err:
+                            return err[:160]
+                except Exception:
+                    pass
+    text = block.decode("utf-8", errors="replace").strip()
+    return text[:160] if text else "sse_upstream_error"
+
+
 def _stream_with_keepalive(
     upstream_resp: Any,
     wfile: Any,
     keepalive_sec: float = 15.0,
     usage_out: dict[str, int] | None = None,
+    error_out: list[str] | None = None,
 ) -> bool:
     """Repassa SSE do upstream em fronteiras completas de evento (`\\n\\n`), enviando `: keepalive\\n\\n`
     apenas entre eventos completos (nunca no meio de um chunk JSON parcial).
@@ -1072,6 +1107,10 @@ def _stream_with_keepalive(
                 if found_usage:
                     usage_out.clear()
                     usage_out.update(found_usage)
+            if error_out is not None:
+                found_err = _extract_error_from_sse_block(item)
+                if found_err:
+                    error_out.append(found_err)
             try:
                 wfile.write(item)
                 wfile.flush()
@@ -1254,12 +1293,6 @@ def make_handler(state: RouterState):
                         with urllib.request.urlopen(req, timeout=state.request_timeout_sec, context=ctx_ssl) as resp:
                             resp_status = int(resp.status)
                             resp_ct = resp.headers.get("Content-Type") or "application/json"
-                            state.close_circuit(cand_model, cand_prov)
-                            state.stats["ok_requests"] += 1
-                            if hop_idx > 0:
-                                state.stats["fallback_recoveries"] += 1
-                            elif attempt_idx > 0:
-                                state.stats["vip_sticky_recoveries"] += 1
 
                             extra_headers = {
                                 "X-NexusMind-Requested-Model": requested_model,
@@ -1270,6 +1303,7 @@ def make_handler(state: RouterState):
                             }
 
                             captured_usage: dict[str, int] = {}
+                            stream_errors: list[str] = []
                             if is_stream or "text/event-stream" in resp_ct.lower():
                                 self.send_response(resp_status)
                                 self.send_header("Content-Type", resp_ct)
@@ -1283,10 +1317,14 @@ def make_handler(state: RouterState):
                                     self.wfile,
                                     keepalive_sec=state.sse_keepalive_sec,
                                     usage_out=captured_usage,
+                                    error_out=stream_errors,
                                 )
                                 self.close_connection = True
                             else:
                                 resp_bytes = resp.read()
+                                body_err = _extract_error_from_sse_block(resp_bytes)
+                                if body_err:
+                                    stream_errors.append(body_err)
                                 try:
                                     u = _extract_usage_from_obj(json.loads(resp_bytes.decode("utf-8", errors="replace")))
                                     if u:
@@ -1302,7 +1340,24 @@ def make_handler(state: RouterState):
                                 self.wfile.write(resp_bytes)
 
                             hop_latency_ms = int((time.time() - hop_t0) * 1000)
-                            state.record_latency(cand_model, hop_latency_ms)
+                            if stream_errors:
+                                sse_err = stream_errors[0]
+                                state.stats["failed_requests"] += 1
+                                state.open_circuit(
+                                    cand_model,
+                                    f"sse_error: {sse_err}",
+                                    provider_id=cand_prov,
+                                    provider_wide=is_provider_wide_error(500, sse_err),
+                                    http_status=500,
+                                )
+                            else:
+                                state.close_circuit(cand_model, cand_prov)
+                                state.stats["ok_requests"] += 1
+                                if hop_idx > 0:
+                                    state.stats["fallback_recoveries"] += 1
+                                elif attempt_idx > 0:
+                                    state.stats["vip_sticky_recoveries"] += 1
+                                state.record_latency(cand_model, hop_latency_ms)
                             telemetry_entry: dict[str, Any] = {
                                 "ts": datetime.now(timezone.utc).isoformat(),
                                 "requested_model": requested_model,
@@ -1310,7 +1365,8 @@ def make_handler(state: RouterState):
                                 "provider": cand_prov,
                                 "hop": hop_idx,
                                 "sticky_attempt": attempt_idx,
-                                "status": resp_status,
+                                "status": 502 if stream_errors else resp_status,
+                                "sse_error": stream_errors[0] if stream_errors else None,
                                 "stream": is_stream,
                                 "latency_ms": hop_latency_ms,
                                 "total_latency_ms": int((time.time() - t_start) * 1000),
