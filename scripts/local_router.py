@@ -170,8 +170,19 @@ def is_provider_wide_error(status: int, body_text: str) -> bool:
     )
 
 
+def _import_discover_eval() -> Any | None:
+    try:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        import discover_eval  # type: ignore
+        return discover_eval
+    except Exception:
+        return None
+
+
 class RouterState:
-    """Mantém cache mtime do Control Plane, Circuit Breaker (modelo + provedor), VIP Sticky Retry e telemetria."""
+    """Mantém cache mtime do Control Plane, Circuit Breaker (modelo + provedor), quarentena persistente, auto-reavaliação e telemetria."""
 
     def __init__(
         self,
@@ -190,6 +201,7 @@ class RouterState:
         self.scratch_dir = self.buzz_dir / ".scratch"
         self.control_plane_path = self.scratch_dir / "model-control-plane.json"
         self.routing_policy_path = self.scratch_dir / "nexusmind-routing-policy.json"
+        self.quarantine_path = self.scratch_dir / "router-quarantine.json"
         self.telemetry_path = self.scratch_dir / "router-telemetry.jsonl"
         self.upstream_base = upstream_base.rstrip("/")
         self.circuit_ttl_sec = circuit_ttl_sec
@@ -203,6 +215,7 @@ class RouterState:
         self.started_at = time.time()
 
         self._lock = threading.Lock()
+        self._reeval_lock = threading.Lock()
         self._cp_mtime: float = 0.0
         self._cp_cache: dict[str, Any] = {}
         self._policy_mtime: float = 0.0
@@ -224,6 +237,58 @@ class RouterState:
             "vip_sticky_recoveries": 0,
             "failed_requests": 0,
         }
+        self.auto_reeval_stats: dict[str, Any] = {
+            "demoted": 0,
+            "reevaluated": 0,
+            "promoted": 0,
+            "re_quarantined": 0,
+            "discovery_runs": 0,
+            "last_reeval_at": None,
+        }
+        self._load_persistent_quarantine()
+
+    def _load_persistent_quarantine(self) -> None:
+        """Recarrega quarentenas ativas do disco ao iniciar o roteador (sobrevive a restarts)."""
+        de = _import_discover_eval()
+        if de is None:
+            return
+        now_t = time.time()
+        try:
+            entries = de.load_quarantine(self.scratch_dir, now_t)
+            with self._lock:
+                for k, v in entries.items():
+                    until_ts = float(v.get("untilTs") or 0.0)
+                    if until_ts > now_t:
+                        self._circuit_open_until[k] = until_ts
+                        self._circuit_reasons[k] = str(v.get("reason") or "quarantined")[:160]
+                        self._circuit_strikes[k] = max(1, int(v.get("strikes") or 1))
+        except Exception:
+            pass
+
+    def get_quarantined_models(self) -> dict[str, dict[str, Any]]:
+        """Retorna modelos atualmente em quarentena persistente (ativos no disco)."""
+        de = _import_discover_eval()
+        if de is None:
+            return {}
+        now_t = time.time()
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            entries = de.load_quarantine(self.scratch_dir, now_t)
+            for k, v in entries.items():
+                until_ts = float(v.get("untilTs") or 0.0)
+                if until_ts > now_t:
+                    out[k] = {
+                        "model": v.get("model", k),
+                        "provider": v.get("provider", ""),
+                        "reason": v.get("reason", ""),
+                        "httpStatus": v.get("httpStatus"),
+                        "strikes": int(v.get("strikes") or 1),
+                        "remaining_sec": round(until_ts - now_t, 1),
+                        "until": v.get("until"),
+                    }
+        except Exception:
+            pass
+        return out
 
     def get_control_plane(self) -> dict[str, Any]:
         if not self.control_plane_path.exists():
@@ -443,15 +508,27 @@ class RouterState:
         now_t = time.time()
         key = model_id.strip().lower()
         low_reason = (reason or "").lower()
-        is_not_found = http_status == 404 or "http 404" in low_reason or "not found" in low_reason
+        is_hard_dead = (
+            http_status in (404, 400)
+            or "http 404" in low_reason
+            or "not found" in low_reason
+        )
+        should_quarantine = False
+        quarantine_ttl = 0.0
         with self._lock:
             strikes = self._circuit_strikes.get(key, 0) + 1
             self._circuit_strikes[key] = strikes
-            if is_not_found:
+            if is_hard_dead:
                 ttl = self.not_found_ttl_sec
+                should_quarantine = True
+                quarantine_ttl = ttl
+            elif strikes >= 2:
+                # Reincidencia (>=2 falhas): quarentena persistente progressiva (15m -> 30m -> 1h -> 2h -> 4h)
+                ttl = min(14400.0, 900.0 * (2 ** min(strikes - 2, 4)))
+                should_quarantine = True
+                quarantine_ttl = ttl
             else:
-                # Backoff exponencial limitado a 30 min em reincidencias 429/503
-                ttl = min(1800.0, self.circuit_ttl_sec * (2 ** min(strikes - 1, 3)))
+                ttl = self.circuit_ttl_sec
             self._circuit_open_until[key] = now_t + ttl
             self._circuit_reasons[key] = reason[:160]
             if provider_id and provider_wide:
@@ -466,6 +543,25 @@ class RouterState:
                     self._provider_reasons[pkey] = (
                         f"Pool outage ({len(bucket)} models): {reason[:120]}"
                     )
+
+        # Loop fechado autonomo: persiste quarentena, rebaixa nota e reconstroi Top-5 imediatamente
+        if should_quarantine:
+            de = _import_discover_eval()
+            if de is not None:
+                try:
+                    de.demote_and_quarantine_model(
+                        model_id=model_id,
+                        provider_id=provider_id or infer_provider(model_id),
+                        reason=reason,
+                        ttl_sec=quarantine_ttl,
+                        http_status=http_status,
+                        buzz_dir=self.buzz_dir,
+                    )
+                    with self._lock:
+                        self._cp_mtime = 0.0
+                        self.auto_reeval_stats["demoted"] += 1
+                except Exception:
+                    pass
 
     def close_circuit(self, model_id: str, provider_id: str | None = None) -> None:
         key = model_id.strip().lower()
@@ -510,7 +606,130 @@ class RouterState:
             self._provider_reasons.clear()
             self._provider_recent_failed_models.clear()
             self._consecutive_slow_turns.clear()
-            return {"models_cleared": m_count, "providers_cleared": p_count}
+            self._cp_mtime = 0.0
+        de = _import_discover_eval()
+        q_cleared = 0
+        if de is not None:
+            try:
+                q = de.load_quarantine(self.scratch_dir)
+                q_cleared = len(q)
+                if q_cleared:
+                    de.save_quarantine(self.scratch_dir, {})
+            except Exception:
+                pass
+        return {"models_cleared": m_count, "providers_cleared": p_count, "quarantine_cleared": q_cleared}
+
+    def run_auto_reeval_cycle(
+        self,
+        now_ts: float | None = None,
+        qualify_fn: Any = None,
+        discover_fn: Any = None,
+        stale_cp_sec: float = 21600.0,
+    ) -> dict[str, Any]:
+        """Ciclo autonomo de reavaliacao de quarentenas expiradas e refresh periodico (>6h) do Control Plane."""
+        if not self._reeval_lock.acquire(blocking=False):
+            return {"skipped": True, "reason": "already_running"}
+        try:
+            de = _import_discover_eval()
+            if de is None:
+                return {"skipped": True, "reason": "discover_eval_unavailable"}
+            now = time.time() if now_ts is None else float(now_ts)
+            q_fn = qualify_fn or de.qualify_single_model
+            d_fn = discover_fn or de.run_discover_and_eval
+
+            reevaluated = 0
+            promoted = 0
+            re_quarantined = 0
+            discovery_ran = False
+
+            # 1. Reavalia modelos cuja quarentena expirou
+            q_entries = de.load_quarantine(self.scratch_dir, now)
+            for key, entry in list(q_entries.items()):
+                until_ts = float(entry.get("untilTs") or 0.0)
+                if until_ts > now:
+                    continue
+                mid = str(entry.get("model") or key)
+                prov = str(entry.get("provider") or infer_provider(mid))
+                prev_strikes = max(1, int(entry.get("strikes") or 1))
+                prev_ttl = float(entry.get("ttlSec") or self.not_found_ttl_sec)
+                http_status = entry.get("httpStatus")
+                reevaluated += 1
+                try:
+                    res = q_fn(mid, prov, buzz_dir=self.buzz_dir, upstream_base=self.upstream_base)
+                except Exception as exc:
+                    res = {"ok": False, "evalApproved": False, "error": str(exc)[:140]}
+
+                if isinstance(res, dict) and res.get("ok") and res.get("evalApproved"):
+                    self.close_circuit(mid, prov)
+                    de.clear_model_quarantine(mid, buzz_dir=self.buzz_dir)
+                    with self._lock:
+                        self._cp_mtime = 0.0
+                    promoted += 1
+                else:
+                    # Ainda falhando -> renova quarentena com backoff progressivo (ate 24h)
+                    backoff_ttl = min(86400.0, max(1800.0, prev_ttl * 2.0, self.not_found_ttl_sec if http_status in (404, 400) else 1800.0))
+                    err_reason = str((res or {}).get("error") or entry.get("reason") or "reeval_failed")
+                    de.demote_and_quarantine_model(
+                        model_id=mid,
+                        provider_id=prov,
+                        reason=f"reeval_failed: {err_reason}"[:160],
+                        ttl_sec=backoff_ttl,
+                        http_status=http_status,
+                        buzz_dir=self.buzz_dir,
+                    )
+                    with self._lock:
+                        self._circuit_open_until[mid.lower()] = time.time() + backoff_ttl
+                        self._circuit_reasons[mid.lower()] = f"reeval_failed: {err_reason}"[:160]
+                        self._circuit_strikes[mid.lower()] = prev_strikes + 1
+                        self._cp_mtime = 0.0
+                    re_quarantined += 1
+
+            # 2. Refresh periodico do Control Plane se estiver mais velho que stale_cp_sec (padrao 6h)
+            cp_is_stale = False
+            if not self.control_plane_path.exists():
+                cp_is_stale = True
+            else:
+                try:
+                    cp_age = now - self.control_plane_path.stat().st_mtime
+                    cp_data = self.get_control_plane()
+                    upd = cp_data.get("updatedAt")
+                    if isinstance(upd, str) and upd:
+                        try:
+                            upd_ts = datetime.fromisoformat(upd.replace("Z", "+00:00")).timestamp()
+                            cp_age = max(0.0, now - upd_ts)
+                        except Exception:
+                            pass
+                    if cp_age >= stale_cp_sec:
+                        cp_is_stale = True
+                except Exception:
+                    cp_is_stale = False
+
+            if cp_is_stale:
+                try:
+                    d_fn(buzz_dir=self.buzz_dir, upstream_base=self.upstream_base, max_models=80, force=False, workers=4)
+                    with self._lock:
+                        self._cp_mtime = 0.0
+                    discovery_ran = True
+                except Exception:
+                    pass
+
+            with self._lock:
+                self.auto_reeval_stats["reevaluated"] += reevaluated
+                self.auto_reeval_stats["promoted"] += promoted
+                self.auto_reeval_stats["re_quarantined"] += re_quarantined
+                if discovery_ran:
+                    self.auto_reeval_stats["discovery_runs"] += 1
+                self.auto_reeval_stats["last_reeval_at"] = datetime.now(timezone.utc).isoformat()
+
+            return {
+                "ok": True,
+                "reevaluated": reevaluated,
+                "promoted": promoted,
+                "re_quarantined": re_quarantined,
+                "discovery_ran": discovery_ran,
+            }
+        finally:
+            self._reeval_lock.release()
 
     def get_open_circuits(self) -> dict[str, dict[str, Any]]:
         now_t = time.time()
@@ -704,6 +923,8 @@ class RouterState:
             "absorbed_errors": dict(absorbed.most_common(12)),
             "open_circuits": self.get_open_circuits(),
             "open_provider_circuits": self.get_open_provider_circuits(),
+            "quarantined_models": self.get_quarantined_models(),
+            "auto_reeval_stats": dict(self.auto_reeval_stats),
             "recent_events": list(reversed(rows[-recent_limit:])),
         }
 
@@ -893,12 +1114,14 @@ def make_handler(state: RouterState):
                     {
                         "ok": True,
                         "service": "nexusmind-local-router",
-                        "version": "2.3.0",
+                        "version": "2.4.0",
                         "pid": os.getpid(),
                         "uptime_sec": round(time.time() - state.started_at, 1),
                         "stats": state.stats,
                         "open_circuits": state.get_open_circuits(),
                         "open_provider_circuits": state.get_open_provider_circuits(),
+                        "quarantined_models": state.get_quarantined_models(),
+                        "auto_reeval_stats": dict(state.auto_reeval_stats),
                         "vip_sticky_policy": {
                             "tier": "tier/vip-iris",
                             "retries": state.vip_sticky_retries,
@@ -1485,6 +1708,27 @@ def start_daemon(
     }
 
 
+def start_auto_reeval_worker(
+    state: RouterState,
+    interval_sec: float = 300.0,
+    initial_delay_sec: float = 15.0,
+) -> threading.Thread:
+    """Thread daemon em background que reavalia quarentenas expiradas e atualiza scores/tiers (>6h) sem intervencao humana."""
+    def _loop() -> None:
+        if initial_delay_sec > 0:
+            time.sleep(initial_delay_sec)
+        while True:
+            try:
+                state.run_auto_reeval_cycle()
+            except Exception:
+                pass
+            time.sleep(max(10.0, float(interval_sec)))
+
+    t = threading.Thread(target=_loop, name="nexusmind-auto-reeval", daemon=True)
+    t.start()
+    return t
+
+
 def create_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
@@ -1743,8 +1987,9 @@ def main() -> int:
         _pid_file(state.buzz_dir).write_text(f"{os.getpid()}\n", encoding="utf-8")
     except Exception:
         pass
+    start_auto_reeval_worker(state, interval_sec=300.0)
     server = create_server(host=args.host, port=args.port, state=state)
-    print(f"[nexusmind-local-router] Listening on http://{args.host}:{args.port} -> {args.upstream}", flush=True)
+    print(f"[nexusmind-local-router] Listening on http://{args.host}:{args.port} -> {args.upstream} (auto-reeval 5m)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -168,6 +168,195 @@ def load_policy(scratch_dir: Path) -> tuple[set[str], set[str], set[str], bool, 
     return blocked, vip, auto_overrides, auto_protect_anthropic, pol
 
 
+QUARANTINE_FILE = "router-quarantine.json"
+
+
+def load_quarantine(scratch_dir: Path, now_ts: float | None = None) -> dict[str, dict[str, Any]]:
+    """Carrega quarentena persistente (~/.buzz/.scratch/router-quarantine.json)."""
+    qpath = scratch_dir / QUARANTINE_FILE
+    if not qpath.exists():
+        return {}
+    try:
+        raw = json.loads(qpath.read_text(encoding="utf-8"))
+        entries = raw.get("models") if isinstance(raw, dict) and isinstance(raw.get("models"), dict) else (raw if isinstance(raw, dict) else {})
+        out: dict[str, dict[str, Any]] = {}
+        for k, v in entries.items():
+            if isinstance(v, dict) and v.get("model"):
+                out[str(k).strip().lower()] = v
+        return out
+    except Exception:
+        return {}
+
+
+def save_quarantine(scratch_dir: Path, entries: dict[str, dict[str, Any]]) -> None:
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    qpath = scratch_dir / QUARANTINE_FILE
+    payload = {
+        "version": 1,
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+        "models": entries,
+    }
+    tmp = qpath.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(qpath)
+
+
+def get_active_quarantined_keys(scratch_dir: Path, now_ts: float | None = None) -> set[str]:
+    now = time.time() if now_ts is None else now_ts
+    q = load_quarantine(scratch_dir, now)
+    return {k for k, v in q.items() if float(v.get("untilTs") or 0) > now}
+
+
+def demote_and_quarantine_model(
+    model_id: str,
+    provider_id: str,
+    reason: str,
+    ttl_sec: float,
+    http_status: int | None = None,
+    buzz_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Coloca o modelo em quarentena persistente, rebaixa nota/status no model-control-plane.json
+    e reconstroi imediatamente tierFallbackGroups removendo-o da escada ativa.
+    """
+    mid = (model_id or "").strip()
+    if not mid:
+        return {"ok": False, "error": "model_id vazio"}
+    ml = mid.lower()
+    prov = (provider_id or "nexusmind_openai").strip()
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    now_ts = time.time()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    until_ts = now_ts + max(60.0, float(ttl_sec))
+    until_iso = datetime.fromtimestamp(until_ts, tz=timezone.utc).isoformat()
+
+    q = load_quarantine(scratch, now_ts)
+    prev_q = q.get(ml) if isinstance(q.get(ml), dict) else {}
+    strikes = int(prev_q.get("strikes") or 0) + 1
+    q[ml] = {
+        "model": mid,
+        "provider": prov,
+        "reason": str(reason or "")[:180],
+        "httpStatus": http_status,
+        "strikes": strikes,
+        "quarantinedAt": now_iso,
+        "quarantinedAtTs": now_ts,
+        "until": until_iso,
+        "untilTs": until_ts,
+        "ttlSec": round(until_ts - now_ts, 1),
+    }
+    save_quarantine(scratch, q)
+
+    # Atualiza model-control-plane.json atomicamente e reconstroi os 5 melhores por tier
+    cp_path = scratch / "model-control-plane.json"
+    rebuilt_tiers: dict[str, int] = {}
+    if cp_path.exists():
+        try:
+            cp = json.loads(cp_path.read_text(encoding="utf-8"))
+            if isinstance(cp, dict):
+                blocked, _vip, _auto_ov, _auto_anth, pol_raw = load_policy(scratch)
+                active_q = {k for k, v in q.items() if float(v.get("untilTs") or 0) > now_ts}
+                models = list(cp.get("models") or [])
+                found = False
+                is_hard_dead = http_status in (404, 400)
+                for row in models:
+                    if str(row.get("model") or "").strip().lower() == ml:
+                        found = True
+                        row["online"] = False if is_hard_dead else row.get("online", False)
+                        row["evalApproved"] = False
+                        row["eligibleForAuto"] = False
+                        row["quarantined"] = True
+                        row["quarantinedUntil"] = until_iso
+                        row["quarantineReason"] = str(reason or "")[:160]
+                        row["error"] = str(reason or "")[:160]
+                        # Rebaixa nota real do modelo
+                        old_score = float(row.get("evalScore") or 0.0)
+                        new_score = 0.0 if is_hard_dead else round(max(0.0, old_score - 25.0), 1)
+                        row["evalScore"] = new_score
+                        row["qualityScore"] = int(round(new_score))
+                        if isinstance(row.get("tierScores"), dict):
+                            for tk in list(row["tierScores"].keys()):
+                                row["tierScores"][tk] = new_score
+                        break
+                if not found:
+                    models.append({
+                        "model": mid,
+                        "provider": prov,
+                        "group": prov,
+                        "platform": PLATFORM_BY_PROVIDER.get(prov, "openai"),
+                        "online": False,
+                        "evalApproved": False,
+                        "toolCallOk": False,
+                        "eligibleForAuto": False,
+                        "evalScore": 0.0,
+                        "qualityScore": 0,
+                        "quarantined": True,
+                        "quarantinedUntil": until_iso,
+                        "quarantineReason": str(reason or "")[:160],
+                        "error": str(reason or "")[:160],
+                        "testedAt": now_iso,
+                        "testedAtTs": now_ts,
+                    })
+
+                approved_all = [
+                    r for r in models
+                    if r.get("evalApproved")
+                    and r.get("online")
+                    and str(r.get("model") or "").strip().lower() not in blocked
+                    and str(r.get("model") or "").strip().lower() not in active_q
+                ]
+                auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and str(r.get("model") or "").lower() != "gpt-6.1-terra"]
+                vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
+                tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
+
+                # Preserva escadas manuais se configuradas pelo usuario
+                manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
+                if isinstance(manual_ladders, dict):
+                    for gkey, entries in manual_ladders.items():
+                        if isinstance(entries, list) and entries:
+                            tier_groups[gkey] = entries
+
+                cp["models"] = models
+                cp["tierFallbackGroups"] = tier_groups
+                cp["updatedAt"] = now_iso
+                if isinstance(cp.get("summary"), dict):
+                    cp["summary"]["approvedCount"] = len(approved_all)
+                    cp["summary"]["autoEligibleCount"] = len(auto_pool)
+                    cp["summary"]["vipApprovedCount"] = len(vip_pool)
+                    cp["summary"]["quarantinedCount"] = len(active_q)
+                tmp_cp = cp_path.with_suffix(".json.tmp")
+                tmp_cp.write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                tmp_cp.replace(cp_path)
+                rebuilt_tiers = {k: len(v) for k, v in tier_groups.items()}
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "model": mid,
+        "provider": prov,
+        "strikes": strikes,
+        "until": until_iso,
+        "rebuiltTiers": rebuilt_tiers,
+    }
+
+
+def clear_model_quarantine(model_id: str, buzz_dir: Path | None = None) -> bool:
+    ml = (model_id or "").strip().lower()
+    if not ml:
+        return False
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    q = load_quarantine(scratch)
+    if ml in q:
+        q.pop(ml, None)
+        save_quarantine(scratch, q)
+        return True
+    return False
+
+
 def load_nm_usage(scratch_dir: Path) -> tuple[int, dict[str, dict[str, Any]]]:
     p = scratch_dir / "nm_usage_summary.json"
     if not p.exists():
@@ -809,7 +998,17 @@ def run_discover_and_eval(
         reverse=True,
     )
 
-    approved_all = [r for r in all_rows if r.get("evalApproved") and r.get("online")]
+    active_quarantined = get_active_quarantined_keys(scratch, now_ts)
+    for r in all_rows:
+        if r["model"].lower() in active_quarantined:
+            r["quarantined"] = True
+        else:
+            r.pop("quarantined", None)
+            r.pop("quarantinedUntil", None)
+    approved_all = [
+        r for r in all_rows
+        if r.get("evalApproved") and r.get("online") and r["model"].lower() not in active_quarantined
+    ]
     auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and r["model"].lower() != "gpt-6.1-terra"]
     vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
 
@@ -976,7 +1175,16 @@ def qualify_single_model(
         reverse=True,
     )
 
-    approved_all = [r for r in all_rows if r.get("evalApproved") and r.get("online") and r["model"].lower() not in blocked]
+    if approved:
+        clear_model_quarantine(mid, buzz_dir=bdir)
+    active_quarantined = get_active_quarantined_keys(scratch, now_ts)
+    approved_all = [
+        r for r in all_rows
+        if r.get("evalApproved")
+        and r.get("online")
+        and r["model"].lower() not in blocked
+        and r["model"].lower() not in active_quarantined
+    ]
     auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and r["model"].lower() != "gpt-6.1-terra"]
     vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
 
