@@ -1006,7 +1006,13 @@ def _extract_usage_from_sse_block(block: bytes) -> dict[str, int] | None:
 
 
 def _extract_error_from_sse_block(block: bytes) -> str | None:
-    """Detecta erro fatal de upstream embutido em stream HTTP 200 SSE (ex.: upstream_malformed_function_call)."""
+    """Detecta erro fatal de upstream embutido em stream HTTP 200 SSE (ex.: upstream_malformed_function_call).
+
+    Ignora chunks normais (`chat.completion.chunk` com `choices` e sem chave `error`) para evitar
+    falsos positivos quando o assistente cita nomes de erro no texto.
+    """
+    if not block:
+        return None
     low = block.lower()
     markers = (
         b"upstream_malformed_function_call",
@@ -1016,10 +1022,13 @@ def _extract_error_from_sse_block(block: bytes) -> str | None:
         b"overloaded_error",
         b"rate limit exceeded",
     )
-    if not any(m in low for m in markers):
-        return None
+    has_event_error = False
+    saw_valid_completion_chunk = False
     for raw_line in block.splitlines():
         line = raw_line.strip()
+        if line.lower() == b"event: error":
+            has_event_error = True
+            continue
         if line.startswith(b"data:"):
             payload = line[5:].strip()
             if payload and payload != b"[DONE]":
@@ -1031,12 +1040,56 @@ def _extract_error_from_sse_block(block: bytes) -> str | None:
                             msg = str(err.get("message") or err.get("code") or err.get("type") or "")
                             if msg:
                                 return msg[:160]
+                            return "sse_upstream_error"
                         elif isinstance(err, str) and err:
                             return err[:160]
+                        if str(parsed.get("type") or "").lower() == "error":
+                            msg = str(parsed.get("message") or "sse_upstream_error")
+                            return msg[:160]
+                        if "choices" in parsed or parsed.get("object") in ("chat.completion.chunk", "chat.completion"):
+                            saw_valid_completion_chunk = True
                 except Exception:
                     pass
-    text = block.decode("utf-8", errors="replace").strip()
-    return text[:160] if text else "sse_upstream_error"
+    # Tenta JSON direto (para respostas não-SSE)
+    stripped = block.strip()
+    if stripped.startswith(b"{"):
+        try:
+            parsed = json.loads(stripped.decode("utf-8", errors="replace"))
+            if isinstance(parsed, dict):
+                err = parsed.get("error")
+                if isinstance(err, dict):
+                    msg = str(err.get("message") or err.get("code") or err.get("type") or "")
+                    return msg[:160] if msg else "upstream_error"
+                if isinstance(err, str) and err:
+                    return err[:160]
+                if "choices" in parsed or parsed.get("object") in ("chat.completion", "chat.completion.chunk"):
+                    return None
+        except Exception:
+            pass
+    if saw_valid_completion_chunk and not has_event_error:
+        return None
+    if has_event_error or any(m in low for m in markers):
+        text = block.decode("utf-8", errors="replace").strip()
+        return text[:160] if text else "sse_upstream_error"
+    return None
+
+
+def _read_first_sse_block(upstream_resp: Any) -> bytes:
+    """Lê o primeiro bloco de evento SSE (até linha vazia) antes de enviar HTTP 200 ao cliente."""
+    buf: list[bytes] = []
+    while True:
+        line = upstream_resp.readline()
+        if not line:
+            break
+        buf.append(line)
+        if line in (b"\n", b"\r\n"):
+            # Ignora comentários/keepalives iniciais vazios e continua até o primeiro evento real
+            block = b"".join(buf)
+            if block.strip().startswith(b":"):
+                buf.clear()
+                continue
+            return block
+    return b"".join(buf)
 
 
 def _stream_with_keepalive(
@@ -1305,6 +1358,31 @@ def make_handler(state: RouterState):
                             captured_usage: dict[str, int] = {}
                             stream_errors: list[str] = []
                             if is_stream or "text/event-stream" in resp_ct.lower():
+                                first_block = _read_first_sse_block(resp)
+                                first_err = _extract_error_from_sse_block(first_block)
+                                if first_err:
+                                    # Erro já no 1º bloco SSE antes de enviar HTTP 200: faz failover in-flight para o próximo modelo!
+                                    failed_attempts.append(
+                                        {
+                                            "model": cand_model,
+                                            "provider": cand_prov,
+                                            "status": 502,
+                                            "attempt": attempt_idx,
+                                            "error": f"sse_first_block: {first_err}"[:140],
+                                            "latency_ms": int((time.time() - hop_t0) * 1000),
+                                        }
+                                    )
+                                    last_status = 502
+                                    last_err_body = first_block or json.dumps({"error": {"message": first_err}}).encode("utf-8")
+                                    last_ct = resp_ct
+                                    state.open_circuit(
+                                        cand_model,
+                                        f"sse_error: {first_err}",
+                                        provider_id=cand_prov,
+                                        provider_wide=is_provider_wide_error(500, first_err),
+                                        http_status=500,
+                                    )
+                                    break
                                 self.send_response(resp_status)
                                 self.send_header("Content-Type", resp_ct)
                                 self.send_header("Cache-Control", "no-cache")
@@ -1312,6 +1390,12 @@ def make_handler(state: RouterState):
                                 for k, v in extra_headers.items():
                                     self.send_header(k, v)
                                 self.end_headers()
+                                if first_block:
+                                    u0 = _extract_usage_from_sse_block(first_block)
+                                    if u0:
+                                        captured_usage.update(u0)
+                                    self.wfile.write(first_block)
+                                    self.wfile.flush()
                                 _stream_with_keepalive(
                                     resp,
                                     self.wfile,
@@ -1324,7 +1408,27 @@ def make_handler(state: RouterState):
                                 resp_bytes = resp.read()
                                 body_err = _extract_error_from_sse_block(resp_bytes)
                                 if body_err:
-                                    stream_errors.append(body_err)
+                                    failed_attempts.append(
+                                        {
+                                            "model": cand_model,
+                                            "provider": cand_prov,
+                                            "status": 502,
+                                            "attempt": attempt_idx,
+                                            "error": f"body_error: {body_err}"[:140],
+                                            "latency_ms": int((time.time() - hop_t0) * 1000),
+                                        }
+                                    )
+                                    last_status = 502
+                                    last_err_body = resp_bytes
+                                    last_ct = resp_ct
+                                    state.open_circuit(
+                                        cand_model,
+                                        f"sse_error: {body_err}",
+                                        provider_id=cand_prov,
+                                        provider_wide=is_provider_wide_error(500, body_err),
+                                        http_status=500,
+                                    )
+                                    break
                                 try:
                                     u = _extract_usage_from_obj(json.loads(resp_bytes.decode("utf-8", errors="replace")))
                                     if u:
