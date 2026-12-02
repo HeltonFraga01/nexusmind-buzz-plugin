@@ -640,7 +640,24 @@ class RouterState:
             reevaluated = 0
             promoted = 0
             re_quarantined = 0
+            radar_quarantined = 0
             discovery_ran = False
+
+            # 0. Reconcilia loops criticos do Goose Loop Radar (COMANDO_REPETIDO / LOOP_SUSPEITO / STALLED_THINKING)
+            if hasattr(de, "reconcile_radar_loop_quarantines"):
+                try:
+                    rq = de.reconcile_radar_loop_quarantines(buzz_dir=self.buzz_dir)
+                    for item in (rq or {}).get("quarantined") or []:
+                        rmid = str(item.get("model") or "").strip()
+                        if not rmid:
+                            continue
+                        with self._lock:
+                            self._circuit_open_until[rmid.lower()] = time.time() + 21600.0
+                            self._circuit_reasons[rmid.lower()] = str(item.get("reason") or "radar_loop")[:160]
+                            self._cp_mtime = 0.0
+                        radar_quarantined += 1
+                except Exception:
+                    pass
 
             # 1. Reavalia modelos cuja quarentena expirou
             q_entries = de.load_quarantine(self.scratch_dir, now)

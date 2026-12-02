@@ -420,6 +420,153 @@ def load_prod_24h() -> dict[str, dict[str, Any]]:
     return stats
 
 
+RADAR_LOOP_FLAGS = {"COMANDO_REPETIDO", "LOOP_SUSPEITO", "STALLED_THINKING"}
+
+
+def load_radar_loop_penalties(
+    scratch_dir: Path,
+    sessions_db: Path | None = None,
+    max_age_sec: float = 86400.0,
+) -> dict[str, dict[str, Any]]:
+    """Lê ~/.buzz/.scratch/goose-loop-radar.json e mapeia sessões em loop crítico ao modelo real via sessions.db."""
+    radar_path = scratch_dir / "goose-loop-radar.json"
+    if not radar_path.is_file():
+        return {}
+    try:
+        if max_age_sec > 0 and (time.time() - radar_path.stat().st_mtime) > max_age_sec:
+            return {}
+        data = json.loads(radar_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return {}
+
+    flagged_sessions: dict[str, dict[str, Any]] = {}
+    for sess in data.get("sessoes") or []:
+        if not isinstance(sess, dict):
+            continue
+        raw_flags = sess.get("flags") or []
+        flags = [str(f).strip().upper() for f in raw_flags if str(f).strip()]
+        severe_flags = [f for f in flags if f in RADAR_LOOP_FLAGS]
+        sev = str(sess.get("severidade") or "").strip().lower()
+        max_rep = int(sess.get("max_repeticao_recente") or 0)
+        if not severe_flags and not (sev == "critica" and max_rep >= 4):
+            continue
+        sid = str(sess.get("session_id") or "").strip()
+        if not sid:
+            continue
+        flagged_sessions[sid] = {
+            "session_id": sid,
+            "agente": str(sess.get("agente") or ""),
+            "flags": severe_flags or flags or ["LOOP_CRITICO"],
+            "shells": int(sess.get("shells") or 0),
+            "model": str(sess.get("modelo") or sess.get("model") or "").strip(),
+            "provider": str(sess.get("provider") or "").strip(),
+        }
+
+    if not flagged_sessions:
+        return {}
+
+    missing_model_sids = [sid for sid, info in flagged_sessions.items() if not info["model"]]
+    db = sessions_db if sessions_db is not None else _resolve_sessions_db()
+    if missing_model_sids and db.exists():
+        try:
+            conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            cur = conn.cursor()
+            placeholders = ",".join("?" for _ in missing_model_sids)
+            cur.execute(
+                f"SELECT id, model_config_json, provider_name FROM sessions WHERE id IN ({placeholders})",
+                missing_model_sids,
+            )
+            for sid, mjson, prov_name in cur.fetchall():
+                if sid not in flagged_sessions:
+                    continue
+                mname = ""
+                if mjson:
+                    try:
+                        mj = json.loads(mjson)
+                        mname = str(mj.get("model_name") or mj.get("model") or "").strip()
+                    except Exception:
+                        pass
+                if mname:
+                    flagged_sessions[sid]["model"] = mname
+                if prov_name and not flagged_sessions[sid]["provider"]:
+                    flagged_sessions[sid]["provider"] = str(prov_name).strip()
+            conn.close()
+        except Exception:
+            pass
+
+    by_model: dict[str, dict[str, Any]] = {}
+    for sid, info in flagged_sessions.items():
+        mid = info["model"]
+        if not mid or mid.startswith("group/") or mid.startswith("tier/"):
+            continue
+        ml = mid.lower()
+        prov = info["provider"] or "nexusmind_openai"
+        if prov not in PLATFORM_BY_PROVIDER:
+            prov = "nexusmind_openai"
+        rec = by_model.setdefault(
+            ml,
+            {
+                "model": mid,
+                "provider": prov,
+                "loops": 0,
+                "flags": [],
+                "sessions": [],
+                "maxShells": 0,
+                "agents": [],
+            },
+        )
+        rec["loops"] += 1
+        rec["sessions"].append(sid)
+        rec["maxShells"] = max(rec["maxShells"], info["shells"])
+        if info["agente"] and info["agente"] not in rec["agents"]:
+            rec["agents"].append(info["agente"])
+        for f in info["flags"]:
+            if f not in rec["flags"]:
+                rec["flags"].append(f)
+
+    for rec in by_model.values():
+        flags_str = ",".join(rec["flags"][:3])
+        ag_str = ",".join(rec["agents"][:2]) or "agente"
+        rec["reason"] = (
+            f"radar_loop({flags_str}) em {ag_str} "
+            f"({rec['loops']} sessao(oes), max {rec['maxShells']} shells)"
+        )[:160]
+    return by_model
+
+
+def reconcile_radar_loop_quarantines(
+    buzz_dir: Path | None = None,
+    sessions_db: Path | None = None,
+    ttl_sec: float = 21600.0,
+) -> dict[str, Any]:
+    """Quarentena e rebaixa automaticamente modelos flagrados em loop crítico pelo Goose Loop Radar."""
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    penalties = load_radar_loop_penalties(scratch, sessions_db=sessions_db)
+    if not penalties:
+        return {"checked": 0, "quarantined": []}
+    active_q = get_active_quarantined_keys(scratch)
+    newly_quarantined: list[dict[str, Any]] = []
+    for ml, info in penalties.items():
+        if ml in active_q:
+            continue
+        res = demote_and_quarantine_model(
+            model_id=info["model"],
+            provider_id=info["provider"],
+            reason=info["reason"],
+            ttl_sec=ttl_sec,
+            buzz_dir=bdir,
+        )
+        if res.get("ok"):
+            newly_quarantined.append({
+                "model": info["model"],
+                "provider": info["provider"],
+                "reason": info["reason"],
+                "until": res.get("until"),
+            })
+    return {"checked": len(penalties), "quarantined": newly_quarantined}
+
+
 def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = UPSTREAM_BASE) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Consulta GET /v1/models em paralelo nos 4 grupos e retorna (catalog_by_model, api_summary)."""
     ctx_ssl = _ssl_context() if upstream_base.startswith("https://") else None
