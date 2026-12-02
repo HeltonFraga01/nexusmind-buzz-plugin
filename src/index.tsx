@@ -1,5 +1,7 @@
 import type { Context } from "@buzz/author";
 import {
+  DECISION_CONTEXT_MAX_CHARS,
+  sliceDecisionContext,
   selectBestModelByTier,
   applyBestModelToAgent,
   createNexusMindDecisionProvider,
@@ -59,6 +61,8 @@ import {
 } from "./services/agentic-failover";
 
 export {
+  DECISION_CONTEXT_MAX_CHARS,
+  sliceDecisionContext,
   selectBestModelByTier,
   applyBestModelToAgent,
   createNexusMindDecisionProvider,

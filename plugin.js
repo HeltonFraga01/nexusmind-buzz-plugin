@@ -229,6 +229,25 @@ function toggleVipAgent(cfg, agentName) {
     vipAgentPatterns: uniqueStrings([...cfg.vipAgentPatterns, clean])
   };
 }
+const DECISION_CONTEXT_MAX_CHARS = 48e3;
+function sliceDecisionContext(state, maxChars = DECISION_CONTEXT_MAX_CHARS) {
+  const raw = String(state ?? "");
+  const limit = Math.max(256, Math.floor(Number(maxChars) || DECISION_CONTEXT_MAX_CHARS));
+  if (raw.length <= limit) return raw;
+  const markerTemplate = (omitted2) => `
+
+[... ${omitted2} caracteres centrais omitidos para respeitar o limite de ${limit} chars ...]
+
+`;
+  const probeMarker = markerTemplate(raw.length);
+  const available = Math.max(64, limit - probeMarker.length);
+  const headLen = Math.floor(available * 0.4);
+  const tailLen = available - headLen;
+  const omitted = Math.max(0, raw.length - headLen - tailLen);
+  const marker = markerTemplate(omitted);
+  const combined = raw.slice(0, headLen) + marker + raw.slice(raw.length - tailLen);
+  return combined.length <= limit ? combined : combined.slice(0, limit);
+}
 function isFreeModel$1(modelId) {
   const m = String(modelId || "").trim().toLowerCase();
   return m.includes(":free") || m.includes("-free") || m.includes("/free") || m.endsWith("free") || m.startsWith("pol/") || m.startsWith("pollinations/");
@@ -841,7 +860,7 @@ function createNexusMindDecisionProvider(ctx, groups) {
         ...questionsSpec,
         "",
         "Texto para julgar (state):",
-        String(request.state || "").slice(0, 6e3)
+        sliceDecisionContext(request.state, DECISION_CONTEXT_MAX_CHARS)
       ].join("\n");
       const tryCall = async (grp, mdl) => {
         var _a2, _b, _c, _d, _e, _f, _g, _h, _i;
@@ -10330,6 +10349,7 @@ export {
   ANTHROPIC_ONLY_CLAUDE,
   ANTIGRAVITY_ONLY_CLAUDE,
   CANONICAL_GROUPS,
+  DECISION_CONTEXT_MAX_CHARS,
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
   NEXUSMIND_AUTH_JSON_PATHS,
@@ -10366,6 +10386,7 @@ export {
   selectBestModelByTier,
   selectTopGooseModelsByGroup,
   setModelAccessMode,
+  sliceDecisionContext,
   toggleVipAgent,
   writePrivateSessionData
 };

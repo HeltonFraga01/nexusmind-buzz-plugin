@@ -11,6 +11,32 @@ import { isVipAgent, loadVipPolicy } from "./vip-policy";
 
 export type NexusTier = "tier1_fast" | "tier2_balanced" | "tier3_frontier" | "reasoning" | "decision";
 
+/**
+ * Orçamento de contexto do motor de decisões alinhado ao Buzz Desktop v1.0.11
+ * (block/buzz-app commit b42828a99 / PR #4425: ROUTE_PROMPT_CHARS = 48_000).
+ */
+export const DECISION_CONTEXT_MAX_CHARS = 48_000;
+
+/**
+ * Recorta o texto de estado para o motor de decisões preservando:
+ * - 100% do conteúdo quando <= maxChars (48k por padrão)
+ * - Cabeça (40% — objetivo, spec e regras) + Cauda (60% — mensagens e vereditos mais recentes) quando > maxChars.
+ */
+export function sliceDecisionContext(state: unknown, maxChars: number = DECISION_CONTEXT_MAX_CHARS): string {
+  const raw = String(state ?? "");
+  const limit = Math.max(256, Math.floor(Number(maxChars) || DECISION_CONTEXT_MAX_CHARS));
+  if (raw.length <= limit) return raw;
+  const markerTemplate = (omitted: number) => `\n\n[... ${omitted} caracteres centrais omitidos para respeitar o limite de ${limit} chars ...]\n\n`;
+  const probeMarker = markerTemplate(raw.length);
+  const available = Math.max(64, limit - probeMarker.length);
+  const headLen = Math.floor(available * 0.4);
+  const tailLen = available - headLen;
+  const omitted = Math.max(0, raw.length - headLen - tailLen);
+  const marker = markerTemplate(omitted);
+  const combined = raw.slice(0, headLen) + marker + raw.slice(raw.length - tailLen);
+  return combined.length <= limit ? combined : combined.slice(0, limit);
+}
+
 export interface CanonicalGroupDef {
   id: string;
   platformKey: string;
@@ -805,7 +831,7 @@ export function createNexusMindDecisionProvider(
         ...questionsSpec,
         "",
         "Texto para julgar (state):",
-        String(request.state || "").slice(0, 6000),
+        sliceDecisionContext(request.state, DECISION_CONTEXT_MAX_CHARS),
       ].join("\n");
 
       const tryCall = async (grp: CanonicalGroupDef, mdl: string) => {
