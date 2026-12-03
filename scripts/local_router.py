@@ -223,6 +223,7 @@ class RouterState:
         self._circuit_open_until: dict[str, float] = {}
         self._circuit_reasons: dict[str, str] = {}
         self._circuit_strikes: dict[str, int] = {}
+        self._malformed_tool_hits: dict[str, list[float]] = {}
         self._provider_open_until: dict[str, float] = {}
         self._provider_reasons: dict[str, str] = {}
         self._provider_recent_failed_models: dict[str, dict[str, float]] = {}
@@ -513,15 +514,31 @@ class RouterState:
             or "http 404" in low_reason
             or "not found" in low_reason
         )
+        is_malformed_tool = "malformed_function_call" in low_reason
         should_quarantine = False
         quarantine_ttl = 0.0
         with self._lock:
             strikes = self._circuit_strikes.get(key, 0) + 1
             self._circuit_strikes[key] = strikes
+            malformed_hits = 0
+            if is_malformed_tool:
+                recent_hits = [t for t in self._malformed_tool_hits.get(key, []) if now_t - t <= 3600.0]
+                recent_hits.append(now_t)
+                self._malformed_tool_hits[key] = recent_hits
+                malformed_hits = len(recent_hits)
             if is_hard_dead:
                 ttl = self.not_found_ttl_sec
                 should_quarantine = True
                 quarantine_ttl = ttl
+            elif is_malformed_tool:
+                if malformed_hits >= 2:
+                    # 2+ erros de tool-calling em 1h (mesmo com 200 OK no meio): quarentena persistente (2h -> 4h)
+                    ttl = min(14400.0, 7200.0 * (2 ** min(malformed_hits - 2, 1)))
+                    should_quarantine = True
+                    quarantine_ttl = ttl
+                else:
+                    # 1o erro de tool-calling: afasta por 15 min (em vez de 3 min)
+                    ttl = max(self.circuit_ttl_sec, 900.0)
             elif strikes >= 2:
                 # Reincidencia (>=2 falhas): quarentena persistente progressiva (15m -> 30m -> 1h -> 2h -> 4h)
                 ttl = min(14400.0, 900.0 * (2 ** min(strikes - 2, 4)))
@@ -602,6 +619,7 @@ class RouterState:
             self._circuit_open_until.clear()
             self._circuit_reasons.clear()
             self._circuit_strikes.clear()
+            self._malformed_tool_hits.clear()
             self._provider_open_until.clear()
             self._provider_reasons.clear()
             self._provider_recent_failed_models.clear()
