@@ -1582,13 +1582,16 @@ def make_handler(state: RouterState):
                     "failed_attempts": failed_attempts,
                 }
             )
-            self.send_response(last_status)
-            self.send_header("Content-Type", last_ct)
-            self.send_header("Content-Length", str(len(last_err_body)))
-            self.send_header("X-NexusMind-Requested-Model", requested_model)
-            self.send_header("X-NexusMind-Fallback-Hop", str(len(failed_attempts)))
-            self.end_headers()
-            self.wfile.write(last_err_body)
+            try:
+                self.send_response(last_status)
+                self.send_header("Content-Type", last_ct)
+                self.send_header("Content-Length", str(len(last_err_body)))
+                self.send_header("X-NexusMind-Requested-Model", requested_model)
+                self.send_header("X-NexusMind-Fallback-Hop", str(len(failed_attempts)))
+                self.end_headers()
+                self.wfile.write(last_err_body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     return LocalRouterHandler
 
