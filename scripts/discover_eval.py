@@ -99,9 +99,32 @@ def _ssl_context() -> ssl.SSLContext | None:
         return ssl.create_default_context()
 
 
+UNSUPPORTED_EXACT_IDS = {
+    "haiku",
+    "flash",
+    "economy",
+    "nex-n2-pro",
+    "novo",
+    "open-source",
+    "high-availability",
+    "raiko",
+    "default",
+    "auto",
+    "unknown",
+    "none",
+    "null",
+    "test",
+}
+
+
 def is_garbage_or_non_agent(model_id: str) -> bool:
     m = (model_id or "").strip().lower()
-    if not m or m in ("haiku", "flash", "economy", "nex-n2-pro"):
+    if not m or m in UNSUPPORTED_EXACT_IDS:
+        return True
+    if " " in m or "//" in m:
+        return True
+    parts = [p for p in m.split("/") if p]
+    if len(parts) >= 3 and parts[0] == parts[1]:
         return True
     if m.endswith(":batch"):
         return True

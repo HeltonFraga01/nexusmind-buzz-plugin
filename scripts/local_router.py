@@ -661,11 +661,17 @@ class RouterState:
 
             # 1. Reavalia modelos cuja quarentena expirou
             q_entries = de.load_quarantine(self.scratch_dir, now)
+            garbage_purged = False
             for key, entry in list(q_entries.items()):
+                mid = str(entry.get("model") or key)
+                if hasattr(de, "is_garbage_or_non_agent") and de.is_garbage_or_non_agent(mid):
+                    self.close_circuit(mid, entry.get("provider"))
+                    q_entries.pop(key, None)
+                    garbage_purged = True
+                    continue
                 until_ts = float(entry.get("untilTs") or 0.0)
                 if until_ts > now:
                     continue
-                mid = str(entry.get("model") or key)
                 prov = str(entry.get("provider") or infer_provider(mid))
                 prev_strikes = max(1, int(entry.get("strikes") or 1))
                 prev_ttl = float(entry.get("ttlSec") or self.not_found_ttl_sec)
@@ -700,6 +706,9 @@ class RouterState:
                         self._circuit_strikes[mid.lower()] = prev_strikes + 1
                         self._cp_mtime = 0.0
                     re_quarantined += 1
+
+            if garbage_purged:
+                de.save_quarantine(self.scratch_dir, q_entries)
 
             # 2. Refresh periodico do Control Plane se estiver mais velho que stale_cp_sec (padrao 6h)
             cp_is_stale = False

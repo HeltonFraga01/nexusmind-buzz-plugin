@@ -239,6 +239,27 @@ class TestAutoQuarantineClosedLoop(unittest.TestCase):
             self.assertEqual(called["count"], 1)
             self.assertEqual(state.auto_reeval_stats["discovery_runs"], 1)
 
+    def test_06_garbage_and_duplicated_prefix_models_are_filtered_and_purged_from_quarantine(self) -> None:
+        self.assertTrue(discover_eval.is_garbage_or_non_agent("open-source"))
+        self.assertTrue(discover_eval.is_garbage_or_non_agent("high-availability"))
+        self.assertTrue(discover_eval.is_garbage_or_non_agent("novo"))
+        self.assertTrue(discover_eval.is_garbage_or_non_agent("raiko"))
+        self.assertTrue(discover_eval.is_garbage_or_non_agent("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"))
+        self.assertFalse(discover_eval.is_garbage_or_non_agent("nvidia/nemotron-3.5-super-vl-120b-a12b"))
+
+        with tempfile.TemporaryDirectory() as td:
+            bdir = _seed_buzz_dir(Path(td))
+            state = local_router.RouterState(buzz_dir=bdir)
+            state.open_circuit("open-source", "HTTP 404", provider_id="nexusmind_openai", http_status=404)
+            state.open_circuit("nvidia/nvidia/nemotron-3.5-bolt-e4b", "HTTP 404", provider_id="nexusmind_openai", http_status=404)
+
+            self.assertIn("open-source", discover_eval.load_quarantine(bdir / ".scratch"))
+            res = state.run_auto_reeval_cycle(stale_cp_sec=999999.0)
+            self.assertEqual(res["reevaluated"], 0)
+            q_after = discover_eval.load_quarantine(bdir / ".scratch")
+            self.assertNotIn("open-source", q_after)
+            self.assertNotIn("nvidia/nvidia/nemotron-3.5-bolt-e4b", q_after)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
