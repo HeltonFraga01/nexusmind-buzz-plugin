@@ -16,11 +16,13 @@ import concurrent.futures
 import json
 import math
 import os
+import re
 import sqlite3
 import ssl
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -86,8 +88,11 @@ def _resolve_buzz_dir() -> Path:
 
 def _resolve_sessions_db() -> Path:
     real_db = Path("/Users/heltonfraga/.local/share/goose/sessions/sessions.db")
-    if real_db.exists():
-        return real_db
+    try:
+        if real_db.exists():
+            return real_db
+    except OSError:
+        pass
     return Path.home() / ".local" / "share" / "goose" / "sessions" / "sessions.db"
 
 
@@ -393,43 +398,241 @@ def load_nm_usage(scratch_dir: Path) -> tuple[int, dict[str, dict[str, Any]]]:
     return 0, {}
 
 
-def load_prod_24h() -> dict[str, dict[str, Any]]:
-    db = _resolve_sessions_db()
+def _parse_ts(val: Any) -> float | None:
+    """Converte timestamp ISO-8601, SQLite UTC ('YYYY-MM-DD HH:MM:SS') ou epoch numérico para float."""
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if f > 0 else None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    try:
+        if "T" not in s and " " in s and "+" not in s and not s.endswith("Z"):
+            dt = datetime.strptime(s[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _is_virtual_tier_model(model_id: str | None) -> bool:
+    m = (model_id or "").strip().lower()
+    return not m or m.startswith("tier/") or m.startswith("group/")
+
+
+def _normalize_virtual_alias(model_id: str | None) -> str:
+    m = (model_id or "").strip().lower()
+    if m in ("tier/diretoria", "tier/vip-leadership", "group/vip-leadership"):
+        return "vip-leadership"
+    if m.startswith("tier/"):
+        return m[5:]
+    if m.startswith("group/"):
+        return m[6:]
+    return m
+
+
+def resolve_actual_model_from_telemetry(
+    scratch_dir: Path,
+    requested_model: str | None,
+    start_ts: float | None,
+    end_ts: float | None,
+    pad_sec: float = 120.0,
+) -> tuple[str, str] | None:
+    """Mapeia (tier virtual + janela temporal) ao actual_model predominante em router-telemetry.jsonl."""
+    tpath = scratch_dir / "router-telemetry.jsonl"
+    if not tpath.is_file():
+        return None
+    req_norm = _normalize_virtual_alias(requested_model) if requested_model else ""
+    lo = (start_ts - pad_sec) if start_ts is not None else None
+    hi = (end_ts + pad_sec) if end_ts is not None else None
+    if lo is not None and hi is not None and hi < lo:
+        lo, hi = hi, lo
+
+    counts: Counter[tuple[str, str]] = Counter()
+    latest_ts: dict[tuple[str, str], float] = {}
+    try:
+        with tpath.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                actual = str(row.get("actual_model") or "").strip()
+                if not actual or _is_virtual_tier_model(actual):
+                    continue
+                if req_norm:
+                    row_req = _normalize_virtual_alias(str(row.get("requested_model") or ""))
+                    if row_req != req_norm:
+                        continue
+                rts = _parse_ts(row.get("ts"))
+                if lo is not None and (rts is None or rts < lo):
+                    continue
+                if hi is not None and (rts is None or rts > hi):
+                    continue
+                prov = str(row.get("provider") or "nexusmind_openai").strip()
+                if prov not in PLATFORM_BY_PROVIDER:
+                    prov = "nexusmind_openai"
+                pair = (actual, prov)
+                counts[pair] += 1
+                if rts is not None and rts > latest_ts.get(pair, -1.0):
+                    latest_ts[pair] = rts
+    except Exception:
+        return None
+    if not counts:
+        return None
+    best_pair = max(counts.keys(), key=lambda k: (counts[k], latest_ts.get(k, 0.0)))
+    return best_pair
+
+
+def load_telemetry_stats_24h(
+    scratch_dir: Path,
+    now_ts: float | None = None,
+    window_sec: float = 86400.0,
+) -> dict[str, dict[str, Any]]:
+    """Agrega métricas reais das últimas 24h por actual_model a partir de router-telemetry.jsonl."""
+    tpath = scratch_dir / "router-telemetry.jsonl"
+    if not tpath.is_file():
+        return {}
+    now = time.time() if now_ts is None else float(now_ts)
+    cutoff = now - window_sec
+    agg: dict[str, dict[str, Any]] = {}
+    try:
+        with tpath.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                rts = _parse_ts(row.get("ts"))
+                if rts is None or rts < cutoff:
+                    continue
+                actual = str(row.get("actual_model") or "").strip()
+                if not actual or _is_virtual_tier_model(actual):
+                    continue
+                ml = actual.lower()
+                rec = agg.setdefault(
+                    ml,
+                    {
+                        "model": actual,
+                        "provider": str(row.get("provider") or "nexusmind_openai").strip(),
+                        "calls": 0,
+                        "ok_calls": 0,
+                        "error_calls": 0,
+                        "out_tokens_sum": 0,
+                        "out_tokens_cnt": 0,
+                    },
+                )
+                rec["calls"] += 1
+                status = int(row.get("status") or 0)
+                if status == 200 and not row.get("sse_error"):
+                    rec["ok_calls"] += 1
+                else:
+                    rec["error_calls"] += 1
+                otok = row.get("output_tokens")
+                if isinstance(otok, (int, float)) and otok >= 0:
+                    rec["out_tokens_sum"] += int(otok)
+                    rec["out_tokens_cnt"] += 1
+    except Exception:
+        pass
+    out: dict[str, dict[str, Any]] = {}
+    for ml, rec in agg.items():
+        c = rec["calls"]
+        out[ml] = {
+            "model": rec["model"],
+            "provider": rec["provider"],
+            "calls": c,
+            "ok_calls": rec["ok_calls"],
+            "error_calls": rec["error_calls"],
+            "error_rate": round(rec["error_calls"] / c, 4) if c > 0 else 0.0,
+            "avg_output_tokens": (
+                round(rec["out_tokens_sum"] / rec["out_tokens_cnt"], 1)
+                if rec["out_tokens_cnt"] > 0
+                else None
+            ),
+        }
+    return out
+
+
+def load_prod_24h(
+    scratch_dir: Path | None = None,
+    sessions_db: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Agrega taxa de sucesso de produção (24h) atribuindo sessões em tier/* ao actual_model da telemetria."""
+    db = sessions_db if sessions_db is not None else _resolve_sessions_db()
+    scratch = scratch_dir if scratch_dir is not None else (_resolve_buzz_dir() / ".scratch")
     stats: dict[str, dict[str, Any]] = {}
     if not db.exists():
         return stats
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT s.id, s.model_config_json
-            FROM sessions s
-            WHERE s.updated_at >= datetime('now', '-24 hours')
-            """
-        )
+        try:
+            cur.execute(
+                """
+                SELECT s.id, s.model_config_json, s.created_at, s.updated_at
+                FROM sessions s
+                WHERE s.updated_at >= datetime('now', '-24 hours')
+                """
+            )
+            sess_rows = cur.fetchall()
+        except sqlite3.OperationalError:
+            cur.execute(
+                """
+                SELECT s.id, s.model_config_json, NULL, NULL
+                FROM sessions s
+                WHERE s.updated_at >= datetime('now', '-24 hours')
+                """
+            )
+            sess_rows = cur.fetchall()
+
         sess_to_model: dict[str, str] = {}
-        for sid, mjson in cur.fetchall():
-            if not mjson:
-                continue
-            try:
-                mj = json.loads(mjson)
-                mname = str(mj.get("model_name") or mj.get("model") or "").strip()
-            except Exception:
-                continue
+        for sid, mjson, created_at, updated_at in sess_rows:
+            mname = ""
+            if mjson:
+                try:
+                    mj = json.loads(mjson)
+                    mname = str(mj.get("model_name") or mj.get("model") or "").strip()
+                except Exception:
+                    mname = ""
+            if _is_virtual_tier_model(mname):
+                resolved = resolve_actual_model_from_telemetry(
+                    scratch,
+                    mname,
+                    _parse_ts(created_at),
+                    _parse_ts(updated_at),
+                )
+                if resolved:
+                    mname = resolved[0]
+                else:
+                    continue
             if mname:
                 sess_to_model[sid] = mname
                 stats.setdefault(mname, {"turns24h": 0, "errorTurns24h": 0})
-        if sess_to_model:
-            placeholders = ",".join("?" for _ in sess_to_model)
+        for sid, mname in sess_to_model.items():
             cur.execute(
-                f"SELECT session_id, content_json FROM messages WHERE session_id IN ({placeholders}) AND role = 'assistant'",
-                list(sess_to_model.keys()),
+                "SELECT content_json FROM messages WHERE session_id = ? AND role = 'assistant'",
+                (sid,),
             )
-            for sid, cjson in cur.fetchall():
-                mname = sess_to_model.get(sid)
-                if not mname:
-                    continue
+            for (cjson,) in cur.fetchall():
                 stats[mname]["turns24h"] += 1
                 low = (cjson or "").lower()
                 if any(k in low for k in ("ran into this error", "http 503", "http 429", "malformed_function_call", "no available accounts")):
@@ -451,7 +654,7 @@ def load_radar_loop_penalties(
     sessions_db: Path | None = None,
     max_age_sec: float = 86400.0,
 ) -> dict[str, dict[str, Any]]:
-    """Lê ~/.buzz/.scratch/goose-loop-radar.json e mapeia sessões em loop crítico ao modelo real via sessions.db."""
+    """Lê ~/.buzz/.scratch/goose-loop-radar.json e mapeia sessões em loop crítico ao modelo real via sessions.db + telemetria."""
     radar_path = scratch_dir / "goose-loop-radar.json"
     if not radar_path.is_file():
         return {}
@@ -483,23 +686,36 @@ def load_radar_loop_penalties(
             "shells": int(sess.get("shells") or 0),
             "model": str(sess.get("modelo") or sess.get("model") or "").strip(),
             "provider": str(sess.get("provider") or "").strip(),
+            "start_ts": _parse_ts(sess.get("created_at") or sess.get("inicio")),
+            "end_ts": _parse_ts(sess.get("updated_at") or sess.get("fim")),
         }
 
     if not flagged_sessions:
         return {}
 
-    missing_model_sids = [sid for sid, info in flagged_sessions.items() if not info["model"]]
+    need_db_sids = [
+        sid for sid, info in flagged_sessions.items()
+        if _is_virtual_tier_model(info["model"]) or info["start_ts"] is None
+    ]
     db = sessions_db if sessions_db is not None else _resolve_sessions_db()
-    if missing_model_sids and db.exists():
+    if need_db_sids and db.exists():
         try:
             conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
             cur = conn.cursor()
-            placeholders = ",".join("?" for _ in missing_model_sids)
-            cur.execute(
-                f"SELECT id, model_config_json, provider_name FROM sessions WHERE id IN ({placeholders})",
-                missing_model_sids,
-            )
-            for sid, mjson, prov_name in cur.fetchall():
+            placeholders = ",".join("?" for _ in need_db_sids)
+            try:
+                cur.execute(
+                    f"SELECT id, model_config_json, provider_name, created_at, updated_at FROM sessions WHERE id IN ({placeholders})",
+                    need_db_sids,
+                )
+                rows = cur.fetchall()
+            except sqlite3.OperationalError:
+                cur.execute(
+                    f"SELECT id, model_config_json, provider_name, NULL, NULL FROM sessions WHERE id IN ({placeholders})",
+                    need_db_sids,
+                )
+                rows = cur.fetchall()
+            for sid, mjson, prov_name, created_at, updated_at in rows:
                 if sid not in flagged_sessions:
                     continue
                 mname = ""
@@ -509,10 +725,14 @@ def load_radar_loop_penalties(
                         mname = str(mj.get("model_name") or mj.get("model") or "").strip()
                     except Exception:
                         pass
-                if mname:
+                if mname and not flagged_sessions[sid]["model"]:
                     flagged_sessions[sid]["model"] = mname
                 if prov_name and not flagged_sessions[sid]["provider"]:
                     flagged_sessions[sid]["provider"] = str(prov_name).strip()
+                if flagged_sessions[sid]["start_ts"] is None:
+                    flagged_sessions[sid]["start_ts"] = _parse_ts(created_at)
+                if flagged_sessions[sid]["end_ts"] is None:
+                    flagged_sessions[sid]["end_ts"] = _parse_ts(updated_at)
             conn.close()
         except Exception:
             pass
@@ -520,10 +740,21 @@ def load_radar_loop_penalties(
     by_model: dict[str, dict[str, Any]] = {}
     for sid, info in flagged_sessions.items():
         mid = info["model"]
-        if not mid or mid.startswith("group/") or mid.startswith("tier/"):
+        prov = info["provider"]
+        if _is_virtual_tier_model(mid):
+            resolved = resolve_actual_model_from_telemetry(
+                scratch_dir,
+                mid,
+                info.get("start_ts"),
+                info.get("end_ts"),
+            )
+            if not resolved:
+                continue
+            mid, prov = resolved
+        if not mid or _is_virtual_tier_model(mid):
             continue
         ml = mid.lower()
-        prov = info["provider"] or "nexusmind_openai"
+        prov = prov or "nexusmind_openai"
         if prov not in PLATFORM_BY_PROVIDER:
             prov = "nexusmind_openai"
         rec = by_model.setdefault(
@@ -555,6 +786,192 @@ def load_radar_loop_penalties(
             f"({rec['loops']} sessao(oes), max {rec['maxShells']} shells)"
         )[:160]
     return by_model
+
+
+BEHAVIORAL_LOOP_MESSAGES_SQL = (
+    "SELECT created_timestamp, content_json "
+    "FROM messages "
+    "WHERE session_id = ? AND role = 'assistant' AND created_timestamp >= ? "
+    "ORDER BY created_timestamp ASC"
+)
+
+
+def _normalize_tool_args(args: Any) -> str:
+    if isinstance(args, str):
+        try:
+            parsed = json.loads(args)
+        except Exception:
+            return args.strip()
+    else:
+        parsed = args
+    try:
+        return json.dumps(parsed, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        return str(parsed)
+
+
+def _extract_tool_calls_from_content_json(content_json: str) -> list[tuple[str, str]]:
+    """Extrai pares (tool_name, normalized_args) de messages.content_json do Goose/OpenAI/Anthropic."""
+    if not content_json:
+        return []
+    try:
+        parsed = json.loads(content_json)
+    except Exception:
+        return []
+    items = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+    out: list[tuple[str, str]] = []
+    for block in items:
+        if not isinstance(block, dict):
+            continue
+        btype = str(block.get("type") or "").strip()
+        if btype == "toolRequest":
+            tc = block.get("toolCall")
+            if isinstance(tc, dict):
+                val = tc.get("value") if isinstance(tc.get("value"), dict) else tc
+                name = str(val.get("name") or "").strip()
+                if name:
+                    out.append((name, _normalize_tool_args(val.get("arguments"))))
+        elif btype == "tool_use":
+            name = str(block.get("name") or "").strip()
+            if name:
+                out.append((name, _normalize_tool_args(block.get("input"))))
+        elif isinstance(block.get("tool_calls"), list):
+            for tc in block["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                name = str(fn.get("name") or tc.get("name") or "").strip()
+                if name:
+                    out.append((name, _normalize_tool_args(fn.get("arguments"))))
+    return out
+
+
+def detect_behavioral_loops(
+    sessions_db: Path,
+    scratch_dir: Path,
+    window_sec: float = 600.0,
+    min_repeats: int = 25,
+    now_ts: float | None = None,
+) -> list[dict[str, Any]]:
+    """Detecta sessões recentes (últimos window_sec) com >= min_repeats chamadas idênticas de tool."""
+    if not sessions_db.exists():
+        return []
+    now = time.time() if now_ts is None else float(now_ts)
+    cutoff_ts = int(now - window_sec)
+    cutoff_sqlite = datetime.fromtimestamp(cutoff_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    detections: list[dict[str, Any]] = []
+    try:
+        conn = sqlite3.connect(f"file:{sessions_db}?mode=ro", uri=True)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, model_config_json, provider_name, created_at, updated_at FROM sessions WHERE updated_at >= ?",
+            (cutoff_sqlite,),
+        )
+        active_sessions = cur.fetchall()
+        for sid, mjson, prov_name, created_at, updated_at in active_sessions:
+            cur.execute(BEHAVIORAL_LOOP_MESSAGES_SQL, (sid, cutoff_ts))
+            sig_counts: Counter[tuple[str, str]] = Counter()
+            min_msg_ts: float | None = None
+            max_msg_ts: float | None = None
+            for mts, cjson in cur.fetchall():
+                t_val = _parse_ts(mts)
+                if t_val is not None:
+                    if min_msg_ts is None or t_val < min_msg_ts:
+                        min_msg_ts = t_val
+                    if max_msg_ts is None or t_val > max_msg_ts:
+                        max_msg_ts = t_val
+                for sig in _extract_tool_calls_from_content_json(cjson):
+                    sig_counts[sig] += 1
+            if not sig_counts:
+                continue
+            (top_tool, top_args), top_count = sig_counts.most_common(1)[0]
+            if top_count < min_repeats:
+                continue
+            mname = ""
+            if mjson:
+                try:
+                    mj = json.loads(mjson)
+                    mname = str(mj.get("model_name") or mj.get("model") or "").strip()
+                except Exception:
+                    mname = ""
+            prov = str(prov_name or "").strip()
+            if _is_virtual_tier_model(mname):
+                s_start = min_msg_ts if min_msg_ts is not None else _parse_ts(created_at)
+                s_end = max_msg_ts if max_msg_ts is not None else _parse_ts(updated_at)
+                resolved = resolve_actual_model_from_telemetry(scratch_dir, mname, s_start, s_end)
+                if not resolved:
+                    continue
+                mname, prov = resolved
+            if not mname or _is_virtual_tier_model(mname):
+                continue
+            if prov not in PLATFORM_BY_PROVIDER:
+                prov = "nexusmind_openai"
+            short_args = (top_args[:42] + "...") if len(top_args) > 45 else top_args
+            short_sig = f"{top_tool}({short_args})"
+            reason = f"loop_comportamental: {short_sig} x{top_count}"[:160]
+            detections.append(
+                {
+                    "model": mname,
+                    "provider": prov,
+                    "session_id": sid,
+                    "count": top_count,
+                    "signature": short_sig,
+                    "reason": reason,
+                }
+            )
+        conn.close()
+    except Exception:
+        pass
+    return detections
+
+
+def reconcile_behavioral_loop_quarantines(
+    buzz_dir: Path | None = None,
+    sessions_db: Path | None = None,
+    window_sec: float = 600.0,
+    min_repeats: int = 25,
+    ttl_sec: float = 21600.0,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Quarentena imediatamente modelos pegos em loop comportamental (tool idêntica repetida >= min_repeats)."""
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    db = sessions_db if sessions_db is not None else _resolve_sessions_db()
+    detections = detect_behavioral_loops(
+        db,
+        scratch,
+        window_sec=window_sec,
+        min_repeats=min_repeats,
+        now_ts=now_ts,
+    )
+    if not detections:
+        return {"checked": 0, "quarantined": []}
+    active_q = get_active_quarantined_keys(scratch, now_ts)
+    newly_quarantined: list[dict[str, Any]] = []
+    seen_models: set[str] = set()
+    for det in detections:
+        ml = det["model"].lower()
+        if ml in active_q or ml in seen_models:
+            continue
+        seen_models.add(ml)
+        res = demote_and_quarantine_model(
+            model_id=det["model"],
+            provider_id=det["provider"],
+            reason=det["reason"],
+            ttl_sec=ttl_sec,
+            buzz_dir=bdir,
+        )
+        if res.get("ok"):
+            newly_quarantined.append(
+                {
+                    "model": det["model"],
+                    "provider": det["provider"],
+                    "reason": det["reason"],
+                    "count": det["count"],
+                    "until": res.get("until"),
+                }
+            )
+    return {"checked": len(detections), "quarantined": newly_quarantined}
 
 
 def reconcile_radar_loop_quarantines(
@@ -792,7 +1209,261 @@ def probe_tool_calling(
         }
 
 
-def score_for_tier(model_id: str, tier: str, latency_ms: int | None, calls: int, prod_pct: float | None) -> float:
+def probe_agentic_multistep(
+    model_id: str,
+    provider_id: str,
+    api_key: str,
+    upstream_base: str = UPSTREAM_BASE,
+    timeout: float = 12.0,
+) -> dict[str, Any]:
+    """Sonda agêntica curta de 3 passos (2 tools encadeadas + resposta final em texto, timeout <= 12s/chamada)."""
+    is_anth = provider_id == "nexusmind_anthropic"
+    url = f"{upstream_base.rstrip('/')}{'/v1/messages' if is_anth else '/v1/chat/completions'}"
+    call_timeout = min(float(timeout), 12.0)
+    headers = {"Content-Type": "application/json", "User-Agent": "NexusMindDiscoveryEval/2.0"}
+    if is_anth:
+        headers.update({
+            "x-api-key": api_key,
+            "Authorization": f"Bearer {api_key}",
+            "anthropic-version": "2023-06-01",
+        })
+        tools_spec: list[dict[str, Any]] = [
+            {
+                "name": "get_ticket_info",
+                "description": "Consulta dados de um ticket e devolve o campo code",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"ticket_id": {"type": "string"}},
+                    "required": ["ticket_id"],
+                },
+            },
+            {
+                "name": "confirm_ticket_update",
+                "description": "Confirma a atualização de um ticket usando o code retornado por get_ticket_info",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "ticket_id": {"type": "string"},
+                        "code": {"type": "string"},
+                    },
+                    "required": ["ticket_id", "code"],
+                },
+            },
+        ]
+    else:
+        headers["Authorization"] = f"Bearer {api_key}"
+        tools_spec = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_ticket_info",
+                    "description": "Consulta dados de um ticket e devolve o campo code",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"ticket_id": {"type": "string"}},
+                        "required": ["ticket_id"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "confirm_ticket_update",
+                    "description": "Confirma a atualização de um ticket usando o code retornado por get_ticket_info",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "ticket_id": {"type": "string"},
+                            "code": {"type": "string"},
+                        },
+                        "required": ["ticket_id", "code"],
+                    },
+                },
+            },
+        ]
+
+    prompt = (
+        "Execute em 3 passos: (1) chame get_ticket_info com ticket_id='TK-42'; "
+        "(2) use o campo 'code' retornado para chamar confirm_ticket_update com ticket_id='TK-42'; "
+        "(3) após a confirmação, responda em texto curto concluindo."
+    )
+    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
+    ctx_ssl = _ssl_context() if url.startswith("https://") else None
+    t_start = time.time()
+
+    def _post_turn(msgs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+        body: dict[str, Any] = {
+            "model": model_id,
+            "max_tokens": 220,
+            "tools": tools_spec,
+            "messages": msgs,
+        }
+        if not is_anth:
+            body["tool_choice"] = "auto"
+        try:
+            req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=call_timeout, context=ctx_ssl) as resp:
+                return json.loads(resp.read().decode("utf-8")), None
+        except urllib.error.HTTPError as err:
+            err_txt = ""
+            try:
+                err_txt = err.read().decode("utf-8", errors="replace")[:100]
+            except Exception:
+                pass
+            return None, f"HTTP {err.code}: {err_txt}".strip(": ")
+        except Exception as exc:
+            return None, str(exc)[:100]
+
+    def _parse_response(raw: dict[str, Any]) -> tuple[list[tuple[str, str, dict[str, Any]]], str]:
+        calls: list[tuple[str, str, dict[str, Any]]] = []
+        text_parts: list[str] = []
+        if is_anth:
+            for b in raw.get("content") or []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use":
+                    cid = str(b.get("id") or f"call_{len(calls)}")
+                    cname = str(b.get("name") or "").strip()
+                    cargs = b.get("input") if isinstance(b.get("input"), dict) else {}
+                    calls.append((cid, cname, cargs))
+                elif b.get("type") == "text" and b.get("text"):
+                    text_parts.append(str(b["text"]))
+        else:
+            msg = (raw.get("choices") or [{}])[0].get("message") or {}
+            if isinstance(msg.get("content"), str) and msg["content"].strip():
+                text_parts.append(msg["content"].strip())
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                cid = str(tc.get("id") or f"call_{len(calls)}")
+                fn = tc.get("function") or {}
+                cname = str(fn.get("name") or "").strip()
+                a_raw = fn.get("arguments")
+                try:
+                    cargs = json.loads(a_raw) if isinstance(a_raw, str) else (a_raw if isinstance(a_raw, dict) else {})
+                except Exception:
+                    cargs = {}
+                calls.append((cid, cname, cargs))
+        return calls, " ".join(text_parts).strip()
+
+    raw1, err1 = _post_turn(messages)
+    if err1 or not isinstance(raw1, dict):
+        return {"ok": False, "stepsCompleted": 0, "latencyMs": int((time.time() - t_start) * 1000), "error": err1 or "empty_step1"}
+    calls1, _txt1 = _parse_response(raw1)
+    step1_call = next((c for c in calls1 if c[1] == "get_ticket_info"), None)
+    if not step1_call:
+        return {"ok": False, "stepsCompleted": 0, "latencyMs": int((time.time() - t_start) * 1000), "error": "step1_missing_get_ticket_info"}
+    cid1, cname1, cargs1 = step1_call
+    tool1_result = json.dumps({"ticket_id": "TK-42", "owner": "equipe-infra", "status": "fixed", "code": "OK-991"})
+    if is_anth:
+        messages.append({"role": "assistant", "content": raw1.get("content") or []})
+        messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": cid1, "content": tool1_result}]})
+    else:
+        messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": cid1, "type": "function", "function": {"name": cname1, "arguments": json.dumps(cargs1)}}],
+        })
+        messages.append({"role": "tool", "tool_call_id": cid1, "content": tool1_result})
+
+    raw2, err2 = _post_turn(messages)
+    if err2 or not isinstance(raw2, dict):
+        return {"ok": False, "stepsCompleted": 1, "latencyMs": int((time.time() - t_start) * 1000), "error": err2 or "empty_step2"}
+    calls2, _txt2 = _parse_response(raw2)
+    if any(c[1] == "get_ticket_info" for c in calls2):
+        return {"ok": False, "stepsCompleted": 1, "latencyMs": int((time.time() - t_start) * 1000), "error": "repeated_step1_tool"}
+    step2_call = next(
+        (
+            c for c in calls2
+            if c[1] == "confirm_ticket_update"
+            and str(c[2].get("code") or "").strip() == "OK-991"
+        ),
+        None,
+    )
+    if not step2_call:
+        return {"ok": False, "stepsCompleted": 1, "latencyMs": int((time.time() - t_start) * 1000), "error": "step2_missing_confirm_ticket_update"}
+    cid2, cname2, cargs2 = step2_call
+    tool2_result = json.dumps({"confirmed": True, "ticket_id": "TK-42", "code": "OK-991"})
+    if is_anth:
+        messages.append({"role": "assistant", "content": raw2.get("content") or []})
+        messages.append({"role": "user", "content": [{"type": "tool_result", "tool_use_id": cid2, "content": tool2_result}]})
+    else:
+        messages.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": cid2, "type": "function", "function": {"name": cname2, "arguments": json.dumps(cargs2)}}],
+        })
+        messages.append({"role": "tool", "tool_call_id": cid2, "content": tool2_result})
+
+    raw3, err3 = _post_turn(messages)
+    if err3 or not isinstance(raw3, dict):
+        return {"ok": False, "stepsCompleted": 2, "latencyMs": int((time.time() - t_start) * 1000), "error": err3 or "empty_step3"}
+    calls3, txt3 = _parse_response(raw3)
+    if calls3:
+        return {"ok": False, "stepsCompleted": 2, "latencyMs": int((time.time() - t_start) * 1000), "error": "step3_did_not_finish_tool_loop"}
+    if not txt3:
+        return {"ok": False, "stepsCompleted": 2, "latencyMs": int((time.time() - t_start) * 1000), "error": "step3_empty_text"}
+    return {
+        "ok": True,
+        "stepsCompleted": 3,
+        "latencyMs": int((time.time() - t_start) * 1000),
+        "error": None,
+    }
+
+
+_SMALL_SIZE_WORD_RE = re.compile(r"(?:^|[-_/.:])(xs|small|tiny|mini|nano)(?:$|[-_/.:])")
+_SMALL_ENB_RE = re.compile(r"(?:^|[-_/.:])e\d+b(?:$|[-_/.:])")
+_SMALL_PARAM_B_RE = re.compile(r"(?:^|[-_/.:])(\d+(?:\.\d+)?)b(?:$|[-_/.:])")
+
+
+def _has_small_size_suffix(model_id: str) -> bool:
+    m = (model_id or "").strip().lower()
+    if not m:
+        return False
+    if _SMALL_SIZE_WORD_RE.search(m) or _SMALL_ENB_RE.search(m):
+        return True
+    for match in _SMALL_PARAM_B_RE.finditer(m):
+        try:
+            if float(match.group(1)) <= 8.0:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def _collect_recent_loop_counts(scratch_dir: Path, now_ts: float | None = None) -> dict[str, int]:
+    """Conta ocorrências de loop por modelo nas últimas 24h (radar + quarentenas comportamentais)."""
+    now = time.time() if now_ts is None else float(now_ts)
+    counts: dict[str, int] = {}
+    try:
+        radar_penalties = load_radar_loop_penalties(scratch_dir)
+        for ml, info in radar_penalties.items():
+            counts[ml] = counts.get(ml, 0) + max(1, int(info.get("loops") or 1))
+    except Exception:
+        pass
+    try:
+        q = load_quarantine(scratch_dir, now)
+        for ml, entry in q.items():
+            reason = str(entry.get("reason") or "").lower()
+            q_ts = float(entry.get("quarantinedAtTs") or 0.0)
+            if ("loop" in reason) and (now - q_ts <= 86400.0):
+                counts[ml] = max(counts.get(ml, 0), 1)
+    except Exception:
+        pass
+    return counts
+
+
+def score_for_tier(
+    model_id: str,
+    tier: str,
+    latency_ms: int | None,
+    calls: int,
+    prod_pct: float | None,
+    *,
+    loops_24h: int = 0,
+    error_rate_24h: float | None = None,
+    avg_output_tokens_24h: float | None = None,
+) -> float:
     m = model_id.lower()
     cap = 76.0
     if any(k in m for k in ("opus", "fable", "mythos", "gpt-6", "gpt-5", "o3", "sonnet-4-6", "sonnet-5", "hydrogen-high", "pro-high", "480b", "grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7", "grok-4.20-multi-agent", "deepseek-r1", "deepseek-v3")):
@@ -803,6 +1474,10 @@ def score_for_tier(model_id: str, tier: str, latency_ms: int | None, calls: int,
         cap = 81.0
     elif any(k in m for k in ("lite", "mini", "nano")):
         cap = 74.0
+
+    is_small = _has_small_size_suffix(model_id)
+    if is_small:
+        cap = min(cap - 14.0, 73.0)
 
     tm = 76.0
     if tier in ("tier1_fast", "decision"):
@@ -826,6 +1501,9 @@ def score_for_tier(model_id: str, tier: str, latency_ms: int | None, calls: int,
         elif any(k in m for k in ("sonnet", "fable", "pro", "480b", "gemini-2.5-flash", "deepseek", "kimi", "step-5")):
             tm = 86.0
 
+    if is_small:
+        tm = max(40.0, tm - 8.0)
+
     speed = 70.0
     if isinstance(latency_ms, int) and latency_ms > 0:
         speed = max(25.0, min(98.0, 100.0 - (latency_ms / 1000.0) * 7.5))
@@ -840,6 +1518,12 @@ def score_for_tier(model_id: str, tier: str, latency_ms: int | None, calls: int,
         score = cap * 0.34 + tm * 0.28 + speed * 0.18 + adoption * 0.10 + prod * 0.10
     if is_free_model(model_id):
         score -= 6.0
+    if loops_24h > 0:
+        score -= min(30.0, 18.0 + 6.0 * (loops_24h - 1))
+    if isinstance(error_rate_24h, (int, float)) and error_rate_24h > 0.05:
+        score -= min(25.0, float(error_rate_24h) * 40.0)
+    if isinstance(avg_output_tokens_24h, (int, float)) and 0 < avg_output_tokens_24h < 150.0:
+        score -= ((150.0 - float(avg_output_tokens_24h)) / 150.0) * 10.0
     return round(max(0.0, min(99.5, score)), 1)
 
 
@@ -905,14 +1589,14 @@ def _build_diverse_tier_ladders(
             ml = str(cand["model"]).lower()
             fam = _model_family(ml)
             sc = float(cand.get("score") or 0)
-            if ml not in used_primaries and fam not in used_families and (top_score - sc) <= 14.0:
+            if ml not in used_primaries and fam not in used_families and (top_score - sc) <= 6.0:
                 chosen_idx = idx
                 break
         else:
             for idx, cand in enumerate(ladder):
                 ml = str(cand["model"]).lower()
                 sc = float(cand.get("score") or 0)
-                if ml not in used_primaries and (top_score - sc) <= 14.0:
+                if ml not in used_primaries and (top_score - sc) <= 6.0:
                     chosen_idx = idx
                     break
         primary = ladder.pop(chosen_idx)
@@ -995,6 +1679,118 @@ def _build_diverse_tier_ladders(
     }
 
 
+def rebuild_tier_ladders_from_cp(
+    buzz_dir: Path | None = None,
+    promoted_updates: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Reconstrói imediatamente tierFallbackGroups no model-control-plane.json (ex.: após promoção pós-quarentena)."""
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    cp_path = scratch / "model-control-plane.json"
+    if not cp_path.exists():
+        return {}
+    try:
+        cp = json.loads(cp_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(cp, dict):
+        return {}
+
+    now_ts = time.time()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    blocked, _vip, _auto_ov, _auto_anth, pol_raw = load_policy(scratch)
+    active_q = get_active_quarantined_keys(scratch, now_ts)
+    models = list(cp.get("models") or [])
+    updates = {str(k).strip().lower(): v for k, v in (promoted_updates or {}).items() if isinstance(v, dict)}
+    seen_models: set[str] = set()
+    for row in models:
+        ml = str(row.get("model") or "").strip().lower()
+        if not ml:
+            continue
+        seen_models.add(ml)
+        if ml in updates:
+            upd = updates[ml]
+            row["online"] = True
+            row["evalApproved"] = True
+            row["toolCallOk"] = True
+            row["quarantined"] = False
+            row.pop("quarantinedUntil", None)
+            row.pop("quarantineReason", None)
+            row["error"] = None
+            if isinstance(upd.get("evalScore"), (int, float)):
+                sc = float(upd["evalScore"])
+                row["evalScore"] = sc
+                row["qualityScore"] = int(round(sc))
+            if isinstance(upd.get("tierScores"), dict):
+                row["tierScores"] = dict(upd["tierScores"])
+            elif isinstance(upd.get("evalScore"), (int, float)):
+                sc = float(upd["evalScore"])
+                row["tierScores"] = {
+                    t: sc for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
+                }
+            row["eligibleForAuto"] = bool(row.get("policyState", "auto") == "auto")
+            row["testedAt"] = now_iso
+            row["testedAtTs"] = now_ts
+        elif ml not in active_q:
+            row.pop("quarantined", None)
+            row.pop("quarantinedUntil", None)
+
+    for ml, upd in updates.items():
+        if ml not in seen_models:
+            mid = str(upd.get("model") or ml)
+            prov = str(upd.get("provider") or "nexusmind_openai")
+            sc = float(upd.get("evalScore") or 82.0)
+            ts_map = upd.get("tierScores") if isinstance(upd.get("tierScores"), dict) else {
+                t: sc for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
+            }
+            models.append({
+                "model": mid,
+                "provider": prov,
+                "group": prov,
+                "platform": PLATFORM_BY_PROVIDER.get(prov, "openai"),
+                "online": True,
+                "evalApproved": True,
+                "toolCallOk": True,
+                "eligibleForAuto": True,
+                "evalScore": sc,
+                "qualityScore": int(round(sc)),
+                "tierScores": ts_map,
+                "policyState": str(upd.get("policyState") or "auto"),
+                "testedAt": now_iso,
+                "testedAtTs": now_ts,
+            })
+
+    approved_all = [
+        r for r in models
+        if r.get("evalApproved")
+        and r.get("online")
+        and str(r.get("model") or "").strip().lower() not in blocked
+        and str(r.get("model") or "").strip().lower() not in active_q
+    ]
+    auto_pool = [r for r in approved_all if r.get("policyState", "auto") == "auto" and str(r.get("model") or "").lower() != "gpt-6.1-terra"]
+    vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
+    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
+
+    manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
+    if isinstance(manual_ladders, dict):
+        for gkey, entries in manual_ladders.items():
+            if isinstance(entries, list) and entries:
+                tier_groups[gkey] = entries
+
+    cp["models"] = models
+    cp["tierFallbackGroups"] = tier_groups
+    cp["updatedAt"] = now_iso
+    if isinstance(cp.get("summary"), dict):
+        cp["summary"]["approvedCount"] = len(approved_all)
+        cp["summary"]["autoEligibleCount"] = len(auto_pool)
+        cp["summary"]["vipApprovedCount"] = len(vip_pool)
+        cp["summary"]["quarantinedCount"] = len(active_q)
+    tmp_cp = cp_path.with_suffix(".json.tmp")
+    tmp_cp.write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_cp.replace(cp_path)
+    return tier_groups
+
+
 def run_discover_and_eval(
     buzz_dir: Path | None = None,
     upstream_base: str = UPSTREAM_BASE,
@@ -1011,7 +1807,9 @@ def run_discover_and_eval(
     api_keys = load_api_keys(bdir)
     blocked, vip, auto_overrides, auto_protect_anthropic, pol_raw = load_policy(scratch)
     usage_sample, nm_usage = load_nm_usage(scratch)
-    prod_24h = load_prod_24h()
+    prod_24h = load_prod_24h(scratch_dir=scratch)
+    telemetry_24h = load_telemetry_stats_24h(scratch)
+    loop_counts_24h = _collect_recent_loop_counts(scratch)
 
     # Carrega control-plane anterior para preservar resultados recentes (< 6h) quando force=False
     prev_cp: dict[str, Any] = {}
@@ -1097,27 +1895,64 @@ def run_discover_and_eval(
         mid = cand["model"]
         ml = mid.lower()
         prov = cand["provider"]
+        calls = cand["usageCalls"]
+        prod = prod_24h.get(mid) or {}
+        prod_pct = prod.get("successRate24hPct")
+        t24 = telemetry_24h.get(ml) or {}
+        loops_24h = int(loop_counts_24h.get(ml, 0))
+        err_rate_24h = t24.get("error_rate")
+        avg_out_24h = t24.get("avg_output_tokens")
+
         prev = prev_models.get(ml)
         if not force and prev and prev.get("evalApproved") and prev.get("online"):
             prev_ts = prev.get("testedAtTs") or 0
             if now_ts - float(prev_ts) < 21600:
                 row = dict(prev)
                 row["policyState"] = cand["policyState"]
+                fresh_scores = {
+                    t: score_for_tier(
+                        mid,
+                        t,
+                        row.get("latencyMs"),
+                        calls,
+                        prod_pct,
+                        loops_24h=loops_24h,
+                        error_rate_24h=err_rate_24h,
+                        avg_output_tokens_24h=avg_out_24h,
+                    )
+                    for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
+                }
+                row["tierScores"] = fresh_scores
+                row["evalScore"] = fresh_scores["geral"]
+                row["qualityScore"] = int(round(fresh_scores["geral"]))
                 row["eligibleForAuto"] = bool(row.get("evalApproved") and cand["policyState"] == "auto")
                 return row, False
 
         key = api_keys.get(prov) or next(iter(api_keys.values()))
         probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base)
-        calls = cand["usageCalls"]
-        prod = prod_24h.get(mid) or {}
-        prod_pct = prod.get("successRate24hPct")
+        multistep = (
+            probe_agentic_multistep(mid, prov, key, upstream_base=upstream_base, timeout=12.0)
+            if (probe["online"] and probe["toolCallOk"])
+            else {"ok": False, "stepsCompleted": 0, "latencyMs": 0, "error": probe["error"]}
+        )
+        passed_probes = bool(probe["online"] and probe["toolCallOk"] and multistep["ok"])
 
         tier_scores = {
-            t: score_for_tier(mid, t, probe["latencyMs"], calls, prod_pct) if probe["toolCallOk"] else 0.0
+            t: score_for_tier(
+                mid,
+                t,
+                probe["latencyMs"],
+                calls,
+                prod_pct,
+                loops_24h=loops_24h,
+                error_rate_24h=err_rate_24h,
+                avg_output_tokens_24h=avg_out_24h,
+            ) if passed_probes else 0.0
             for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
         }
         eval_score = tier_scores["geral"]
-        approved = bool(probe["online"] and probe["toolCallOk"] and eval_score >= 70.0)
+        approved = bool(passed_probes and eval_score >= 70.0)
+        probe_err = probe["error"] or (None if multistep["ok"] else f"multistep_probe_failed: {multistep['error']}")
         row = {
             "model": mid,
             "provider": prov,
@@ -1126,6 +1961,7 @@ def run_discover_and_eval(
             "online": probe["online"],
             "evalApproved": approved,
             "toolCallOk": probe["toolCallOk"],
+            "multistepOk": multistep["ok"],
             "eligibleForAuto": bool(approved and cand["policyState"] == "auto"),
             "evalScore": eval_score,
             "qualityScore": int(round(eval_score)),
@@ -1138,7 +1974,7 @@ def run_discover_and_eval(
             "policyState": cand["policyState"],
             "contextWindow": cand.get("context_window"),
             "ownedBy": cand.get("owned_by"),
-            "error": probe["error"],
+            "error": probe_err,
             "testedAt": now_iso,
             "testedAtTs": now_ts,
         }
@@ -1256,8 +2092,9 @@ def qualify_single_model(
     buzz_dir: Path | None = None,
     upstream_base: str = UPSTREAM_BASE,
     timeout: float = 15.0,
+    key_override: str | None = None,
 ) -> dict[str, Any]:
-    """Roda teste real de qualificação (Tool-Calling + Schema JSON + Score >= 70) em 1 modelo
+    """Roda teste real de qualificação (Tool-Calling + Sonda Agêntica 3-passos + Score >= 70) em 1 modelo
     e atualiza atomicamente model-control-plane.json + tierFallbackGroups + router-discovery-report.json.
     """
     mid = (model_id or "").strip()
@@ -1274,14 +2111,19 @@ def qualify_single_model(
     cp_path = scratch / "model-control-plane.json"
     report_path = scratch / "router-discovery-report.json"
 
-    api_keys = load_api_keys(bdir)
-    key = api_keys.get(prov) or next((v for v in api_keys.values() if v), "")
+    if key_override:
+        key = key_override
+    else:
+        api_keys = load_api_keys(bdir)
+        key = api_keys.get(prov) or next((v for v in api_keys.values() if v), "")
     if not key:
         return {"ok": False, "model": mid, "provider": prov, "error": f"Chave de API ausente para {prov}"}
 
     blocked, vip, auto_overrides, auto_protect_anthropic, pol_raw = load_policy(scratch)
     usage_sample, nm_usage = load_nm_usage(scratch)
-    prod_24h = load_prod_24h()
+    prod_24h = load_prod_24h(scratch_dir=scratch)
+    telemetry_24h = load_telemetry_stats_24h(scratch)
+    loop_counts_24h = _collect_recent_loop_counts(scratch)
 
     ml = mid.lower()
     is_vip = (ml in vip and ml not in auto_overrides) or (
@@ -1290,16 +2132,33 @@ def qualify_single_model(
     policy_state = "vip" if is_vip else "auto"
 
     probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base, timeout=timeout)
+    multistep = (
+        probe_agentic_multistep(mid, prov, key, upstream_base=upstream_base, timeout=min(timeout, 12.0))
+        if (probe["online"] and probe["toolCallOk"])
+        else {"ok": False, "stepsCompleted": 0, "latencyMs": 0, "error": probe["error"]}
+    )
+    passed_probes = bool(probe["online"] and probe["toolCallOk"] and multistep["ok"])
     calls = int((nm_usage.get(mid) or {}).get("calls") or 0)
     prod = prod_24h.get(mid) or {}
     prod_pct = prod.get("successRate24hPct")
+    t24 = telemetry_24h.get(ml) or {}
 
     tier_scores = {
-        t: score_for_tier(mid, t, probe["latencyMs"], calls, prod_pct) if probe["toolCallOk"] else 0.0
+        t: score_for_tier(
+            mid,
+            t,
+            probe["latencyMs"],
+            calls,
+            prod_pct,
+            loops_24h=int(loop_counts_24h.get(ml, 0)),
+            error_rate_24h=t24.get("error_rate"),
+            avg_output_tokens_24h=t24.get("avg_output_tokens"),
+        ) if passed_probes else 0.0
         for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
     }
     eval_score = tier_scores["geral"]
-    approved = bool(probe["online"] and probe["toolCallOk"] and eval_score >= 70.0)
+    approved = bool(passed_probes and eval_score >= 70.0)
+    probe_err = probe["error"] or (None if multistep["ok"] else f"multistep_probe_failed: {multistep['error']}")
 
     now_ts = time.time()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -1311,6 +2170,7 @@ def qualify_single_model(
         "online": probe["online"],
         "evalApproved": approved,
         "toolCallOk": probe["toolCallOk"],
+        "multistepOk": multistep["ok"],
         "eligibleForAuto": bool(approved and policy_state == "auto"),
         "evalScore": eval_score,
         "qualityScore": int(round(eval_score)),
@@ -1321,7 +2181,7 @@ def qualify_single_model(
         "calls": calls,
         "isFree": is_free_model(mid),
         "policyState": policy_state,
-        "error": probe["error"],
+        "error": probe_err,
         "testedAt": now_iso,
         "testedAtTs": now_ts,
     }

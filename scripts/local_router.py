@@ -643,8 +643,9 @@ class RouterState:
         qualify_fn: Any = None,
         discover_fn: Any = None,
         stale_cp_sec: float = 21600.0,
+        sessions_db: Path | None = None,
     ) -> dict[str, Any]:
-        """Ciclo autonomo de reavaliacao de quarentenas expiradas e refresh periodico (>6h) do Control Plane."""
+        """Ciclo autonomo de deteccao de loops comportamentais, reavaliacao de quarentenas expiradas e refresh periodico (>6h)."""
         if not self._reeval_lock.acquire(blocking=False):
             return {"skipped": True, "reason": "already_running"}
         try:
@@ -659,12 +660,14 @@ class RouterState:
             promoted = 0
             re_quarantined = 0
             radar_quarantined = 0
+            behavioral_quarantined = 0
             discovery_ran = False
+            promoted_updates: dict[str, dict[str, Any]] = {}
 
-            # 0. Reconcilia loops criticos do Goose Loop Radar (COMANDO_REPETIDO / LOOP_SUSPEITO / STALLED_THINKING)
+            # 0a. Reconcilia loops criticos do Goose Loop Radar (COMANDO_REPETIDO / LOOP_SUSPEITO / STALLED_THINKING)
             if hasattr(de, "reconcile_radar_loop_quarantines"):
                 try:
-                    rq = de.reconcile_radar_loop_quarantines(buzz_dir=self.buzz_dir)
+                    rq = de.reconcile_radar_loop_quarantines(buzz_dir=self.buzz_dir, sessions_db=sessions_db)
                     for item in (rq or {}).get("quarantined") or []:
                         rmid = str(item.get("model") or "").strip()
                         if not rmid:
@@ -674,6 +677,29 @@ class RouterState:
                             self._circuit_reasons[rmid.lower()] = str(item.get("reason") or "radar_loop")[:160]
                             self._cp_mtime = 0.0
                         radar_quarantined += 1
+                except Exception:
+                    pass
+
+            # 0b. Detector comportamental nativo (ultimos 10 min, mesma tool + args repetida >= 25x)
+            if hasattr(de, "reconcile_behavioral_loop_quarantines"):
+                try:
+                    bq = de.reconcile_behavioral_loop_quarantines(
+                        buzz_dir=self.buzz_dir,
+                        sessions_db=sessions_db,
+                        window_sec=600.0,
+                        min_repeats=25,
+                        ttl_sec=21600.0,
+                        now_ts=now,
+                    )
+                    for item in (bq or {}).get("quarantined") or []:
+                        bmid = str(item.get("model") or "").strip()
+                        if not bmid:
+                            continue
+                        with self._lock:
+                            self._circuit_open_until[bmid.lower()] = time.time() + 21600.0
+                            self._circuit_reasons[bmid.lower()] = str(item.get("reason") or "loop_comportamental")[:160]
+                            self._cp_mtime = 0.0
+                        behavioral_quarantined += 1
                 except Exception:
                     pass
 
@@ -703,6 +729,13 @@ class RouterState:
                 if isinstance(res, dict) and res.get("ok") and res.get("evalApproved"):
                     self.close_circuit(mid, prov)
                     de.clear_model_quarantine(mid, buzz_dir=self.buzz_dir)
+                    promoted_updates[mid.lower()] = {
+                        "model": mid,
+                        "provider": prov,
+                        "evalScore": res.get("evalScore"),
+                        "tierScores": res.get("tierScores"),
+                        "policyState": res.get("policyState"),
+                    }
                     with self._lock:
                         self._cp_mtime = 0.0
                     promoted += 1
@@ -727,6 +760,15 @@ class RouterState:
 
             if garbage_purged:
                 de.save_quarantine(self.scratch_dir, q_entries)
+
+            # 1b. Quando um modelo sai da quarentena, reconstroi imediatamente tierFallbackGroups (sem esperar 6h)
+            if promoted > 0 and hasattr(de, "rebuild_tier_ladders_from_cp"):
+                try:
+                    de.rebuild_tier_ladders_from_cp(buzz_dir=self.buzz_dir, promoted_updates=promoted_updates)
+                    with self._lock:
+                        self._cp_mtime = 0.0
+                except Exception:
+                    pass
 
             # 2. Refresh periodico do Control Plane se estiver mais velho que stale_cp_sec (padrao 6h)
             cp_is_stale = False
