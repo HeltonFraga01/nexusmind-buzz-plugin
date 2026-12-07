@@ -189,6 +189,7 @@ export function createModelRankingTabComponent(
         qualityBench,
         quarantines,
         controlPlaneModels: Array.isArray(controlPlane?.models) ? controlPlane.models : undefined,
+        controlPlaneTierLadders: controlPlane?.tierFallbackGroups && typeof controlPlane.tierFallbackGroups === "object" ? controlPlane.tierFallbackGroups : undefined,
       });
     }, [models, usageByModel, usageSampleSize, modelTests, disabledModels, selectedTier, policy, vipPolicy, qualityBench, quarantines, controlPlane]);
 
@@ -728,7 +729,7 @@ export function createModelRankingTabComponent(
                   letterSpacing: "0.04em",
                 },
               },
-              ["#", "Modelo", "Auto-Designação", "Score", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map((col) =>
+              ["#", "Modelo", "Auto-Designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map((col) =>
                 h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
               )
             )
@@ -742,7 +743,7 @@ export function createModelRankingTabComponent(
                   null,
                   h(
                     "td",
-                    { colSpan: 9, style: { padding: "24px", textAlign: "center", color: "var(--text-tertiary, #808080)" } },
+                    { colSpan: 10, style: { padding: "24px", textAlign: "center", color: "var(--text-tertiary, #808080)" } },
                     "Nenhum modelo corresponde aos critérios atuais."
                   )
                 )
@@ -846,6 +847,56 @@ export function createModelRankingTabComponent(
                           },
                           row.toolCallOk ? "TC" : "TC!"
                         )
+                    ),
+                    h(
+                      "td",
+                      {
+                        style: { padding: "8px 12px", fontSize: "11px", maxWidth: "220px" },
+                        title: row.inLadder
+                          ? `Ativo na escada do Control Plane${row.ladderTiers.length ? ` (${row.ladderTiers.join(", ")})` : ""}`
+                          : row.ladderExclusionReason || "Fora da escada",
+                      },
+                      row.inLadder
+                        ? h(
+                            "span",
+                            { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } },
+                            "Sim"
+                          )
+                        : h(
+                            "div",
+                            { style: { display: "flex", flexDirection: "column", gap: "2px", alignItems: "flex-start" } },
+                            h(
+                              "span",
+                              {
+                                className: "nm-pill",
+                                "data-tone":
+                                  row.ladderExclusionReason === "VIP"
+                                    ? "accent"
+                                    : row.ladderExclusionReason === "bloqueado"
+                                    ? "warn"
+                                    : "danger",
+                                style: { fontSize: "10px", padding: "1px 6px" },
+                              },
+                              "Não"
+                            ),
+                            row.ladderExclusionReason &&
+                              h(
+                                "span",
+                                {
+                                  className: "nm-mono",
+                                  style: {
+                                    fontSize: "10px",
+                                    color: "var(--text-tertiary, #a4a4a4)",
+                                    whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    maxWidth: "200px",
+                                    display: "inline-block",
+                                  },
+                                },
+                                row.ladderExclusionReason
+                              )
+                          )
                     ),
                     h(
                       "td",

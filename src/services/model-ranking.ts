@@ -72,6 +72,9 @@ export interface RankedGatewayModel {
   accessMode: ModelAccessMode;
   quarantined: boolean;
   quarantineReason?: string;
+  inLadder: boolean;
+  ladderTiers: string[];
+  ladderExclusionReason: string | null;
   qualityScore: number | null;
   toolCallOk: boolean | null;
   eligibleForAuto: boolean;
@@ -357,6 +360,127 @@ function computeModelRowScore(
   };
 }
 
+const AUTO_LADDER_GROUPS: readonly string[] = [
+  "group/frontier",
+  "group/reasoning",
+  "group/code",
+  "group/fast",
+];
+
+const RANKING_TIER_TO_LADDER_GROUP: Partial<Record<RankingTier, string>> = {
+  tier1_fast: "group/fast",
+  decision: "group/fast",
+  tier2_balanced: "group/code",
+  tier3_frontier: "group/frontier",
+  reasoning: "group/reasoning",
+};
+
+export interface ControlPlaneModelRow {
+  model: string;
+  provider?: string;
+  online?: boolean;
+  evalApproved?: boolean;
+  evalScore?: number;
+  qualityScore?: number;
+  toolCallOk?: boolean;
+  latencyMs?: number | null;
+  calls?: number;
+  avgCostUsd?: number;
+  policyState?: string;
+  tierScores?: Record<string, number>;
+  quarantined?: boolean;
+  quarantineReason?: string;
+  error?: string | null;
+}
+
+export interface ControlPlaneTierEntry {
+  model: string;
+  provider?: string;
+  score?: number;
+  degradado?: boolean;
+}
+
+export function resolveLadderStatusFromControlPlane(params: {
+  modelId: string;
+  targetTier: RankingTier;
+  isDisabled: boolean;
+  accessMode: ModelAccessMode;
+  cpRow?: ControlPlaneModelRow;
+  qEntry?: QuarantineEntry;
+  controlPlaneTierLadders?: Record<string, ControlPlaneTierEntry[]>;
+}): { inLadder: boolean; ladderTiers: string[]; ladderExclusionReason: string | null } {
+  const { modelId, targetTier, isDisabled, accessMode, cpRow, qEntry, controlPlaneTierLadders } = params;
+  const ml = modelId.toLowerCase();
+  const ladders = controlPlaneTierLadders;
+  const ladderTiers: string[] = [];
+  if (ladders && typeof ladders === "object") {
+    for (const gkey of AUTO_LADDER_GROUPS) {
+      const entries = ladders[gkey];
+      if (Array.isArray(entries) && entries.some((e) => String(e?.model || "").trim().toLowerCase() === ml)) {
+        ladderTiers.push(gkey);
+      }
+    }
+  }
+
+  if (isDisabled || accessMode === "blocked" || cpRow?.policyState === "blocked") {
+    return { inLadder: false, ladderTiers, ladderExclusionReason: "bloqueado" };
+  }
+
+  const cpQuarantined = Boolean(cpRow?.quarantined) || Boolean(cpRow?.quarantineReason);
+  if (cpQuarantined || Boolean(qEntry)) {
+    const reason = String(cpRow?.quarantineReason || qEntry?.reason || "quarentena ativa").trim();
+    return { inLadder: false, ladderTiers, ladderExclusionReason: `quarentena: ${reason}` };
+  }
+
+  if (accessMode === "vip" || cpRow?.policyState === "vip") {
+    return { inLadder: false, ladderTiers, ladderExclusionReason: "VIP" };
+  }
+
+  if (!cpRow) {
+    return {
+      inLadder: false,
+      ladderTiers,
+      ladderExclusionReason: "eval reprovado: sem eval no Control Plane",
+    };
+  }
+
+  if (cpRow.evalApproved === false) {
+    const err = String(
+      cpRow.error ||
+        (cpRow.toolCallOk === false
+          ? "tool-calling falhou"
+          : cpRow.online === false
+          ? "offline no eval"
+          : "nota abaixo do corte")
+    ).trim();
+    return { inLadder: false, ladderTiers, ladderExclusionReason: `eval reprovado: ${err}` };
+  }
+
+  if (cpRow.online === false) {
+    const err = String(cpRow.error || "offline no eval").trim();
+    return { inLadder: false, ladderTiers, ladderExclusionReason: `eval reprovado: ${err}` };
+  }
+
+  if (ladders && typeof ladders === "object") {
+    const targetGroup = RANKING_TIER_TO_LADDER_GROUP[targetTier];
+    const inTarget = targetGroup ? ladderTiers.includes(targetGroup) : ladderTiers.length > 0;
+    if (inTarget) {
+      return { inLadder: true, ladderTiers, ladderExclusionReason: null };
+    }
+    if (ladderTiers.length > 0) {
+      const others = ladderTiers.map((g) => g.replace("group/", "tier/")).join(", ");
+      return { inLadder: false, ladderTiers, ladderExclusionReason: `fora deste tier (em ${others})` };
+    }
+    return { inLadder: false, ladderTiers, ladderExclusionReason: "fora da escada do Control Plane" };
+  }
+
+  return {
+    inLadder: cpRow.evalApproved === true,
+    ladderTiers,
+    ladderExclusionReason: cpRow.evalApproved === true ? null : "eval reprovado: sem aprovação no Control Plane",
+  };
+}
+
 /**
  * Monta o ranking completo combinando catálogo, uso real, ping ao vivo e política do usuário.
  */
@@ -373,20 +497,8 @@ export function buildModelRankingSnapshot(params: {
   vipPolicy?: VipPolicyConfig;
   qualityBench?: Record<string, QualityProbeResult>;
   quarantines?: Record<string, QuarantineEntry>;
-  controlPlaneModels?: Array<{
-    model: string;
-    provider?: string;
-    online?: boolean;
-    evalApproved?: boolean;
-    evalScore?: number;
-    qualityScore?: number;
-    toolCallOk?: boolean;
-    latencyMs?: number | null;
-    calls?: number;
-    avgCostUsd?: number;
-    policyState?: string;
-    tierScores?: Record<string, number>;
-  }>;
+  controlPlaneModels?: ControlPlaneModelRow[];
+  controlPlaneTierLadders?: Record<string, ControlPlaneTierEntry[]>;
 }): ModelRankingSnapshot {
   const tier: RankingTier = params.tier || "geral";
   const policy: RoutingPolicy = {
@@ -457,7 +569,18 @@ export function buildModelRankingSnapshot(params: {
         ? "vip"
         : "auto";
       const isBlocked = unsupported || cpPolicyBlocked || blockedSet.has(item.id.toLowerCase()) || accessMode !== "auto";
-      const quarantined = Boolean(qEntry);
+      const cpQuarantined = Boolean(cpRow?.quarantined) || Boolean(cpRow?.quarantineReason);
+      const quarantined = Boolean(qEntry) || cpQuarantined;
+      const quarantineReason = cpRow?.quarantineReason || qEntry?.reason;
+      const ladderStatus = resolveLadderStatusFromControlPlane({
+        modelId: item.id,
+        targetTier,
+        isDisabled,
+        accessMode,
+        cpRow,
+        qEntry,
+        controlPlaneTierLadders: params.controlPlaneTierLadders,
+      });
       const free = isFreeModel(item.id);
       const avgCost = usage?.avgCostUsd ?? cpRow?.avgCostUsd ?? 0;
       const exceedsCostCap =
@@ -517,7 +640,10 @@ export function buildModelRankingSnapshot(params: {
         autoAssignBlocked: isBlocked,
         accessMode,
         quarantined,
-        quarantineReason: qEntry?.reason,
+        quarantineReason,
+        inLadder: ladderStatus.inLadder,
+        ladderTiers: ladderStatus.ladderTiers,
+        ladderExclusionReason: ladderStatus.ladderExclusionReason,
         qualityScore: typeof cpRow?.qualityScore === "number" ? cpRow.qualityScore : qBench ? qBench.qualityScore : null,
         toolCallOk: effectiveToolCallOk,
         eligibleForAuto,

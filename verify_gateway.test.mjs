@@ -437,6 +437,111 @@ assert.equal(foWoken.length, 1);
 assert.ok(nmMod.loadQuarantines()["mistralai/mistral-large-4-1t-a52b"], "Modelo que falhou deve entrar em quarentena");
 nmMod.releaseQuarantine();
 
+// 11. Coluna "Na escada" (sim/não + motivo vindo do control plane, nunca do ping)
+const ladderSnap = nmMod.buildModelRankingSnapshot({
+  catalogModels: [
+    { id: "gemini-2.5-flash", primaryGroup: "nexusmind_antigravity" },
+    { id: "stepfun-ai/step-5-preview", primaryGroup: "nexusmind_openai" },
+    { id: "nvidia/nemotron-3.5-super", primaryGroup: "nexusmind_openai" },
+    { id: "claude-sonnet-4-6", primaryGroup: "nexusmind_anthropic" },
+    { id: "qwen3-coder-32b", primaryGroup: "nexusmind_openai" },
+  ],
+  groups: v3Groups,
+  usageByModel: {},
+  usageSampleSize: 0,
+  liveProbes: {
+    // Ping OK em todos, mas só o control plane decide quem está na escada
+    "gemini-2.5-flash": { status: "ok", latency: 320 },
+    "stepfun-ai/step-5-preview": { status: "ok", latency: 410 },
+    "nvidia/nemotron-3.5-super": { status: "ok", latency: 480 },
+    "claude-sonnet-4-6": { status: "ok", latency: 510 },
+    "qwen3-coder-32b": { status: "ok", latency: 300 },
+  },
+  vipPolicy: vipPol,
+  tier: "tier1_fast",
+  controlPlaneModels: [
+    {
+      model: "gemini-2.5-flash",
+      provider: "nexusmind_antigravity",
+      online: true,
+      evalApproved: true,
+      toolCallOk: true,
+      evalScore: 88,
+      policyState: "auto",
+    },
+    {
+      model: "stepfun-ai/step-5-preview",
+      provider: "nexusmind_openai",
+      online: true,
+      evalApproved: false,
+      toolCallOk: false,
+      evalScore: 55,
+      policyState: "auto",
+      error: "radar_loop(STALLED_THINKING) em OrgFy Teo",
+    },
+    {
+      model: "nvidia/nemotron-3.5-super",
+      provider: "nexusmind_openai",
+      online: true,
+      evalApproved: false,
+      toolCallOk: false,
+      evalScore: 40,
+      policyState: "auto",
+      quarantined: true,
+      quarantineReason: "HTTP 503: service unavailable",
+    },
+    {
+      model: "claude-sonnet-4-6",
+      provider: "nexusmind_anthropic",
+      online: true,
+      evalApproved: true,
+      toolCallOk: true,
+      evalScore: 92,
+      policyState: "vip",
+    },
+    {
+      model: "qwen3-coder-32b",
+      provider: "nexusmind_openai",
+      online: true,
+      evalApproved: false,
+      toolCallOk: false,
+      evalScore: 0,
+      policyState: "blocked",
+    },
+  ],
+  controlPlaneTierLadders: {
+    "group/fast": [{ model: "gemini-2.5-flash", provider: "nexusmind_antigravity", score: 88 }],
+    "group/code": [{ model: "gemini-2.5-flash", provider: "nexusmind_antigravity", score: 88 }],
+    "group/reasoning": [{ model: "gemini-2.5-flash", provider: "nexusmind_antigravity", score: 88 }],
+    "group/frontier": [{ model: "gemini-2.5-flash", provider: "nexusmind_antigravity", score: 88 }],
+  },
+});
+
+const byId = new Map(ladderSnap.models.map((m) => [m.model, m]));
+assert.equal(byId.get("gemini-2.5-flash")?.inLadder, true, "Modelo aprovado na escada do CP deve ter inLadder=true");
+assert.equal(byId.get("gemini-2.5-flash")?.ladderExclusionReason, null);
+
+assert.equal(byId.get("stepfun-ai/step-5-preview")?.inLadder, false, "Ping OK não coloca modelo com evalApproved=false na escada");
+assert.equal(
+  byId.get("stepfun-ai/step-5-preview")?.ladderExclusionReason,
+  "eval reprovado: radar_loop(STALLED_THINKING) em OrgFy Teo"
+);
+
+assert.equal(byId.get("nvidia/nemotron-3.5-super")?.inLadder, false, "Modelo em quarentena no CP deve ficar fora da escada");
+assert.equal(
+  byId.get("nvidia/nemotron-3.5-super")?.ladderExclusionReason,
+  "quarentena: HTTP 503: service unavailable"
+);
+
+assert.equal(byId.get("claude-sonnet-4-6")?.inLadder, false, "Modelo VIP fica fora da escada automática com motivo VIP");
+assert.equal(byId.get("claude-sonnet-4-6")?.ladderExclusionReason, "VIP");
+
+assert.equal(byId.get("qwen3-coder-32b")?.inLadder, false, "Modelo bloqueado fica fora da escada com motivo bloqueado");
+assert.equal(byId.get("qwen3-coder-32b")?.ladderExclusionReason, "bloqueado");
+
+const rankingTabSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/ModelRankingTab.tsx"), "utf8");
+assert.ok(rankingTabSrc.includes("Na escada"), "ModelRankingTab.tsx deve exibir a coluna 'Na escada'");
+
 console.log("[NEXUSMIND GATEWAY v3.0 OK]", JSON.stringify({
   tools: Array.from(tools.keys()),
   decisionProvider: registeredProvider.id,

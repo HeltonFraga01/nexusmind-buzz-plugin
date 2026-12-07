@@ -313,8 +313,18 @@ def is_pure_stalled_thinking_reason(reason: str, http_status: Any = None) -> boo
 def purge_stalled_thinking_quarantine(
     buzz_dir: Path | None = None,
     dry_run: bool = True,
+    *,
+    apply: bool | None = None,
+    requalify: bool = True,
+    upstream_base: str = UPSTREAM_BASE,
+    qualify_fn: Any = None,
+    key_override: str | None = None,
+    timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """Migração idempotente: remove da quarentena entradas com razão STALLED_THINKING pura."""
+    """Migração idempotente: remove da quarentena entradas com razão STALLED_THINKING pura,
+    requalifica cada modelo expurgado via qualify_single_model e reconstrói as escadas.
+    """
+    effective_dry_run = (not bool(apply)) if apply is not None else bool(dry_run)
     bdir = buzz_dir or _resolve_buzz_dir()
     scratch = bdir / ".scratch"
     q = load_quarantine(scratch)
@@ -332,7 +342,13 @@ def purge_stalled_thinking_quarantine(
         else:
             remaining[k] = entry
     purged.sort(key=lambda x: x["model"].lower())
-    if not dry_run and purged:
+
+    requalified: list[dict[str, Any]] = []
+    approved_models: list[str] = []
+    rejected_models: list[dict[str, Any]] = []
+    rebuilt_ladders: dict[str, list[dict[str, Any]]] = {}
+
+    if not effective_dry_run and purged:
         save_quarantine(scratch, remaining)
         cp_path = scratch / "model-control-plane.json"
         if cp_path.exists():
@@ -356,13 +372,99 @@ def purge_stalled_thinking_quarantine(
                         tmp_cp.replace(cp_path)
             except Exception:
                 pass
+
+        if requalify:
+            promoted_updates: dict[str, dict[str, Any]] = {}
+            rejected_updates: dict[str, dict[str, Any]] = {}
+            for item in purged:
+                mid = item["model"]
+                prov = item["provider"] or "nexusmind_openai"
+                try:
+                    if qualify_fn is not None:
+                        qres = qualify_fn(mid, prov, buzz_dir=bdir, upstream_base=upstream_base)
+                    else:
+                        qres = qualify_single_model(
+                            mid,
+                            prov,
+                            buzz_dir=bdir,
+                            upstream_base=upstream_base,
+                            timeout=timeout,
+                            key_override=key_override,
+                        )
+                except Exception as exc:
+                    qres = {"ok": False, "model": mid, "provider": prov, "evalApproved": False, "error": str(exc)[:160]}
+                is_approved = bool(isinstance(qres, dict) and qres.get("ok") and qres.get("evalApproved"))
+                err_msg = (qres.get("error") if isinstance(qres, dict) else None) or None
+                requalified.append(
+                    {
+                        "model": mid,
+                        "provider": prov,
+                        "ok": bool(isinstance(qres, dict) and qres.get("ok")),
+                        "evalApproved": is_approved,
+                        "evalScore": qres.get("evalScore") if isinstance(qres, dict) else None,
+                        "error": err_msg,
+                    }
+                )
+                if is_approved:
+                    approved_models.append(mid)
+                    promoted_updates[mid.lower()] = {
+                        "model": mid,
+                        "provider": prov,
+                        "evalScore": qres.get("evalScore"),
+                        "tierScores": qres.get("tierScores"),
+                        "policyState": qres.get("policyState") or "auto",
+                    }
+                else:
+                    rejected_models.append({"model": mid, "provider": prov, "error": err_msg or "eval_rejected"})
+                    if isinstance(qres, dict):
+                        rejected_updates[mid.lower()] = qres
+
+            if rejected_updates and cp_path.exists():
+                try:
+                    cp = json.loads(cp_path.read_text(encoding="utf-8"))
+                    if isinstance(cp, dict) and isinstance(cp.get("models"), list):
+                        changed = False
+                        for row in cp["models"]:
+                            ml = str(row.get("model") or "").strip().lower()
+                            if ml in rejected_updates:
+                                qres = rejected_updates[ml]
+                                row["evalApproved"] = False
+                                row["eligibleForAuto"] = False
+                                if isinstance(qres.get("online"), bool):
+                                    row["online"] = qres["online"]
+                                if isinstance(qres.get("toolCallOk"), bool):
+                                    row["toolCallOk"] = qres["toolCallOk"]
+                                if isinstance(qres.get("evalScore"), (int, float)):
+                                    row["evalScore"] = float(qres["evalScore"])
+                                    row["qualityScore"] = int(round(float(qres["evalScore"])))
+                                if qres.get("error"):
+                                    row["error"] = str(qres["error"])[:160]
+                                if qres.get("testedAt"):
+                                    row["testedAt"] = qres["testedAt"]
+                                changed = True
+                        if changed:
+                            tmp_cp = cp_path.with_suffix(".json.tmp")
+                            tmp_cp.write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                            tmp_cp.replace(cp_path)
+                except Exception:
+                    pass
+
+            rebuilt_ladders = rebuild_tier_ladders_from_cp(
+                buzz_dir=bdir,
+                promoted_updates=promoted_updates or None,
+            )
+
     return {
         "ok": True,
-        "dry_run": bool(dry_run),
+        "dry_run": bool(effective_dry_run),
         "total_before": len(q),
         "purged_count": len(purged),
         "kept_count": len(remaining),
         "purged": purged,
+        "requalified": requalified,
+        "approved_count": len(approved_models),
+        "rejected_count": len(rejected_models),
+        "rebuilt_tiers": {k: len(v) for k, v in rebuilt_ladders.items()},
     }
 
 
@@ -2593,6 +2695,8 @@ def qualify_single_model(
     eval_score = tier_scores["geral"]
     approved = bool(passed_probes and eval_score >= 70.0)
     probe_err = probe["error"] or (None if multistep["ok"] else f"multistep_probe_failed: {multistep['error']}")
+    if not approved and not probe_err:
+        probe_err = f"score_below_threshold ({eval_score:.1f} < 70.0)"
 
     now_ts = time.time()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -2726,7 +2830,7 @@ def qualify_single_model(
         "latencyMs": probe["latencyMs"],
         "policyState": policy_state,
         "qualifiedTiers": qualified_tiers,
-        "error": probe["error"],
+        "error": probe_err,
         "testedAt": now_iso,
     }
 
@@ -2742,7 +2846,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.purge_stalled_quarantine:
-        res = purge_stalled_thinking_quarantine(dry_run=not args.apply)
+        res = purge_stalled_thinking_quarantine(apply=args.apply)
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
 

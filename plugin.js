@@ -1193,6 +1193,78 @@ function computeModelRowScore(modelId, tier, usage, probe, policy) {
     speedScore
   };
 }
+const AUTO_LADDER_GROUPS = [
+  "group/frontier",
+  "group/reasoning",
+  "group/code",
+  "group/fast"
+];
+const RANKING_TIER_TO_LADDER_GROUP = {
+  tier1_fast: "group/fast",
+  decision: "group/fast",
+  tier2_balanced: "group/code",
+  tier3_frontier: "group/frontier",
+  reasoning: "group/reasoning"
+};
+function resolveLadderStatusFromControlPlane(params) {
+  const { modelId, targetTier, isDisabled, accessMode, cpRow, qEntry, controlPlaneTierLadders } = params;
+  const ml = modelId.toLowerCase();
+  const ladders = controlPlaneTierLadders;
+  const ladderTiers = [];
+  if (ladders && typeof ladders === "object") {
+    for (const gkey of AUTO_LADDER_GROUPS) {
+      const entries = ladders[gkey];
+      if (Array.isArray(entries) && entries.some((e) => String((e == null ? void 0 : e.model) || "").trim().toLowerCase() === ml)) {
+        ladderTiers.push(gkey);
+      }
+    }
+  }
+  if (isDisabled || accessMode === "blocked" || (cpRow == null ? void 0 : cpRow.policyState) === "blocked") {
+    return { inLadder: false, ladderTiers, ladderExclusionReason: "bloqueado" };
+  }
+  const cpQuarantined = Boolean(cpRow == null ? void 0 : cpRow.quarantined) || Boolean(cpRow == null ? void 0 : cpRow.quarantineReason);
+  if (cpQuarantined || Boolean(qEntry)) {
+    const reason = String((cpRow == null ? void 0 : cpRow.quarantineReason) || (qEntry == null ? void 0 : qEntry.reason) || "quarentena ativa").trim();
+    return { inLadder: false, ladderTiers, ladderExclusionReason: `quarentena: ${reason}` };
+  }
+  if (accessMode === "vip" || (cpRow == null ? void 0 : cpRow.policyState) === "vip") {
+    return { inLadder: false, ladderTiers, ladderExclusionReason: "VIP" };
+  }
+  if (!cpRow) {
+    return {
+      inLadder: false,
+      ladderTiers,
+      ladderExclusionReason: "eval reprovado: sem eval no Control Plane"
+    };
+  }
+  if (cpRow.evalApproved === false) {
+    const err = String(
+      cpRow.error || (cpRow.toolCallOk === false ? "tool-calling falhou" : cpRow.online === false ? "offline no eval" : "nota abaixo do corte")
+    ).trim();
+    return { inLadder: false, ladderTiers, ladderExclusionReason: `eval reprovado: ${err}` };
+  }
+  if (cpRow.online === false) {
+    const err = String(cpRow.error || "offline no eval").trim();
+    return { inLadder: false, ladderTiers, ladderExclusionReason: `eval reprovado: ${err}` };
+  }
+  if (ladders && typeof ladders === "object") {
+    const targetGroup = RANKING_TIER_TO_LADDER_GROUP[targetTier];
+    const inTarget = targetGroup ? ladderTiers.includes(targetGroup) : ladderTiers.length > 0;
+    if (inTarget) {
+      return { inLadder: true, ladderTiers, ladderExclusionReason: null };
+    }
+    if (ladderTiers.length > 0) {
+      const others = ladderTiers.map((g) => g.replace("group/", "tier/")).join(", ");
+      return { inLadder: false, ladderTiers, ladderExclusionReason: `fora deste tier (em ${others})` };
+    }
+    return { inLadder: false, ladderTiers, ladderExclusionReason: "fora da escada do Control Plane" };
+  }
+  return {
+    inLadder: cpRow.evalApproved === true,
+    ladderTiers,
+    ladderExclusionReason: cpRow.evalApproved === true ? null : "eval reprovado: sem aprovação no Control Plane"
+  };
+}
 function buildModelRankingSnapshot(params) {
   var _a, _b, _c;
   const tier = params.tier || "geral";
@@ -1251,7 +1323,18 @@ function buildModelRankingSnapshot(params) {
       const cpPolicyBlocked = (cpRow == null ? void 0 : cpRow.policyState) === "blocked";
       const accessMode = params.vipPolicy ? getModelAccessMode(item.id, item.group.id, params.vipPolicy, params.disabledModels) : isDisabled || cpPolicyBlocked || blockedSet.has(item.id.toLowerCase()) ? "blocked" : (cpRow == null ? void 0 : cpRow.policyState) === "vip" ? "vip" : "auto";
       const isBlocked = unsupported || cpPolicyBlocked || blockedSet.has(item.id.toLowerCase()) || accessMode !== "auto";
-      const quarantined = Boolean(qEntry);
+      const cpQuarantined = Boolean(cpRow == null ? void 0 : cpRow.quarantined) || Boolean(cpRow == null ? void 0 : cpRow.quarantineReason);
+      const quarantined = Boolean(qEntry) || cpQuarantined;
+      const quarantineReason = (cpRow == null ? void 0 : cpRow.quarantineReason) || (qEntry == null ? void 0 : qEntry.reason);
+      const ladderStatus = resolveLadderStatusFromControlPlane({
+        modelId: item.id,
+        targetTier,
+        isDisabled,
+        accessMode,
+        cpRow,
+        qEntry,
+        controlPlaneTierLadders: params.controlPlaneTierLadders
+      });
       const free = isFreeModel$1(item.id);
       const avgCost = (usage == null ? void 0 : usage.avgCostUsd) ?? (cpRow == null ? void 0 : cpRow.avgCostUsd) ?? 0;
       const exceedsCostCap = policy.maxCostPerReqUsd !== null && avgCost > 0 && avgCost > policy.maxCostPerReqUsd;
@@ -1285,7 +1368,10 @@ function buildModelRankingSnapshot(params) {
         autoAssignBlocked: isBlocked,
         accessMode,
         quarantined,
-        quarantineReason: qEntry == null ? void 0 : qEntry.reason,
+        quarantineReason,
+        inLadder: ladderStatus.inLadder,
+        ladderTiers: ladderStatus.ladderTiers,
+        ladderExclusionReason: ladderStatus.ladderExclusionReason,
         qualityScore: typeof (cpRow == null ? void 0 : cpRow.qualityScore) === "number" ? cpRow.qualityScore : qBench ? qBench.qualityScore : null,
         toolCallOk: effectiveToolCallOk,
         eligibleForAuto,
@@ -1897,7 +1983,8 @@ function createModelRankingTabComponent(ctx, groups) {
         vipPolicy,
         qualityBench,
         quarantines,
-        controlPlaneModels: Array.isArray(controlPlane == null ? void 0 : controlPlane.models) ? controlPlane.models : void 0
+        controlPlaneModels: Array.isArray(controlPlane == null ? void 0 : controlPlane.models) ? controlPlane.models : void 0,
+        controlPlaneTierLadders: (controlPlane == null ? void 0 : controlPlane.tierFallbackGroups) && typeof controlPlane.tierFallbackGroups === "object" ? controlPlane.tierFallbackGroups : void 0
       });
     }, [models, usageByModel, usageSampleSize, modelTests, disabledModels, selectedTier, policy, vipPolicy, qualityBench, quarantines, controlPlane]);
     React.useEffect(() => {
@@ -2409,7 +2496,7 @@ function createModelRankingTabComponent(ctx, groups) {
                   letterSpacing: "0.04em"
                 }
               },
-              ["#", "Modelo", "Auto-Designação", "Score", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map(
+              ["#", "Modelo", "Auto-Designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map(
                 (col) => h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
               )
             )
@@ -2422,7 +2509,7 @@ function createModelRankingTabComponent(ctx, groups) {
               null,
               h(
                 "td",
-                { colSpan: 9, style: { padding: "24px", textAlign: "center", color: "var(--text-tertiary, #808080)" } },
+                { colSpan: 10, style: { padding: "24px", textAlign: "center", color: "var(--text-tertiary, #808080)" } },
                 "Nenhum modelo corresponde aos critérios atuais."
               )
             ) : visibleRows.map((row, idx) => {
@@ -2508,6 +2595,46 @@ function createModelRankingTabComponent(ctx, groups) {
                       title: row.toolCallOk ? "Tool-Calling validado" : "Falha no Tool-Calling"
                     },
                     row.toolCallOk ? "TC" : "TC!"
+                  )
+                ),
+                h(
+                  "td",
+                  {
+                    style: { padding: "8px 12px", fontSize: "11px", maxWidth: "220px" },
+                    title: row.inLadder ? `Ativo na escada do Control Plane${row.ladderTiers.length ? ` (${row.ladderTiers.join(", ")})` : ""}` : row.ladderExclusionReason || "Fora da escada"
+                  },
+                  row.inLadder ? h(
+                    "span",
+                    { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } },
+                    "Sim"
+                  ) : h(
+                    "div",
+                    { style: { display: "flex", flexDirection: "column", gap: "2px", alignItems: "flex-start" } },
+                    h(
+                      "span",
+                      {
+                        className: "nm-pill",
+                        "data-tone": row.ladderExclusionReason === "VIP" ? "accent" : row.ladderExclusionReason === "bloqueado" ? "warn" : "danger",
+                        style: { fontSize: "10px", padding: "1px 6px" }
+                      },
+                      "Não"
+                    ),
+                    row.ladderExclusionReason && h(
+                      "span",
+                      {
+                        className: "nm-mono",
+                        style: {
+                          fontSize: "10px",
+                          color: "var(--text-tertiary, #a4a4a4)",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          maxWidth: "200px",
+                          display: "inline-block"
+                        }
+                      },
+                      row.ladderExclusionReason
+                    )
                   )
                 ),
                 h(
