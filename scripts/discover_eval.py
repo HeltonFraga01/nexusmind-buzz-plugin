@@ -229,6 +229,202 @@ def save_quarantine(scratch_dir: Path, entries: dict[str, dict[str, Any]]) -> No
     tmp.replace(qpath)
 
 
+AUTO_TIER_KEYS: tuple[str, ...] = (
+    "group/frontier",
+    "group/reasoning",
+    "group/code",
+    "group/fast",
+)
+AUTO_TIER_SCORE_KEY: dict[str, str] = {
+    "group/frontier": "tier3_frontier",
+    "group/reasoning": "reasoning",
+    "group/code": "tier2_balanced",
+    "group/fast": "tier1_fast",
+}
+MIN_MODELS_PER_AUTO_TIER = 2
+
+_INFRA_QUARANTINE_MARKERS = (
+    "http 400",
+    "http 401",
+    "http 403",
+    "http 404",
+    "http 408",
+    "http 429",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "not found",
+    "rate limit",
+    "no available accounts",
+    "upstream_error",
+    "network_error",
+    "malformed_function_call",
+    "upstream_malformed_function_call",
+)
+_BEHAVIORAL_QUARANTINE_MARKERS = (
+    "radar_loop",
+    "loop_comportamental",
+    "stalled_thinking",
+    "comando_repetido",
+    "loop_suspeito",
+    "slow_turn",
+)
+_RADAR_LOOP_FLAGS_RE = re.compile(r"radar_loop\(([^)]*)\)", re.IGNORECASE)
+
+
+def is_behavioral_quarantine(entry: dict[str, Any] | None) -> bool:
+    """Retorna True se a entrada de quarentena for por motivo comportamental (nunca 404/503/429/infra)."""
+    if not isinstance(entry, dict):
+        return False
+    http_status = entry.get("httpStatus")
+    if isinstance(http_status, int) and http_status >= 400:
+        return False
+    reason = str(entry.get("reason") or "").lower()
+    if not reason:
+        return False
+    if any(m in reason for m in _INFRA_QUARANTINE_MARKERS):
+        return False
+    return any(m in reason for m in _BEHAVIORAL_QUARANTINE_MARKERS)
+
+
+def is_pure_stalled_thinking_reason(reason: str, http_status: Any = None) -> bool:
+    """Retorna True se a razão contiver apenas STALLED_THINKING e nenhuma outra flag ou erro HTTP."""
+    if isinstance(http_status, int) and http_status >= 400:
+        return False
+    raw = str(reason or "").strip()
+    if not raw or "stalled_thinking" not in raw.lower():
+        return False
+    low = raw.lower()
+    if any(m in low for m in _INFRA_QUARANTINE_MARKERS):
+        return False
+    if "loop_comportamental" in low:
+        return False
+    m = _RADAR_LOOP_FLAGS_RE.search(raw)
+    if m:
+        flags = [f.strip().upper() for f in m.group(1).split(",") if f.strip()]
+        return bool(flags) and set(flags) == {"STALLED_THINKING"}
+    other_flags = ("COMANDO_REPETIDO", "LOOP_SUSPEITO", "LOOP_CRITICO", "EXCESSO_SHELLS")
+    if any(f in raw.upper() for f in other_flags):
+        return False
+    return True
+
+
+def purge_stalled_thinking_quarantine(
+    buzz_dir: Path | None = None,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Migração idempotente: remove da quarentena entradas com razão STALLED_THINKING pura."""
+    bdir = buzz_dir or _resolve_buzz_dir()
+    scratch = bdir / ".scratch"
+    q = load_quarantine(scratch)
+    purged: list[dict[str, Any]] = []
+    remaining: dict[str, dict[str, Any]] = {}
+    for k, entry in q.items():
+        if is_pure_stalled_thinking_reason(str(entry.get("reason") or ""), entry.get("httpStatus")):
+            purged.append(
+                {
+                    "model": str(entry.get("model") or k),
+                    "provider": str(entry.get("provider") or ""),
+                    "reason": str(entry.get("reason") or ""),
+                }
+            )
+        else:
+            remaining[k] = entry
+    purged.sort(key=lambda x: x["model"].lower())
+    if not dry_run and purged:
+        save_quarantine(scratch, remaining)
+        cp_path = scratch / "model-control-plane.json"
+        if cp_path.exists():
+            try:
+                cp = json.loads(cp_path.read_text(encoding="utf-8"))
+                if isinstance(cp, dict) and isinstance(cp.get("models"), list):
+                    purged_keys = {x["model"].lower() for x in purged}
+                    changed = False
+                    for row in cp["models"]:
+                        ml = str(row.get("model") or "").strip().lower()
+                        if ml in purged_keys:
+                            row.pop("quarantined", None)
+                            row.pop("quarantinedUntil", None)
+                            row.pop("quarantineReason", None)
+                            changed = True
+                    if changed:
+                        if isinstance(cp.get("summary"), dict):
+                            cp["summary"]["quarantinedCount"] = len(remaining)
+                        tmp_cp = cp_path.with_suffix(".json.tmp")
+                        tmp_cp.write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                        tmp_cp.replace(cp_path)
+            except Exception:
+                pass
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "total_before": len(q),
+        "purged_count": len(purged),
+        "kept_count": len(remaining),
+        "purged": purged,
+    }
+
+
+def _collect_behavioral_fallback_pool(
+    models: list[dict[str, Any]],
+    blocked: set[str],
+    quarantine_map: dict[str, dict[str, Any]],
+    active_q: set[str],
+) -> list[dict[str, Any]]:
+    """Seleciona candidatos auto em quarentena puramente comportamental para sustentar piso de saúde dos tiers."""
+    pool: list[dict[str, Any]] = []
+    for r in models:
+        mid = str(r.get("model") or "").strip()
+        ml = mid.lower()
+        if not ml or ml == "gpt-6.1-terra" or ml in blocked or is_garbage_or_non_agent(mid):
+            continue
+        if ml not in active_q:
+            continue
+        if r.get("policyState", "auto") != "auto":
+            continue
+        if r.get("online", True) is False:
+            continue
+        if not is_behavioral_quarantine(quarantine_map.get(ml)):
+            continue
+        pool.append(r)
+    return pool
+
+
+def _write_control_plane_if_valid(
+    cp_path: Path,
+    cp_out: dict[str, Any],
+    reason_context: str = "",
+) -> tuple[bool, str | None]:
+    """Grava model-control-plane.json atomicamente; bloqueia publicação se algum tier automático ficar vazio."""
+    tfg = cp_out.get("tierFallbackGroups") if isinstance(cp_out, dict) else None
+    empty_tiers = [
+        k for k in AUTO_TIER_KEYS
+        if not isinstance(tfg, dict) or not isinstance(tfg.get(k), list) or len(tfg.get(k) or []) == 0
+    ]
+    if empty_tiers:
+        reason = (
+            f"control_plane_blocked_empty_tiers({reason_context or 'write'}): "
+            f"{', '.join(empty_tiers)} vazio(s); arquivo anterior preservado"
+        )
+        try:
+            sys.stderr.write(f"[discover_eval] {reason}\n")
+        except Exception:
+            pass
+        try:
+            cp_path.parent.mkdir(parents=True, exist_ok=True)
+            guard_log = cp_path.parent / "control-plane-guard.log"
+            with guard_log.open("a", encoding="utf-8") as gf:
+                gf.write(f"{datetime.now(timezone.utc).isoformat()} {reason}\n")
+        except Exception:
+            pass
+        return False, reason
+    tmp_cp = cp_path.with_suffix(".json.tmp")
+    tmp_cp.write_text(json.dumps(cp_out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_cp.replace(cp_path)
+    return True, None
+
+
 def get_active_quarantined_keys(scratch_dir: Path, now_ts: float | None = None) -> set[str]:
     now = time.time() if now_ts is None else now_ts
     q = load_quarantine(scratch_dir, now)
@@ -242,6 +438,7 @@ def demote_and_quarantine_model(
     ttl_sec: float,
     http_status: int | None = None,
     buzz_dir: Path | None = None,
+    session_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Coloca o modelo em quarentena persistente, rebaixa nota/status no model-control-plane.json
     e reconstroi imediatamente tierFallbackGroups removendo-o da escada ativa.
@@ -263,7 +460,12 @@ def demote_and_quarantine_model(
     q = load_quarantine(scratch, now_ts)
     prev_q = q.get(ml) if isinstance(q.get(ml), dict) else {}
     strikes = int(prev_q.get("strikes") or 0) + 1
-    q[ml] = {
+    merged_sids: list[str] = []
+    for sid in (prev_q.get("sessionIds") or []) + (session_ids or []):
+        s = str(sid or "").strip()
+        if s and s not in merged_sids:
+            merged_sids.append(s)
+    q_entry: dict[str, Any] = {
         "model": mid,
         "provider": prov,
         "reason": str(reason or "")[:180],
@@ -275,11 +477,16 @@ def demote_and_quarantine_model(
         "untilTs": until_ts,
         "ttlSec": round(until_ts - now_ts, 1),
     }
+    if merged_sids:
+        q_entry["sessionIds"] = merged_sids
+    q[ml] = q_entry
     save_quarantine(scratch, q)
 
     # Atualiza model-control-plane.json atomicamente e reconstroi os 5 melhores por tier
     cp_path = scratch / "model-control-plane.json"
     rebuilt_tiers: dict[str, int] = {}
+    cp_write_blocked = False
+    cp_write_blocked_reason: str | None = None
     if cp_path.exists():
         try:
             cp = json.loads(cp_path.read_text(encoding="utf-8"))
@@ -337,7 +544,8 @@ def demote_and_quarantine_model(
                 ]
                 auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and str(r.get("model") or "").lower() != "gpt-6.1-terra"]
                 vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
-                tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
+                behav_pool = _collect_behavioral_fallback_pool(models, blocked, q, active_q)
+                tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool, behavioral_fallback_pool=behav_pool)
 
                 # Preserva escadas manuais se configuradas pelo usuario
                 manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
@@ -354,10 +562,16 @@ def demote_and_quarantine_model(
                     cp["summary"]["autoEligibleCount"] = len(auto_pool)
                     cp["summary"]["vipApprovedCount"] = len(vip_pool)
                     cp["summary"]["quarantinedCount"] = len(active_q)
-                tmp_cp = cp_path.with_suffix(".json.tmp")
-                tmp_cp.write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-                tmp_cp.replace(cp_path)
-                rebuilt_tiers = {k: len(v) for k, v in tier_groups.items()}
+                written, block_reason = _write_control_plane_if_valid(
+                    cp_path,
+                    cp,
+                    reason_context=f"demote:{mid}",
+                )
+                if written:
+                    rebuilt_tiers = {k: len(v) for k, v in tier_groups.items()}
+                else:
+                    cp_write_blocked = True
+                    cp_write_blocked_reason = block_reason
         except Exception:
             pass
 
@@ -368,6 +582,8 @@ def demote_and_quarantine_model(
         "strikes": strikes,
         "until": until_iso,
         "rebuiltTiers": rebuilt_tiers,
+        "cpWriteBlocked": cp_write_blocked,
+        "cpWriteBlockedReason": cp_write_blocked_reason,
     }
 
 
@@ -646,7 +862,99 @@ def load_prod_24h(
     return stats
 
 
-RADAR_LOOP_FLAGS = {"COMANDO_REPETIDO", "LOOP_SUSPEITO", "STALLED_THINKING"}
+RADAR_LOOP_FLAGS = {"COMANDO_REPETIDO"}
+
+
+def _find_session_repeated_tool_window(conn: sqlite3.Connection, sid: str) -> tuple[float, float] | None:
+    """Encontra o intervalo [inicio, fim] das chamadas repetidas na sessão em messages."""
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT created_timestamp, content_json FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY created_timestamp ASC",
+            (sid,),
+        )
+        sig_times: dict[tuple[str, str], list[float]] = {}
+        for mts, cjson in cur.fetchall():
+            t_val = _parse_ts(mts)
+            if t_val is None:
+                continue
+            for sig in _extract_tool_calls_from_content_json(cjson):
+                sig_times.setdefault(sig, []).append(t_val)
+        if not sig_times:
+            return None
+        best_sig = max(sig_times.keys(), key=lambda k: (len(sig_times[k]), max(sig_times[k])))
+        times = sig_times[best_sig]
+        if len(times) < 2:
+            return None
+        return min(times), max(times)
+    except Exception:
+        return None
+
+
+def _active_quarantined_session_ids(scratch_dir: Path, now_ts: float | None = None) -> set[str]:
+    """Retorna session_ids que já colocaram algum modelo em quarentena ativa."""
+    now = time.time() if now_ts is None else float(now_ts)
+    q = load_quarantine(scratch_dir, now)
+    sids: set[str] = set()
+    for entry in q.values():
+        if float(entry.get("untilTs") or 0) <= now:
+            continue
+        for sid in entry.get("sessionIds") or []:
+            s = str(sid or "").strip()
+            if s:
+                sids.add(s)
+    return sids
+
+
+def load_radar_stalled_penalties(
+    scratch_dir: Path,
+    sessions_db: Path | None = None,
+    max_age_sec: float = 86400.0,
+) -> dict[str, int]:
+    """Extrai sessões marcadas com STALLED_THINKING apenas para penalidade leve na nota (nunca quarentena)."""
+    radar_path = scratch_dir / "goose-loop-radar.json"
+    if not radar_path.is_file():
+        return {}
+    try:
+        if max_age_sec > 0 and (time.time() - radar_path.stat().st_mtime) > max_age_sec:
+            return {}
+        data = json.loads(radar_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return {}
+    stalled_sessions: dict[str, dict[str, Any]] = {}
+    for sess in data.get("sessoes") or []:
+        if not isinstance(sess, dict):
+            continue
+        flags = [str(f).strip().upper() for f in (sess.get("flags") or []) if str(f).strip()]
+        if "STALLED_THINKING" not in flags:
+            continue
+        sid = str(sess.get("session_id") or "").strip()
+        if not sid:
+            continue
+        stalled_sessions[sid] = {
+            "model": str(sess.get("modelo") or sess.get("model") or "").strip(),
+            "start_ts": _parse_ts(sess.get("created_at") or sess.get("inicio")),
+            "end_ts": _parse_ts(sess.get("updated_at") or sess.get("fim")),
+        }
+    if not stalled_sessions:
+        return {}
+    counts: dict[str, int] = {}
+    for info in stalled_sessions.values():
+        mid = info["model"]
+        if _is_virtual_tier_model(mid):
+            resolved = resolve_actual_model_from_telemetry(
+                scratch_dir,
+                mid,
+                info.get("start_ts"),
+                info.get("end_ts"),
+            )
+            if not resolved:
+                continue
+            mid = resolved[0]
+        if mid and not _is_virtual_tier_model(mid):
+            ml = mid.lower()
+            counts[ml] = counts.get(ml, 0) + 1
+    return counts
 
 
 def load_radar_loop_penalties(
@@ -654,7 +962,9 @@ def load_radar_loop_penalties(
     sessions_db: Path | None = None,
     max_age_sec: float = 86400.0,
 ) -> dict[str, dict[str, Any]]:
-    """Lê ~/.buzz/.scratch/goose-loop-radar.json e mapeia sessões em loop crítico ao modelo real via sessions.db + telemetria."""
+    """Lê ~/.buzz/.scratch/goose-loop-radar.json e mapeia sessões em loop real (COMANDO_REPETIDO com repetição >= 4)
+    ao actual_model predominante durante o intervalo do loop via sessions.db + telemetria.
+    """
     radar_path = scratch_dir / "goose-loop-radar.json"
     if not radar_path.is_file():
         return {}
@@ -673,21 +983,32 @@ def load_radar_loop_penalties(
         flags = [str(f).strip().upper() for f in raw_flags if str(f).strip()]
         severe_flags = [f for f in flags if f in RADAR_LOOP_FLAGS]
         sev = str(sess.get("severidade") or "").strip().lower()
-        max_rep = int(sess.get("max_repeticao_recente") or 0)
-        if not severe_flags and not (sev == "critica" and max_rep >= 4):
+        raw_max_rep = sess.get("max_repeticao_recente")
+        max_rep = int(raw_max_rep) if raw_max_rep is not None else None
+        # Só loop real conta: COMANDO_REPETIDO com max_repeticao_recente >= 4
+        # (ou severidade critica quando max_repeticao_recente não está presente no payload).
+        qualifies = bool(severe_flags) and (
+            (max_rep is not None and max_rep >= 4)
+            or (max_rep is None and sev == "critica")
+        )
+        if not qualifies:
             continue
         sid = str(sess.get("session_id") or "").strip()
         if not sid:
             continue
+        loop_start = _parse_ts(sess.get("loop_inicio") or sess.get("loop_start"))
+        loop_end = _parse_ts(sess.get("loop_fim") or sess.get("loop_end"))
         flagged_sessions[sid] = {
             "session_id": sid,
             "agente": str(sess.get("agente") or ""),
-            "flags": severe_flags or flags or ["LOOP_CRITICO"],
+            "flags": severe_flags,
             "shells": int(sess.get("shells") or 0),
             "model": str(sess.get("modelo") or sess.get("model") or "").strip(),
             "provider": str(sess.get("provider") or "").strip(),
             "start_ts": _parse_ts(sess.get("created_at") or sess.get("inicio")),
             "end_ts": _parse_ts(sess.get("updated_at") or sess.get("fim")),
+            "loop_start_ts": loop_start,
+            "loop_end_ts": loop_end,
         }
 
     if not flagged_sessions:
@@ -695,7 +1016,7 @@ def load_radar_loop_penalties(
 
     need_db_sids = [
         sid for sid, info in flagged_sessions.items()
-        if _is_virtual_tier_model(info["model"]) or info["start_ts"] is None
+        if _is_virtual_tier_model(info["model"]) or info["start_ts"] is None or info["loop_start_ts"] is None
     ]
     db = sessions_db if sessions_db is not None else _resolve_sessions_db()
     if need_db_sids and db.exists():
@@ -733,6 +1054,10 @@ def load_radar_loop_penalties(
                     flagged_sessions[sid]["start_ts"] = _parse_ts(created_at)
                 if flagged_sessions[sid]["end_ts"] is None:
                     flagged_sessions[sid]["end_ts"] = _parse_ts(updated_at)
+                if flagged_sessions[sid]["loop_start_ts"] is None:
+                    loop_win = _find_session_repeated_tool_window(conn, sid)
+                    if loop_win is not None:
+                        flagged_sessions[sid]["loop_start_ts"], flagged_sessions[sid]["loop_end_ts"] = loop_win
             conn.close()
         except Exception:
             pass
@@ -742,11 +1067,15 @@ def load_radar_loop_penalties(
         mid = info["model"]
         prov = info["provider"]
         if _is_virtual_tier_model(mid):
+            win_start = info.get("loop_start_ts") if info.get("loop_start_ts") is not None else info.get("start_ts")
+            win_end = info.get("loop_end_ts") if info.get("loop_end_ts") is not None else info.get("end_ts")
+            pad = 30.0 if info.get("loop_start_ts") is not None else 120.0
             resolved = resolve_actual_model_from_telemetry(
                 scratch_dir,
                 mid,
-                info.get("start_ts"),
-                info.get("end_ts"),
+                win_start,
+                win_end,
+                pad_sec=pad,
             )
             if not resolved:
                 continue
@@ -871,6 +1200,7 @@ def detect_behavioral_loops(
         for sid, mjson, prov_name, created_at, updated_at in active_sessions:
             cur.execute(BEHAVIORAL_LOOP_MESSAGES_SQL, (sid, cutoff_ts))
             sig_counts: Counter[tuple[str, str]] = Counter()
+            sig_timestamps: dict[tuple[str, str], list[float]] = {}
             min_msg_ts: float | None = None
             max_msg_ts: float | None = None
             for mts, cjson in cur.fetchall():
@@ -882,9 +1212,12 @@ def detect_behavioral_loops(
                         max_msg_ts = t_val
                 for sig in _extract_tool_calls_from_content_json(cjson):
                     sig_counts[sig] += 1
+                    if t_val is not None:
+                        sig_timestamps.setdefault(sig, []).append(t_val)
             if not sig_counts:
                 continue
-            (top_tool, top_args), top_count = sig_counts.most_common(1)[0]
+            top_sig, top_count = sig_counts.most_common(1)[0]
+            top_tool, top_args = top_sig
             if top_count < min_repeats:
                 continue
             mname = ""
@@ -896,9 +1229,22 @@ def detect_behavioral_loops(
                     mname = ""
             prov = str(prov_name or "").strip()
             if _is_virtual_tier_model(mname):
-                s_start = min_msg_ts if min_msg_ts is not None else _parse_ts(created_at)
-                s_end = max_msg_ts if max_msg_ts is not None else _parse_ts(updated_at)
-                resolved = resolve_actual_model_from_telemetry(scratch_dir, mname, s_start, s_end)
+                top_times = sig_timestamps.get(top_sig) or []
+                if top_times:
+                    s_start = min(top_times)
+                    s_end = max(top_times)
+                    pad = 30.0
+                else:
+                    s_start = min_msg_ts if min_msg_ts is not None else _parse_ts(created_at)
+                    s_end = max_msg_ts if max_msg_ts is not None else _parse_ts(updated_at)
+                    pad = 120.0
+                resolved = resolve_actual_model_from_telemetry(
+                    scratch_dir,
+                    mname,
+                    s_start,
+                    s_end,
+                    pad_sec=pad,
+                )
                 if not resolved:
                     continue
                 mname, prov = resolved
@@ -933,7 +1279,9 @@ def reconcile_behavioral_loop_quarantines(
     ttl_sec: float = 21600.0,
     now_ts: float | None = None,
 ) -> dict[str, Any]:
-    """Quarentena imediatamente modelos pegos em loop comportamental (tool idêntica repetida >= min_repeats)."""
+    """Quarentena imediatamente modelos pegos em loop comportamental (tool idêntica repetida >= min_repeats).
+    Garante que uma sessão nunca coloca mais de 1 modelo em quarentena.
+    """
     bdir = buzz_dir or _resolve_buzz_dir()
     scratch = bdir / ".scratch"
     db = sessions_db if sessions_db is not None else _resolve_sessions_db()
@@ -947,10 +1295,14 @@ def reconcile_behavioral_loop_quarantines(
     if not detections:
         return {"checked": 0, "quarantined": []}
     active_q = get_active_quarantined_keys(scratch, now_ts)
+    used_sids = _active_quarantined_session_ids(scratch, now_ts)
     newly_quarantined: list[dict[str, Any]] = []
     seen_models: set[str] = set()
     for det in detections:
         ml = det["model"].lower()
+        sid = str(det.get("session_id") or "").strip()
+        if sid and sid in used_sids:
+            continue
         if ml in active_q or ml in seen_models:
             continue
         seen_models.add(ml)
@@ -960,8 +1312,11 @@ def reconcile_behavioral_loop_quarantines(
             reason=det["reason"],
             ttl_sec=ttl_sec,
             buzz_dir=bdir,
+            session_ids=[sid] if sid else None,
         )
         if res.get("ok"):
+            if sid:
+                used_sids.add(sid)
             newly_quarantined.append(
                 {
                     "model": det["model"],
@@ -979,16 +1334,22 @@ def reconcile_radar_loop_quarantines(
     sessions_db: Path | None = None,
     ttl_sec: float = 21600.0,
 ) -> dict[str, Any]:
-    """Quarentena e rebaixa automaticamente modelos flagrados em loop crítico pelo Goose Loop Radar."""
+    """Quarentena e rebaixa automaticamente modelos flagrados em loop real pelo Goose Loop Radar.
+    Garante que uma sessão nunca coloca mais de 1 modelo em quarentena.
+    """
     bdir = buzz_dir or _resolve_buzz_dir()
     scratch = bdir / ".scratch"
     penalties = load_radar_loop_penalties(scratch, sessions_db=sessions_db)
     if not penalties:
         return {"checked": 0, "quarantined": []}
     active_q = get_active_quarantined_keys(scratch)
+    used_sids = _active_quarantined_session_ids(scratch)
     newly_quarantined: list[dict[str, Any]] = []
     for ml, info in penalties.items():
         if ml in active_q:
+            continue
+        fresh_sids = [s for s in (info.get("sessions") or []) if s and s not in used_sids]
+        if not fresh_sids:
             continue
         res = demote_and_quarantine_model(
             model_id=info["model"],
@@ -996,8 +1357,10 @@ def reconcile_radar_loop_quarantines(
             reason=info["reason"],
             ttl_sec=ttl_sec,
             buzz_dir=bdir,
+            session_ids=fresh_sids,
         )
         if res.get("ok"):
+            used_sids.update(fresh_sids)
             newly_quarantined.append({
                 "model": info["model"],
                 "provider": info["provider"],
@@ -1461,6 +1824,7 @@ def score_for_tier(
     prod_pct: float | None,
     *,
     loops_24h: int = 0,
+    stalled_24h: int = 0,
     error_rate_24h: float | None = None,
     avg_output_tokens_24h: float | None = None,
 ) -> float:
@@ -1520,6 +1884,8 @@ def score_for_tier(
         score -= 6.0
     if loops_24h > 0:
         score -= min(30.0, 18.0 + 6.0 * (loops_24h - 1))
+    if stalled_24h > 0:
+        score -= min(6.0, 3.0 * stalled_24h)
     if isinstance(error_rate_24h, (int, float)) and error_rate_24h > 0.05:
         score -= min(25.0, float(error_rate_24h) * 40.0)
     if isinstance(avg_output_tokens_24h, (int, float)) and 0 < avg_output_tokens_24h < 150.0:
@@ -1571,11 +1937,57 @@ def _model_family(model_id: str) -> str:
     return m.split("/")[0][:12]
 
 
+def _apply_tier_health_floor(
+    ladder: list[dict[str, Any]],
+    tier_key: str,
+    behavioral_fallback_pool: list[dict[str, Any]] | None,
+    min_models: int = MIN_MODELS_PER_AUTO_TIER,
+) -> list[dict[str, Any]]:
+    """Garante piso mínimo de modelos em tier automático usando os melhores em quarentena comportamental,
+    rebaixando a nota e marcando degradado=True (modelos 404/503/429 nunca entram no fallback_pool).
+    """
+    if len(ladder) >= min_models or not behavioral_fallback_pool:
+        return ladder
+    out = list(ladder)
+    seen = {str(e.get("model") or "").strip().lower() for e in out}
+    lowest_healthy = min((float(e.get("score") or 0.0) for e in out), default=None)
+    ranked_fb = sorted(
+        behavioral_fallback_pool,
+        key=lambda r: (
+            float((r.get("tierScores") or {}).get(tier_key, r.get("evalScore") or 0.0)),
+            -(r.get("latencyMs") or 999999),
+        ),
+        reverse=True,
+    )
+    for r in ranked_fb:
+        mid = str(r.get("model") or "").strip()
+        ml = mid.lower()
+        if not mid or ml in seen:
+            continue
+        seen.add(ml)
+        raw_sc = float((r.get("tierScores") or {}).get(tier_key, r.get("evalScore") or 50.0))
+        degraded_sc = round(max(10.0, min(raw_sc - 15.0, 65.0)), 1)
+        if lowest_healthy is not None:
+            degraded_sc = round(max(10.0, min(degraded_sc, lowest_healthy - 5.0)), 1)
+        out.append(
+            {
+                "model": mid,
+                "provider": r.get("provider") or "nexusmind_openai",
+                "score": degraded_sc,
+                "degradado": True,
+            }
+        )
+        if len(out) >= min_models:
+            break
+    return out
+
+
 def _build_diverse_tier_ladders(
     auto_pool: list[dict[str, Any]],
     vip_pool: list[dict[str, Any]],
+    behavioral_fallback_pool: list[dict[str, Any]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Constrói escadas de failover garantindo diversidade de provedores e primários distintos entre tiers."""
+    """Constrói escadas de failover garantindo diversidade de provedores, primários distintos e piso de saúde >= 2."""
     used_primaries: set[str] = set()
     used_families: set[str] = set()
 
@@ -1614,10 +2026,26 @@ def _build_diverse_tier_ladders(
                 break
         return out
 
-    frontier_ladder = _pick_tier(auto_pool, "tier3_frontier", 5)
-    code_ladder = _pick_tier(auto_pool, "tier2_balanced", 5)
-    reasoning_ladder = _pick_tier(auto_pool, "reasoning", 5)
-    fast_ladder = _pick_tier(auto_pool, "tier1_fast", 5)
+    frontier_ladder = _apply_tier_health_floor(
+        _pick_tier(auto_pool, "tier3_frontier", 5),
+        "tier3_frontier",
+        behavioral_fallback_pool,
+    )
+    code_ladder = _apply_tier_health_floor(
+        _pick_tier(auto_pool, "tier2_balanced", 5),
+        "tier2_balanced",
+        behavioral_fallback_pool,
+    )
+    reasoning_ladder = _apply_tier_health_floor(
+        _pick_tier(auto_pool, "reasoning", 5),
+        "reasoning",
+        behavioral_fallback_pool,
+    )
+    fast_ladder = _apply_tier_health_floor(
+        _pick_tier(auto_pool, "tier1_fast", 5),
+        "tier1_fast",
+        behavioral_fallback_pool,
+    )
 
     vip_non_iris = [r for r in vip_pool if r["model"].lower() != "gpt-6.1-terra"]
 
@@ -1699,7 +2127,8 @@ def rebuild_tier_ladders_from_cp(
     now_ts = time.time()
     now_iso = datetime.now(timezone.utc).isoformat()
     blocked, _vip, _auto_ov, _auto_anth, pol_raw = load_policy(scratch)
-    active_q = get_active_quarantined_keys(scratch, now_ts)
+    q_map = load_quarantine(scratch, now_ts)
+    active_q = {k for k, v in q_map.items() if float(v.get("untilTs") or 0) > now_ts}
     models = list(cp.get("models") or [])
     updates = {str(k).strip().lower(): v for k, v in (promoted_updates or {}).items() if isinstance(v, dict)}
     seen_models: set[str] = set()
@@ -1769,7 +2198,8 @@ def rebuild_tier_ladders_from_cp(
     ]
     auto_pool = [r for r in approved_all if r.get("policyState", "auto") == "auto" and str(r.get("model") or "").lower() != "gpt-6.1-terra"]
     vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
-    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
+    behav_pool = _collect_behavioral_fallback_pool(models, blocked, q_map, active_q)
+    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool, behavioral_fallback_pool=behav_pool)
 
     manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
     if isinstance(manual_ladders, dict):
@@ -1785,9 +2215,13 @@ def rebuild_tier_ladders_from_cp(
         cp["summary"]["autoEligibleCount"] = len(auto_pool)
         cp["summary"]["vipApprovedCount"] = len(vip_pool)
         cp["summary"]["quarantinedCount"] = len(active_q)
-    tmp_cp = cp_path.with_suffix(".json.tmp")
-    tmp_cp.write_text(json.dumps(cp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp_cp.replace(cp_path)
+    written, _block_reason = _write_control_plane_if_valid(
+        cp_path,
+        cp,
+        reason_context="rebuild_tier_ladders_from_cp",
+    )
+    if not written:
+        return cp.get("tierFallbackGroups") or {}
     return tier_groups
 
 
@@ -2004,7 +2438,8 @@ def run_discover_and_eval(
         reverse=True,
     )
 
-    active_quarantined = get_active_quarantined_keys(scratch, now_ts)
+    q_map = load_quarantine(scratch, now_ts)
+    active_quarantined = {k for k, v in q_map.items() if float(v.get("untilTs") or 0) > now_ts}
     for r in all_rows:
         if r["model"].lower() in active_quarantined:
             r["quarantined"] = True
@@ -2017,8 +2452,9 @@ def run_discover_and_eval(
     ]
     auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and r["model"].lower() != "gpt-6.1-terra"]
     vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
+    behav_pool = _collect_behavioral_fallback_pool(all_rows, blocked, q_map, active_quarantined)
 
-    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
+    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool, behavioral_fallback_pool=behav_pool)
     # Preserva escadas manuais salvas em nexusmind-routing-policy.json
     manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
     if isinstance(manual_ladders, dict):
@@ -2049,9 +2485,7 @@ def run_discover_and_eval(
         "models": all_rows,
     })
 
-    tmp_cp = cp_path.with_suffix(".json.tmp")
-    tmp_cp.write_text(json.dumps(cp_out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp_cp.replace(cp_path)
+    _write_control_plane_if_valid(cp_path, cp_out, reason_context="run_discover_and_eval")
 
     # Relatório detalhado por API para a aba Roteador Local
     approved_by_prov: dict[str, int] = {}
@@ -2207,7 +2641,8 @@ def qualify_single_model(
 
     if approved:
         clear_model_quarantine(mid, buzz_dir=bdir)
-    active_quarantined = get_active_quarantined_keys(scratch, now_ts)
+    q_map = load_quarantine(scratch, now_ts)
+    active_quarantined = {k for k, v in q_map.items() if float(v.get("untilTs") or 0) > now_ts}
     approved_all = [
         r for r in all_rows
         if r.get("evalApproved")
@@ -2217,8 +2652,9 @@ def qualify_single_model(
     ]
     auto_pool = [r for r in approved_all if r.get("policyState") == "auto" and r["model"].lower() != "gpt-6.1-terra"]
     vip_pool = [r for r in approved_all if r.get("policyState") == "vip"]
+    behav_pool = _collect_behavioral_fallback_pool(all_rows, blocked, q_map, active_quarantined)
 
-    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool)
+    tier_groups = _build_diverse_tier_ladders(auto_pool, vip_pool, behavioral_fallback_pool=behav_pool)
 
     # Preserva escadas manuais salvas em nexusmind-routing-policy.json no espelho do control-plane
     manual_ladders = pol_raw.get("manualTierLadders") if isinstance(pol_raw, dict) else None
@@ -2245,9 +2681,7 @@ def qualify_single_model(
         "models": all_rows,
     })
 
-    tmp_cp = cp_path.with_suffix(".json.tmp")
-    tmp_cp.write_text(json.dumps(cp_out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp_cp.replace(cp_path)
+    _write_control_plane_if_valid(cp_path, cp_out, reason_context=f"qualify_single_model:{mid}")
 
     # Atualiza contadores no router-discovery-report.json se existir
     if report_path.exists():
@@ -2303,7 +2737,14 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Ignora cache de 6h e retesta todos os candidatos")
     parser.add_argument("--workers", type=int, default=4, help="Concorrência máxima de sondas (default: 4)")
     parser.add_argument("--qualify-model", nargs=2, metavar=("MODEL", "PROVIDER"), help="Qualifica um único modelo para os Tiers")
+    parser.add_argument("--purge-stalled-quarantine", action="store_true", help="Remove entradas STALLED_THINKING puras da quarentena (dry-run por padrão)")
+    parser.add_argument("--apply", action="store_true", help="Aplica de fato a migração --purge-stalled-quarantine")
     args = parser.parse_args()
+
+    if args.purge_stalled_quarantine:
+        res = purge_stalled_thinking_quarantine(dry_run=not args.apply)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
 
     if args.qualify_model:
         res = qualify_single_model(args.qualify_model[0], args.qualify_model[1])

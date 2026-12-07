@@ -69,11 +69,22 @@ def _setup_fake_env(tmp_path: Path):
                 "evalScore": 89.2,
                 "tierScores": {"tier1_fast": 89.2, "geral": 89.2},
             },
+            {
+                "model": "grok-composer",
+                "provider": "nexusmind_grok",
+                "online": True,
+                "evalApproved": True,
+                "eligibleForAuto": True,
+                "policyState": "auto",
+                "evalScore": 87.5,
+                "tierScores": {"tier1_fast": 87.5, "geral": 87.5},
+            },
         ],
         "tierFallbackGroups": {
             "group/fast": [
                 {"model": "poolside/laguna-xs-2.1", "provider": "nexusmind_openai", "score": 90.8},
                 {"model": "gemini-2.5-flash", "provider": "nexusmind_antigravity", "score": 89.2},
+                {"model": "grok-composer", "provider": "nexusmind_grok", "score": 87.5},
             ]
         },
         "summary": {},
