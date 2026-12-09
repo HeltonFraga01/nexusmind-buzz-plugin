@@ -72,6 +72,20 @@ import {
   saveAutopilotConfig,
   scanLiveAgentErrors,
 } from "./services/agentic-failover";
+import {
+  NEXUSMIND_API_BASE_URL,
+  NEXUSMIND_MCP_ENDPOINT,
+  NEXUSMIND_CACHE_PREFIX,
+  isMcpToken,
+  unwrapApiEnvelope,
+  formatDataAge,
+  formatResourceStatusLabel,
+  createInitialResourceState,
+  createNexusMindApiClient,
+  type ResourceState,
+  type UserProfileDto,
+  type UserDashboardStatsDto,
+} from "./services/nexusmind-api";
 
 export {
   DECISION_CONTEXT_MAX_CHARS,
@@ -112,6 +126,15 @@ export {
   executeAgentFailover,
   formatFailoverErrorDisplay,
   scanLiveAgentErrors,
+  NEXUSMIND_API_BASE_URL,
+  NEXUSMIND_MCP_ENDPOINT,
+  NEXUSMIND_CACHE_PREFIX,
+  isMcpToken,
+  unwrapApiEnvelope,
+  formatDataAge,
+  formatResourceStatusLabel,
+  createInitialResourceState,
+  createNexusMindApiClient,
 };
 
 export const GOOSE_MAX_MODELS_PER_GROUP = 40;
@@ -481,8 +504,6 @@ export const CANONICAL_GROUPS = {
     defaultOut: 8192,
     accentColor: "#10a37f",
     logoKey: "openai",
-    modelsCount: 14,
-    telemetrySummary: "Hoje: 127.1M tokens • 1,232 reqs",
   },
   nexusmind_anthropic: {
     id: "nexusmind_anthropic",
@@ -495,8 +516,6 @@ export const CANONICAL_GROUPS = {
     defaultOut: 8192,
     accentColor: "#d97706",
     logoKey: "claude",
-    modelsCount: 18,
-    telemetrySummary: "Carregando dados...",
   },
   nexusmind_antigravity: {
     id: "nexusmind_antigravity",
@@ -509,8 +528,6 @@ export const CANONICAL_GROUPS = {
     defaultOut: 65536,
     accentColor: "#0284c7",
     logoKey: "gemini",
-    modelsCount: 66,
-    telemetrySummary: "Hoje: 150.2M tokens • 2,572 reqs",
   },
   nexusmind_grok: {
     id: "nexusmind_grok",
@@ -523,8 +540,6 @@ export const CANONICAL_GROUPS = {
     defaultOut: 8192,
     accentColor: "#a855f7",
     logoKey: "grok",
-    modelsCount: 14,
-    telemetrySummary: "Hoje: 1.2k tokens • 1 req",
   },
 };
 
@@ -795,31 +810,7 @@ export interface DashboardMetrics {
   }>;
 }
 
-// Canonical Fallback Data for HeltonFraga01
-const CANONICAL_PROFILE: UserProfileData = {
-  username: "HeltonFraga01",
-  email: "fraga450@gmail.com",
-  balance: 5413.56,
-  role: "admin",
-  status: "active",
-  allowedGroups: [1, 5, 7, 8, 10, 11, 13, 14, 15, 17, 18, 24, 25],
-  activeApiKeys: 4,
-};
-
-const CANONICAL_DASHBOARD: DashboardMetrics = {
-  today_tokens: 540091754,
-  today_requests: 8810,
-  today_cost: 86.22,
-  total_tokens: 50078702405,
-  total_requests: 606467,
-  total_cost: 10901.45,
-  by_platform: [
-    { platform: "openai", today_tokens: 127114006, today_requests: 1232, total_tokens: 4213537199, total_requests: 44029 },
-    { platform: "anthropic", today_tokens: 0, today_requests: 0, total_tokens: 4362622895, total_requests: 28503 },
-    { platform: "antigravity", today_tokens: 150191469, today_requests: 2572, total_tokens: 40577968698, total_requests: 519860 },
-    { platform: "grok", today_tokens: 1272, today_requests: 1, total_tokens: 10837914, total_requests: 242 },
-  ],
-};
+// T145: sem números fixos de perfil ou dashboard — toda telemetria vem da camada src/services/nexusmind-api.ts
 
 function formatTokens(n: number = 0): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
@@ -861,24 +852,15 @@ export function apply(ctx: Context) {
       }
     });
 
-    // Profile & Telemetry Dashboard State
-    const [profileData, setProfileData] = React.useState<UserProfileData>(() => {
-      try {
-        const s = localStorage.getItem("nexusmind_profile_cache");
-        return s ? JSON.parse(s) : CANONICAL_PROFILE;
-      } catch {
-        return CANONICAL_PROFILE;
-      }
-    });
-
-    const [dashboardMetrics, setDashboardMetrics] = React.useState<DashboardMetrics>(() => {
-      try {
-        const s = localStorage.getItem("nexusmind_metrics_cache");
-        return s ? JSON.parse(s) : CANONICAL_DASHBOARD;
-      } catch {
-        return CANONICAL_DASHBOARD;
-      }
-    });
+    // Profile & Telemetry Dashboard State (T145: honest ResourceState, zero números inventados)
+    const [profileState, setProfileState] = React.useState<ResourceState<UserProfileDto>>(() =>
+      createInitialResourceState<UserProfileDto>("/user/profile", "user_profile")
+    );
+    const [dashboardState, setDashboardState] = React.useState<ResourceState<UserDashboardStatsDto>>(() =>
+      createInitialResourceState<UserDashboardStatsDto>("/usage/dashboard/stats", "dashboard_stats")
+    );
+    const profileData = profileState.data;
+    const dashboardMetrics = dashboardState.data;
 
     // OAuth In-Flight Authorization Flow State
     const [authInFlight, setAuthInFlight] = React.useState(false);
@@ -1123,112 +1105,74 @@ export function apply(ctx: Context) {
       }, 2500);
     };
 
-    // Telemetry Loader (Live profile / dashboard)
+    // Telemetry Loader (T145: cliente tipado nexusmind-api, zero números fixos)
     const fetchTelemetry = async (tokenToUse: string) => {
-      const token = tokenToUse.trim();
-      if (!token) return;
+      let activeToken = tokenToUse.trim();
+      if (!activeToken || activeToken === "connected") return;
+
+      const runFetch = async (tok: string) => {
+        const client = createNexusMindApiClient(ctx as any, {
+          getToken: () => tok,
+          userAgent: "BuzzDesktop/2.3",
+        });
+        const [profRes, dashRes] = await Promise.all([
+          client.getUserProfile(),
+          client.getDashboardStats(),
+        ]);
+        return { profRes, dashRes };
+      };
 
       try {
-        // Try live profile
-        const profRes = await ctx.host.request({
-          url: "https://nexusmind.digital/api/v1/user/profile",
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "User-Agent": "BuzzDesktop/2.3",
-          },
-          timeoutMs: 8000,
-        });
+        let { profRes, dashRes } = await runFetch(activeToken);
 
-        let u: any = null;
-        if (profRes.status === 200) {
-          const body = JSON.parse(profRes.body);
-          u = body.data || body || {};
-        } else {
-          // Fallback para MCP JSON-RPC user_get_profile se o token tiver escopo MCP
-          try {
-            const mcpRes = await ctx.host.request({
-              url: "https://nexusmind.digital/api/v1/mcp",
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-                Accept: "application/json, text/event-stream",
-                "User-Agent": "BuzzDesktop/2.3",
-              },
-              body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: 1,
-                method: "tools/call",
-                params: { name: "user_get_profile", arguments: {} },
-              }),
-              timeoutMs: 8000,
-            });
-            if (mcpRes.status === 200 && mcpRes.body) {
-              const mcpData = JSON.parse(mcpRes.body);
-              const innerText = mcpData.result?.content?.[0]?.text;
-              if (innerText) {
-                const inner = JSON.parse(innerText);
-                u = inner.result?.data || inner.data || inner;
-              }
-            }
-          } catch {}
+        const got401 =
+          profRes.error?.http_status === 401 ||
+          dashRes.error?.http_status === 401;
+
+        if (got401) {
+          const renewed = await resolveLiveAccountToken(true).catch(() => null);
+          if (renewed && renewed !== activeToken) {
+            activeToken = renewed;
+            setMcpToken(renewed);
+            const retried = await runFetch(activeToken);
+            profRes = retried.profRes;
+            dashRes = retried.dashRes;
+          }
         }
 
-        if (u) {
-          const parsedBalance = typeof u.balance === "number" ? u.balance : (typeof u.quota === "number" ? u.quota : undefined);
-          const profile: UserProfileData = {
-            username: u.username || u.name || profileData.username,
-            email: u.email || profileData.email,
-            balance: parsedBalance,
-            role: u.role === 100 || u.role === "admin" ? "admin" : (u.role ? String(u.role) : "user"),
-            status: u.status || "active",
-            allowedGroups: u.allowed_groups || CANONICAL_PROFILE.allowedGroups,
-            activeApiKeys: typeof u.active_api_keys === "number" ? u.active_api_keys : 4,
-          };
-          setProfileData(profile);
-          localStorage.setItem("nexusmind_profile_cache", JSON.stringify(profile));
-        }
+        setProfileState(profRes);
+        setDashboardState(dashRes);
 
-        // Try live dashboard
-        const dashRes = await ctx.host.request({
-          url: "https://nexusmind.digital/api/v1/user/dashboard",
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "User-Agent": "BuzzDesktop/2.3",
-          },
-          timeoutMs: 8000,
-        });
-
-        if (dashRes.status === 200) {
-          const body = JSON.parse(dashRes.body);
-          const d = body.data || {};
-          const metrics: DashboardMetrics = {
-            today_tokens: d.today_tokens ?? 540091754,
-            today_requests: d.today_requests ?? 8810,
-            today_cost: d.today_cost ?? 86.22,
-            total_tokens: d.total_tokens ?? 50078702405,
-            total_requests: d.total_requests ?? 606467,
-            total_cost: d.total_actual_cost ?? 10901.45,
-            by_platform: d.by_platform || CANONICAL_DASHBOARD.by_platform,
-          };
-          setDashboardMetrics(metrics);
-          localStorage.setItem("nexusmind_metrics_cache", JSON.stringify(metrics));
-          // Persiste snapshot leve de telemetria ao vivo para o ecossistema (OrgFy / scripts)
+        // Persiste snapshot leve de telemetria SOMENTE quando ao vivo (nunca inventa número)
+        if (dashRes.status === "live" && dashRes.data) {
           try {
             if ((ctx.host as any)?.writeFile) {
               void (ctx.host as any).writeFile(
                 "~/.buzz/.scratch/nm_dashboard_live.json",
-                JSON.stringify({ fetched_at: new Date().toISOString(), ...metrics }, null, 2)
+                JSON.stringify(
+                  {
+                    fetched_at: dashRes.fetched_at || new Date().toISOString(),
+                    ...dashRes.data,
+                  },
+                  null,
+                  2
+                )
               );
             }
           } catch {}
         }
-      } catch {
-        // Fallback gracefully to canonical data so the dashboard never breaks
-        setProfileData(CANONICAL_PROFILE);
-        setDashboardMetrics(CANONICAL_DASHBOARD);
+      } catch (err: any) {
+        const msg = err?.message ? String(err.message) : "falha inesperada ao consultar telemetria";
+        setProfileState((prev) =>
+          prev.data && prev.fetched_at
+            ? { ...prev, status: "stale", error: { http_status: null, message: msg } }
+            : { status: "error", data: null, fetched_at: null, source: "none", route: "/user/profile", error: { http_status: null, message: msg } }
+        );
+        setDashboardState((prev) =>
+          prev.data && prev.fetched_at
+            ? { ...prev, status: "stale", error: { http_status: null, message: msg } }
+            : { status: "error", data: null, fetched_at: null, source: "none", route: "/usage/dashboard/stats", error: { http_status: null, message: msg } }
+        );
       }
     };
 
@@ -2306,7 +2250,11 @@ print("SYNC_SUCCESS")
               h(
                 "div",
                 { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                `${profileData.username} · $${(profileData.balance || 0).toFixed(2)} · ${models.length} modelos`
+                `${profileData?.username || profileData?.email || "Conta NexusMind"} · ${
+                  profileData && typeof profileData.balance === "number"
+                    ? `$${profileData.balance.toFixed(2)}${profileState.status === "stale" ? ` (${formatResourceStatusLabel(profileState)})` : ""}`
+                    : formatResourceStatusLabel(profileState)
+                } · ${models.length} modelos`
               )
             )
           ),
@@ -2615,11 +2563,24 @@ print("SYNC_SUCCESS")
                       fontSize: "12px",
                     },
                   },
-                  h("span", { style: { color: "var(--nm-fg-secondary)", fontWeight: 500 } }, profileData.username),
                   h(
                     "span",
-                    { className: "nm-mono nm-num", style: { color: "var(--nm-primary-text)", fontWeight: "600" } },
-                    `$${(profileData.balance || 0).toFixed(2)}`
+                    { style: { color: "var(--nm-fg-secondary)", fontWeight: 500 } },
+                    profileData?.username || profileData?.email || "Conta"
+                  ),
+                  h(
+                    "span",
+                    {
+                      className: "nm-mono nm-num",
+                      title: formatResourceStatusLabel(profileState),
+                      style: {
+                        color: profileState.status === "error" ? "var(--nm-danger, #ef4444)" : "var(--nm-primary-text)",
+                        fontWeight: "600",
+                      },
+                    },
+                    profileData && typeof profileData.balance === "number"
+                      ? `$${profileData.balance.toFixed(2)}`
+                      : formatResourceStatusLabel(profileState)
                   ),
                   h(
                     "button",
@@ -2746,8 +2707,24 @@ print("SYNC_SUCCESS")
                   "div",
                   { className: "nm-kpi-card" },
                   h("span", { className: "nm-kpi-label" }, "SALDO DISPONÍVEL"),
-                  h("div", { className: "nm-kpi-val" }, `$${(profileData.balance || 0).toFixed(2)}`),
-                  h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${profileData.username} · ${profileData.activeApiKeys || 4} chaves ativas`)
+                  h(
+                    "div",
+                    { className: "nm-kpi-val" },
+                    profileData && typeof profileData.balance === "number"
+                      ? `$${profileData.balance.toFixed(2)}`
+                      : "—"
+                  ),
+                  h(
+                    "div",
+                    { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                    profileData
+                      ? `${profileData.username || profileData.email || "Conta"}${
+                          typeof profileData.active_api_keys === "number"
+                            ? ` · ${profileData.active_api_keys} chaves ativas`
+                            : ""
+                        } · ${formatResourceStatusLabel(profileState)}`
+                      : formatResourceStatusLabel(profileState)
+                  )
                 ),
                 h(
                   "div",
@@ -2770,8 +2747,24 @@ print("SYNC_SUCCESS")
                   "div",
                   { className: "nm-kpi-card" },
                   h("span", { className: "nm-kpi-label" }, "CONSUMO HOJE"),
-                  h("div", { className: "nm-kpi-val" }, formatTokens(dashboardMetrics.today_tokens)),
-                  h("div", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${formatNumber(dashboardMetrics.today_requests)} reqs · $${(dashboardMetrics.today_cost || 0).toFixed(2)}`)
+                  h(
+                    "div",
+                    { className: "nm-kpi-val" },
+                    dashboardMetrics && typeof dashboardMetrics.today_tokens === "number"
+                      ? formatTokens(dashboardMetrics.today_tokens)
+                      : "—"
+                  ),
+                  h(
+                    "div",
+                    { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                    dashboardMetrics
+                      ? `${formatNumber(dashboardMetrics.today_requests)} reqs · $${(
+                          typeof dashboardMetrics.today_actual_cost === "number"
+                            ? dashboardMetrics.today_actual_cost
+                            : dashboardMetrics.today_cost
+                        ).toFixed(2)} · ${formatResourceStatusLabel(dashboardState)}`
+                      : formatResourceStatusLabel(dashboardState)
+                  )
                 ),
                 h(
                   "div",
@@ -2879,7 +2872,7 @@ print("SYNC_SUCCESS")
                       h(
                         "span",
                         { style: { color: "var(--text-secondary, #c7c7c7)", fontFamily: "monospace" } },
-                        `${groupCounts[pid] ?? group.modelsCount}`
+                        `${groupCounts[pid] ?? 0}`
                       )
                     )
                   )
@@ -3941,73 +3934,35 @@ print("SYNC_SUCCESS")
     }
 
     const queryQuota = async (tok: string) => {
-      // 1. Tenta user/profile primeiro (compatível com REST e harness de teste)
-      try {
-        const resProf = await hostGetJson("https://nexusmind.digital/api/v1/user/profile", tok, 8000);
-        if (resProf.status >= 200 && resProf.status < 300 && resProf.json) {
-          const u = resProf.json.data || resProf.json;
-          const rawBalance = typeof u?.balance === "number" ? u.balance : (typeof u?.quota === "number" ? u.quota : null);
-          return {
-            status: rawBalance !== null ? "active" : "partial",
-            source: "live_api",
-            httpStatus: resProf.status,
-            latencyMs: resProf.latencyMs,
-            balanceUsd: rawBalance,
-            currency: "USD",
-            accountHolder: u?.username || u?.name || null,
-            role: u?.role === 100 || u?.role === "admin" ? "admin" : (u?.role ?? null),
-          };
-        }
-      } catch {}
+      const t0 = performance.now();
+      const client = createNexusMindApiClient(ctx as any, {
+        getToken: () => tok,
+        storage: null,
+        userAgent: "BuzzDesktop/NexusMindPlugin",
+      });
+      const res = await client.getUserProfile();
+      const latencyMs = Math.round(performance.now() - t0);
 
-      // 2. Tenta MCP JSON-RPC user_get_profile (endpoint nativo de tokens OAuth MCP)
-      try {
-        const t0 = performance.now();
-        const mcpReq = await ctx.host.request({
-          url: "https://nexusmind.digital/api/v1/mcp",
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${tok}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-            "User-Agent": "BuzzDesktop/NexusMindPlugin",
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: { name: "user_get_profile", arguments: {} },
-          }),
-          timeoutMs: 8000,
-        });
-        const latencyMs = Math.round(performance.now() - t0);
+      if (res.status === "live" && res.data) {
+        const u = res.data;
+        const rawBalance = typeof u.balance === "number" ? u.balance : null;
+        return {
+          status: rawBalance !== null ? "active" : "partial",
+          source: res.source === "mcp" ? "live_mcp" : "live_api",
+          httpStatus: 200,
+          latencyMs,
+          balanceUsd: rawBalance,
+          currency: "USD",
+          accountHolder: u.username || u.email || null,
+          role: u.role || null,
+        };
+      }
 
-        if (mcpReq.status === 200 && mcpReq.body) {
-          const mcpData = JSON.parse(mcpReq.body);
-          const innerText = mcpData.result?.content?.[0]?.text;
-          if (innerText) {
-            const inner = JSON.parse(innerText);
-            const u = inner.result?.data || inner.data || inner;
-            const rawBalance = typeof u?.balance === "number" ? u.balance : (typeof u?.quota === "number" ? u.quota : null);
-            if (rawBalance !== null) {
-              return {
-                status: "active",
-                source: "live_api",
-                httpStatus: 200,
-                latencyMs,
-                balanceUsd: rawBalance,
-                currency: "USD",
-                accountHolder: u?.username || "HeltonFraga01",
-                role: u?.role === 100 || u?.role === "admin" ? "admin" : (u?.role ?? null),
-              };
-            }
-          }
-        } else if (mcpReq.status === 401) {
-          return { httpStatus: 401, status: "unauthorized" };
-        }
-      } catch {}
-
-      return null;
+      return {
+        status: res.error?.http_status === 401 ? "unauthorized" : "error",
+        httpStatus: res.error?.http_status ?? null,
+        error: res.error?.message || "Erro ao consultar perfil",
+      };
     };
 
     let result: any = await queryQuota(token);
@@ -4028,11 +3983,11 @@ print("SYNC_SUCCESS")
     return {
       status: "unavailable",
       source: "live_api_error",
-      httpStatus: result?.httpStatus || null,
+      httpStatus: result?.httpStatus ?? null,
       balanceUsd: null,
       currency: "USD",
       accountHolder: null,
-      error: "Sessão expirada ou sem permissão de leitura de saldo",
+      error: result?.error || "Sessão expirada ou sem permissão de leitura de saldo",
     };
   };
 

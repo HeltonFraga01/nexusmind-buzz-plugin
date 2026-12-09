@@ -6949,6 +6949,504 @@ const NEXUSMIND_THEME_CSS = `
 .nm-mono { font-family: var(--nm-font-mono); }
 .nm-num { font-variant-numeric: tabular-nums; }
 `;
+const NEXUSMIND_API_BASE_URL = "https://nexusmind.digital/api/v1";
+const NEXUSMIND_MCP_ENDPOINT = `${NEXUSMIND_API_BASE_URL}/mcp`;
+const NEXUSMIND_CACHE_PREFIX = "nm_api_cache_v2:";
+function isMcpToken(token) {
+  if (!token) return false;
+  const trimmed = token.trim();
+  return trimmed.startsWith("mcp_at_") || trimmed.startsWith("mcp_");
+}
+function buildQueryString(params) {
+  if (!params) return "";
+  const parts = [];
+  for (const [key, rawVal] of Object.entries(params)) {
+    if (rawVal === void 0 || rawVal === null || rawVal === "") continue;
+    if (Array.isArray(rawVal)) {
+      const cleaned = rawVal.filter((v) => v !== void 0 && v !== null && String(v) !== "");
+      if (cleaned.length === 0) continue;
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(cleaned.map(String).join(","))}`);
+    } else {
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(rawVal))}`);
+    }
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+function unwrapApiEnvelope(rawBody, httpStatus) {
+  let parsed;
+  try {
+    parsed = rawBody ? JSON.parse(rawBody) : null;
+  } catch {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: httpStatus >= 200 && httpStatus < 300 ? "Resposta JSON inválida da API" : `HTTP ${httpStatus}`
+      }
+    };
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    const msg = parsed && typeof parsed.message === "string" && parsed.message || (parsed == null ? void 0 : parsed.error) && typeof parsed.error.message === "string" && parsed.error.message || `HTTP ${httpStatus}`;
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: msg,
+        code: typeof (parsed == null ? void 0 : parsed.code) === "number" ? parsed.code : void 0
+      }
+    };
+  }
+  if (parsed && typeof parsed === "object" && "code" in parsed) {
+    const code = Number(parsed.code);
+    if (Number.isFinite(code) && code !== 0) {
+      return {
+        ok: false,
+        error: {
+          http_status: httpStatus,
+          code,
+          message: typeof parsed.message === "string" && parsed.message ? parsed.message : `Erro da API (code ${code})`
+        }
+      };
+    }
+    if ("data" in parsed) {
+      return { ok: true, data: parsed.data };
+    }
+  }
+  return { ok: true, data: parsed };
+}
+function parseMcpToolResponse(rawBody, httpStatus) {
+  var _a, _b, _c, _d, _e, _f, _g;
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: `MCP HTTP ${httpStatus}` }
+    };
+  }
+  let jsonPayloadText = rawBody.trim();
+  if (jsonPayloadText.startsWith("event:") || jsonPayloadText.startsWith("data:")) {
+    const dataLines = jsonPayloadText.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
+    if (dataLines.length > 0) {
+      jsonPayloadText = dataLines[dataLines.length - 1];
+    }
+  }
+  let rpc;
+  try {
+    rpc = JSON.parse(jsonPayloadText);
+  } catch {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: "Resposta MCP JSON inválida" }
+    };
+  }
+  if (rpc == null ? void 0 : rpc.error) {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        code: typeof rpc.error.code === "number" ? rpc.error.code : void 0,
+        message: rpc.error.message || "Erro JSON-RPC MCP"
+      }
+    };
+  }
+  if ((_a = rpc == null ? void 0 : rpc.result) == null ? void 0 : _a.isError) {
+    const errText = ((_d = (_c = (_b = rpc.result) == null ? void 0 : _b.content) == null ? void 0 : _c[0]) == null ? void 0 : _d.text) || "MCP tool retornou isError";
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: String(errText) }
+    };
+  }
+  const innerText = (_g = (_f = (_e = rpc == null ? void 0 : rpc.result) == null ? void 0 : _e.content) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
+  if (typeof innerText === "string" && innerText.trim()) {
+    try {
+      const inner = JSON.parse(innerText);
+      if (inner && typeof inner === "object") {
+        if ("result" in inner && inner.result && typeof inner.result === "object" && "data" in inner.result) {
+          return { ok: true, data: inner.result.data };
+        }
+        if ("code" in inner && Number(inner.code) !== 0) {
+          return {
+            ok: false,
+            error: {
+              http_status: httpStatus,
+              code: Number(inner.code),
+              message: inner.message || `MCP erro code ${inner.code}`
+            }
+          };
+        }
+        if ("data" in inner) {
+          return { ok: true, data: inner.data };
+        }
+        return { ok: true, data: inner };
+      }
+    } catch {
+      return {
+        ok: false,
+        error: { http_status: httpStatus, message: "Conteúdo interno MCP inválido" }
+      };
+    }
+  }
+  if ((rpc == null ? void 0 : rpc.result) && typeof rpc.result === "object" && "structuredContent" in rpc.result) {
+    const sc = rpc.result.structuredContent;
+    if (sc && typeof sc === "object" && "data" in sc) {
+      return { ok: true, data: sc.data };
+    }
+    return { ok: true, data: sc };
+  }
+  return {
+    ok: false,
+    error: { http_status: httpStatus, message: "Resposta MCP sem payload" }
+  };
+}
+function formatDataAge(fetchedAt, nowMs = Date.now()) {
+  if (!fetchedAt) return "sem data";
+  const parsed = Date.parse(fetchedAt);
+  if (!Number.isFinite(parsed)) return "sem data";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
+  if (diffSec < 45) return "agora";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `há ${diffHours} h`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `há ${diffDays} d`;
+}
+function formatResourceStatusLabel(state, nowMs = Date.now()) {
+  var _a, _b, _c;
+  if (state.status === "live") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const via = state.source === "mcp" ? "MCP" : "ao vivo";
+    return age === "agora" ? `${via} · agora` : `${via} · ${age}`;
+  }
+  if (state.status === "stale") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const httpHint = ((_a = state.error) == null ? void 0 : _a.http_status) ? ` · HTTP ${state.error.http_status}` : "";
+    return age === "agora" ? `desatualizado${httpHint}` : `desatualizado ${age}${httpHint}`;
+  }
+  if (state.status === "empty") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    return age === "agora" ? "sem registros · agora" : `sem registros · ${age}`;
+  }
+  if ((_b = state.error) == null ? void 0 : _b.http_status) {
+    return `erro HTTP ${state.error.http_status}`;
+  }
+  return ((_c = state.error) == null ? void 0 : _c.message) ? `erro: ${state.error.message}` : "indisponível";
+}
+function createInitialResourceState(route, cacheKey, storage) {
+  const store = resolveStorage(storage);
+  if (cacheKey && store) {
+    const cached = readCacheEntry(store, cacheKey);
+    if (cached) {
+      return {
+        status: "stale",
+        data: cached.data,
+        fetched_at: cached.fetched_at,
+        source: "cache",
+        route
+      };
+    }
+  }
+  return {
+    status: "empty",
+    data: null,
+    fetched_at: null,
+    source: "none",
+    route
+  };
+}
+function resolveStorage(explicit) {
+  if (explicit !== void 0) return explicit;
+  try {
+    if (typeof localStorage !== "undefined") return localStorage;
+  } catch {
+  }
+  return null;
+}
+function readCacheEntry(storage, cacheKey) {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+function writeCacheEntry(storage, cacheKey, entry) {
+  if (!storage) return;
+  try {
+    storage.setItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
+  } catch {
+  }
+}
+function createNexusMindApiClient(ctx, options) {
+  const baseUrl = (options.baseUrl || NEXUSMIND_API_BASE_URL).replace(/\/+$/, "");
+  const mcpUrl = options.mcpUrl || `${baseUrl}/mcp`;
+  const timeoutMs = options.timeoutMs ?? 1e4;
+  const nowFn = options.now || (() => /* @__PURE__ */ new Date());
+  const userAgent = options.userAgent || "BuzzDesktop/NexusMindPlugin-v2";
+  const storage = resolveStorage(options.storage);
+  async function requestResource(params) {
+    var _a;
+    const qs = buildQueryString(params.query);
+    const route = `${params.path}${qs}`;
+    const fullUrl = `${baseUrl}${route}`;
+    const cached = readCacheEntry(storage, params.cacheKey);
+    const buildFailureState = (error) => {
+      if (cached) {
+        return {
+          status: "stale",
+          data: cached.data,
+          fetched_at: cached.fetched_at,
+          source: "cache",
+          route,
+          error
+        };
+      }
+      return {
+        status: "error",
+        data: null,
+        fetched_at: null,
+        source: "none",
+        route,
+        error
+      };
+    };
+    const buildSuccessState = (data, source) => {
+      const fetched_at = nowFn().toISOString();
+      writeCacheEntry(storage, params.cacheKey, { data, fetched_at, source });
+      const empty = data === null || data === void 0 || (params.isEmpty ? params.isEmpty(data) : false);
+      return {
+        status: empty ? "empty" : "live",
+        data,
+        fetched_at,
+        source,
+        route
+      };
+    };
+    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
+      return buildFailureState({ http_status: null, message: "ctx.host.request indisponível" });
+    }
+    const rawToken = await options.getToken();
+    const token = typeof rawToken === "string" ? rawToken.trim() : "";
+    if (!token) {
+      return buildFailureState({ http_status: 401, message: "Token de autenticação ausente" });
+    }
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "User-Agent": userAgent
+    };
+    let serializedBody;
+    if (params.method === "POST" && params.body !== void 0) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(params.body);
+    }
+    let restError = null;
+    try {
+      const res = await ctx.host.request({
+        url: fullUrl,
+        method: params.method,
+        headers,
+        body: serializedBody,
+        timeoutMs
+      });
+      const unwrapped = unwrapApiEnvelope(res.body, res.status);
+      if (unwrapped.ok) {
+        return buildSuccessState(unwrapped.data, "rest");
+      }
+      restError = unwrapped.error;
+    } catch (err) {
+      restError = {
+        http_status: null,
+        message: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar NexusMind"
+      };
+    }
+    const shouldTryMcp = Boolean(params.mcpFallback) && (restError.http_status === 401 || restError.http_status === 403) && isMcpToken(token);
+    if (shouldTryMcp && params.mcpFallback) {
+      try {
+        const mcpArgs = params.mcpFallback.buildArguments ? params.mcpFallback.buildArguments() : {};
+        const mcpRes = await ctx.host.request({
+          url: mcpUrl,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "User-Agent": userAgent
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: params.mcpFallback.toolName,
+              arguments: mcpArgs
+            }
+          }),
+          timeoutMs
+        });
+        const parsedMcp = parseMcpToolResponse(mcpRes.body, mcpRes.status);
+        if (parsedMcp.ok) {
+          return buildSuccessState(parsedMcp.data, "mcp");
+        }
+        return buildFailureState(parsedMcp.error);
+      } catch (err) {
+        return buildFailureState({
+          http_status: restError.http_status,
+          message: (err == null ? void 0 : err.message) ? String(err.message) : restError.message
+        });
+      }
+    }
+    return buildFailureState(restError);
+  }
+  return {
+    getUserProfile() {
+      return requestResource({
+        method: "GET",
+        path: "/user/profile",
+        cacheKey: "user_profile",
+        mcpFallback: { toolName: "user_get_profile" }
+      });
+    },
+    getWalletBalance() {
+      return requestResource({
+        method: "GET",
+        path: "/wallet/balance",
+        cacheKey: "wallet_balance"
+      });
+    },
+    getPlatformQuotas() {
+      return requestResource({
+        method: "GET",
+        path: "/user/platform-quotas",
+        cacheKey: "user_platform_quotas",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.platform_quotas) || d.platform_quotas.length === 0
+      });
+    },
+    getDashboardSnapshotV2(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/snapshot-v2",
+        query: params,
+        cacheKey: `dashboard_snapshot_v2:${qs || "default"}`
+      });
+    },
+    getDashboardStats() {
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/stats",
+        cacheKey: "dashboard_stats",
+        mcpFallback: { toolName: "user_get_dashboard" }
+      });
+    },
+    getDashboardTrend(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/trend",
+        query: params,
+        cacheKey: `dashboard_trend:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.trend) || d.trend.length === 0
+      });
+    },
+    getDashboardModels(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/models",
+        query: params,
+        cacheKey: `dashboard_models:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0
+      });
+    },
+    getUsageStats(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/stats",
+        query: params,
+        cacheKey: `usage_stats:${qs || "default"}`,
+        mcpFallback: {
+          toolName: "user_get_usage_stats",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsage(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage",
+        query: params,
+        cacheKey: `usage_list:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0,
+        mcpFallback: {
+          toolName: "user_list_usage",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsageErrors(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/errors",
+        query: params,
+        cacheKey: `usage_errors:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    listApiKeys(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/keys",
+        query: params,
+        cacheKey: `api_keys:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    getApiKeysUsage(apiKeyIds) {
+      const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
+      return requestResource({
+        method: "POST",
+        path: "/usage/dashboard/api-keys-usage",
+        body: { api_key_ids: apiKeyIds },
+        cacheKey: `api_keys_usage:${sortedIds.join(",") || "empty"}`,
+        isEmpty: (d) => !(d == null ? void 0 : d.stats) || Object.keys(d.stats).length === 0
+      });
+    },
+    listAvailableChannels() {
+      return requestResource({
+        method: "GET",
+        path: "/channels/available",
+        cacheKey: "channels_available",
+        isEmpty: (d) => !Array.isArray(d) || d.length === 0
+      });
+    },
+    getSubscriptionsSummary() {
+      return requestResource({
+        method: "GET",
+        path: "/subscriptions/summary",
+        cacheKey: "subscriptions_summary",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.subscriptions) || d.subscriptions.length === 0
+      });
+    },
+    getChannelMonitorV2Snapshot(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/channel-monitor-v2/snapshot",
+        query: params,
+        cacheKey: `channel_monitor_v2_snapshot:${qs || "default"}`
+      });
+    }
+  };
+}
 const GOOSE_MAX_MODELS_PER_GROUP = 40;
 function selectTopGooseModelsByGroup(params) {
   var _a;
@@ -7309,9 +7807,7 @@ const CANONICAL_GROUPS = {
     defaultCtx: 131072,
     defaultOut: 8192,
     accentColor: "#10a37f",
-    logoKey: "openai",
-    modelsCount: 14,
-    telemetrySummary: "Hoje: 127.1M tokens • 1,232 reqs"
+    logoKey: "openai"
   },
   nexusmind_anthropic: {
     id: "nexusmind_anthropic",
@@ -7323,9 +7819,7 @@ const CANONICAL_GROUPS = {
     defaultCtx: 2e5,
     defaultOut: 8192,
     accentColor: "#d97706",
-    logoKey: "claude",
-    modelsCount: 18,
-    telemetrySummary: "Carregando dados..."
+    logoKey: "claude"
   },
   nexusmind_antigravity: {
     id: "nexusmind_antigravity",
@@ -7337,9 +7831,7 @@ const CANONICAL_GROUPS = {
     defaultCtx: 1048576,
     defaultOut: 65536,
     accentColor: "#0284c7",
-    logoKey: "gemini",
-    modelsCount: 66,
-    telemetrySummary: "Hoje: 150.2M tokens • 2,572 reqs"
+    logoKey: "gemini"
   },
   nexusmind_grok: {
     id: "nexusmind_grok",
@@ -7351,9 +7843,7 @@ const CANONICAL_GROUPS = {
     defaultCtx: 131072,
     defaultOut: 8192,
     accentColor: "#a855f7",
-    logoKey: "grok",
-    modelsCount: 14,
-    telemetrySummary: "Hoje: 1.2k tokens • 1 req"
+    logoKey: "grok"
   }
 };
 const NEXUSMIND_AUTH_JSON_PATHS = [
@@ -7536,29 +8026,6 @@ const OFFICIAL_ENDPOINTS = [
     desc: "Bridge Vertex AI de alta performance para Claude e Gemini"
   }
 ];
-const CANONICAL_PROFILE = {
-  username: "HeltonFraga01",
-  email: "fraga450@gmail.com",
-  balance: 5413.56,
-  role: "admin",
-  status: "active",
-  allowedGroups: [1, 5, 7, 8, 10, 11, 13, 14, 15, 17, 18, 24, 25],
-  activeApiKeys: 4
-};
-const CANONICAL_DASHBOARD = {
-  today_tokens: 540091754,
-  today_requests: 8810,
-  today_cost: 86.22,
-  total_tokens: 50078702405,
-  total_requests: 606467,
-  total_cost: 10901.45,
-  by_platform: [
-    { platform: "openai", today_tokens: 127114006, today_requests: 1232, total_tokens: 4213537199, total_requests: 44029 },
-    { platform: "anthropic", today_tokens: 0, today_requests: 0, total_tokens: 4362622895, total_requests: 28503 },
-    { platform: "antigravity", today_tokens: 150191469, today_requests: 2572, total_tokens: 40577968698, total_requests: 519860 },
-    { platform: "grok", today_tokens: 1272, today_requests: 1, total_tokens: 10837914, total_requests: 242 }
-  ]
-};
 function formatTokens(n = 0) {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
@@ -7591,22 +8058,14 @@ function apply(ctx) {
         return true;
       }
     });
-    const [profileData, setProfileData] = React.useState(() => {
-      try {
-        const s = localStorage.getItem("nexusmind_profile_cache");
-        return s ? JSON.parse(s) : CANONICAL_PROFILE;
-      } catch {
-        return CANONICAL_PROFILE;
-      }
-    });
-    const [dashboardMetrics, setDashboardMetrics] = React.useState(() => {
-      try {
-        const s = localStorage.getItem("nexusmind_metrics_cache");
-        return s ? JSON.parse(s) : CANONICAL_DASHBOARD;
-      } catch {
-        return CANONICAL_DASHBOARD;
-      }
-    });
+    const [profileState, setProfileState] = React.useState(
+      () => createInitialResourceState("/user/profile", "user_profile")
+    );
+    const [dashboardState, setDashboardState] = React.useState(
+      () => createInitialResourceState("/usage/dashboard/stats", "dashboard_stats")
+    );
+    const profileData = profileState.data;
+    const dashboardMetrics = dashboardState.data;
     const [authInFlight, setAuthInFlight] = React.useState(false);
     const [generatedAuthUrl, setGeneratedAuthUrl] = React.useState("");
     const [manualKeyInput, setManualKeyInput] = React.useState("");
@@ -7806,103 +8265,61 @@ function apply(ctx) {
       }, 2500);
     };
     const fetchTelemetry = async (tokenToUse) => {
-      var _a2, _b2, _c2, _d, _e;
-      const token = tokenToUse.trim();
-      if (!token) return;
-      try {
-        const profRes = await ctx.host.request({
-          url: "https://nexusmind.digital/api/v1/user/profile",
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "User-Agent": "BuzzDesktop/2.3"
-          },
-          timeoutMs: 8e3
+      var _a2, _b2, _c2;
+      let activeToken = tokenToUse.trim();
+      if (!activeToken || activeToken === "connected") return;
+      const runFetch = async (tok) => {
+        const client = createNexusMindApiClient(ctx, {
+          getToken: () => tok,
+          userAgent: "BuzzDesktop/2.3"
         });
-        let u = null;
-        if (profRes.status === 200) {
-          const body = JSON.parse(profRes.body);
-          u = body.data || body || {};
-        } else {
-          try {
-            const mcpRes = await ctx.host.request({
-              url: "https://nexusmind.digital/api/v1/mcp",
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-                Accept: "application/json, text/event-stream",
-                "User-Agent": "BuzzDesktop/2.3"
-              },
-              body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: 1,
-                method: "tools/call",
-                params: { name: "user_get_profile", arguments: {} }
-              }),
-              timeoutMs: 8e3
-            });
-            if (mcpRes.status === 200 && mcpRes.body) {
-              const mcpData = JSON.parse(mcpRes.body);
-              const innerText = (_c2 = (_b2 = (_a2 = mcpData.result) == null ? void 0 : _a2.content) == null ? void 0 : _b2[0]) == null ? void 0 : _c2.text;
-              if (innerText) {
-                const inner = JSON.parse(innerText);
-                u = ((_d = inner.result) == null ? void 0 : _d.data) || inner.data || inner;
-              }
-            }
-          } catch {
+        const [profRes, dashRes] = await Promise.all([
+          client.getUserProfile(),
+          client.getDashboardStats()
+        ]);
+        return { profRes, dashRes };
+      };
+      try {
+        let { profRes, dashRes } = await runFetch(activeToken);
+        const got401 = ((_a2 = profRes.error) == null ? void 0 : _a2.http_status) === 401 || ((_b2 = dashRes.error) == null ? void 0 : _b2.http_status) === 401;
+        if (got401) {
+          const renewed = await resolveLiveAccountToken(true).catch(() => null);
+          if (renewed && renewed !== activeToken) {
+            activeToken = renewed;
+            setMcpToken(renewed);
+            const retried = await runFetch(activeToken);
+            profRes = retried.profRes;
+            dashRes = retried.dashRes;
           }
         }
-        if (u) {
-          const parsedBalance = typeof u.balance === "number" ? u.balance : typeof u.quota === "number" ? u.quota : void 0;
-          const profile = {
-            username: u.username || u.name || profileData.username,
-            email: u.email || profileData.email,
-            balance: parsedBalance,
-            role: u.role === 100 || u.role === "admin" ? "admin" : u.role ? String(u.role) : "user",
-            status: u.status || "active",
-            allowedGroups: u.allowed_groups || CANONICAL_PROFILE.allowedGroups,
-            activeApiKeys: typeof u.active_api_keys === "number" ? u.active_api_keys : 4
-          };
-          setProfileData(profile);
-          localStorage.setItem("nexusmind_profile_cache", JSON.stringify(profile));
-        }
-        const dashRes = await ctx.host.request({
-          url: "https://nexusmind.digital/api/v1/user/dashboard",
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "User-Agent": "BuzzDesktop/2.3"
-          },
-          timeoutMs: 8e3
-        });
-        if (dashRes.status === 200) {
-          const body = JSON.parse(dashRes.body);
-          const d = body.data || {};
-          const metrics = {
-            today_tokens: d.today_tokens ?? 540091754,
-            today_requests: d.today_requests ?? 8810,
-            today_cost: d.today_cost ?? 86.22,
-            total_tokens: d.total_tokens ?? 50078702405,
-            total_requests: d.total_requests ?? 606467,
-            total_cost: d.total_actual_cost ?? 10901.45,
-            by_platform: d.by_platform || CANONICAL_DASHBOARD.by_platform
-          };
-          setDashboardMetrics(metrics);
-          localStorage.setItem("nexusmind_metrics_cache", JSON.stringify(metrics));
+        setProfileState(profRes);
+        setDashboardState(dashRes);
+        if (dashRes.status === "live" && dashRes.data) {
           try {
-            if ((_e = ctx.host) == null ? void 0 : _e.writeFile) {
+            if ((_c2 = ctx.host) == null ? void 0 : _c2.writeFile) {
               void ctx.host.writeFile(
                 "~/.buzz/.scratch/nm_dashboard_live.json",
-                JSON.stringify({ fetched_at: (/* @__PURE__ */ new Date()).toISOString(), ...metrics }, null, 2)
+                JSON.stringify(
+                  {
+                    fetched_at: dashRes.fetched_at || (/* @__PURE__ */ new Date()).toISOString(),
+                    ...dashRes.data
+                  },
+                  null,
+                  2
+                )
               );
             }
           } catch {
           }
         }
-      } catch {
-        setProfileData(CANONICAL_PROFILE);
-        setDashboardMetrics(CANONICAL_DASHBOARD);
+      } catch (err) {
+        const msg = (err == null ? void 0 : err.message) ? String(err.message) : "falha inesperada ao consultar telemetria";
+        setProfileState(
+          (prev) => prev.data && prev.fetched_at ? { ...prev, status: "stale", error: { http_status: null, message: msg } } : { status: "error", data: null, fetched_at: null, source: "none", route: "/user/profile", error: { http_status: null, message: msg } }
+        );
+        setDashboardState(
+          (prev) => prev.data && prev.fetched_at ? { ...prev, status: "stale", error: { http_status: null, message: msg } } : { status: "error", data: null, fetched_at: null, source: "none", route: "/usage/dashboard/stats", error: { http_status: null, message: msg } }
+        );
       }
     };
     React.useEffect(() => {
@@ -8875,7 +9292,7 @@ print("SYNC_SUCCESS")
               h(
                 "div",
                 { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                `${profileData.username} · $${(profileData.balance || 0).toFixed(2)} · ${models.length} modelos`
+                `${(profileData == null ? void 0 : profileData.username) || (profileData == null ? void 0 : profileData.email) || "Conta NexusMind"} · ${profileData && typeof profileData.balance === "number" ? `$${profileData.balance.toFixed(2)}${profileState.status === "stale" ? ` (${formatResourceStatusLabel(profileState)})` : ""}` : formatResourceStatusLabel(profileState)} · ${models.length} modelos`
               )
             )
           ),
@@ -9169,11 +9586,22 @@ print("SYNC_SUCCESS")
                   fontSize: "12px"
                 }
               },
-              h("span", { style: { color: "var(--nm-fg-secondary)", fontWeight: 500 } }, profileData.username),
               h(
                 "span",
-                { className: "nm-mono nm-num", style: { color: "var(--nm-primary-text)", fontWeight: "600" } },
-                `$${(profileData.balance || 0).toFixed(2)}`
+                { style: { color: "var(--nm-fg-secondary)", fontWeight: 500 } },
+                (profileData == null ? void 0 : profileData.username) || (profileData == null ? void 0 : profileData.email) || "Conta"
+              ),
+              h(
+                "span",
+                {
+                  className: "nm-mono nm-num",
+                  title: formatResourceStatusLabel(profileState),
+                  style: {
+                    color: profileState.status === "error" ? "var(--nm-danger, #ef4444)" : "var(--nm-primary-text)",
+                    fontWeight: "600"
+                  }
+                },
+                profileData && typeof profileData.balance === "number" ? `$${profileData.balance.toFixed(2)}` : formatResourceStatusLabel(profileState)
               ),
               h(
                 "button",
@@ -9278,8 +9706,16 @@ print("SYNC_SUCCESS")
                 "div",
                 { className: "nm-kpi-card" },
                 h("span", { className: "nm-kpi-label" }, "SALDO DISPONÍVEL"),
-                h("div", { className: "nm-kpi-val" }, `$${(profileData.balance || 0).toFixed(2)}`),
-                h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${profileData.username} · ${profileData.activeApiKeys || 4} chaves ativas`)
+                h(
+                  "div",
+                  { className: "nm-kpi-val" },
+                  profileData && typeof profileData.balance === "number" ? `$${profileData.balance.toFixed(2)}` : "—"
+                ),
+                h(
+                  "div",
+                  { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                  profileData ? `${profileData.username || profileData.email || "Conta"}${typeof profileData.active_api_keys === "number" ? ` · ${profileData.active_api_keys} chaves ativas` : ""} · ${formatResourceStatusLabel(profileState)}` : formatResourceStatusLabel(profileState)
+                )
               ),
               h(
                 "div",
@@ -9302,8 +9738,16 @@ print("SYNC_SUCCESS")
                 "div",
                 { className: "nm-kpi-card" },
                 h("span", { className: "nm-kpi-label" }, "CONSUMO HOJE"),
-                h("div", { className: "nm-kpi-val" }, formatTokens(dashboardMetrics.today_tokens)),
-                h("div", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${formatNumber(dashboardMetrics.today_requests)} reqs · $${(dashboardMetrics.today_cost || 0).toFixed(2)}`)
+                h(
+                  "div",
+                  { className: "nm-kpi-val" },
+                  dashboardMetrics && typeof dashboardMetrics.today_tokens === "number" ? formatTokens(dashboardMetrics.today_tokens) : "—"
+                ),
+                h(
+                  "div",
+                  { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                  dashboardMetrics ? `${formatNumber(dashboardMetrics.today_requests)} reqs · $${(typeof dashboardMetrics.today_actual_cost === "number" ? dashboardMetrics.today_actual_cost : dashboardMetrics.today_cost).toFixed(2)} · ${formatResourceStatusLabel(dashboardState)}` : formatResourceStatusLabel(dashboardState)
+                )
               ),
               h(
                 "div",
@@ -9409,7 +9853,7 @@ print("SYNC_SUCCESS")
                   h(
                     "span",
                     { style: { color: "var(--text-secondary, #c7c7c7)", fontFamily: "monospace" } },
-                    `${groupCounts[pid] ?? group.modelsCount}`
+                    `${groupCounts[pid] ?? 0}`
                   )
                 )
               )
@@ -10371,71 +10815,34 @@ print("SYNC_SUCCESS")
       };
     }
     const queryQuota = async (tok) => {
-      var _a2, _b2, _c2, _d;
-      try {
-        const resProf = await hostGetJson("https://nexusmind.digital/api/v1/user/profile", tok, 8e3);
-        if (resProf.status >= 200 && resProf.status < 300 && resProf.json) {
-          const u = resProf.json.data || resProf.json;
-          const rawBalance = typeof (u == null ? void 0 : u.balance) === "number" ? u.balance : typeof (u == null ? void 0 : u.quota) === "number" ? u.quota : null;
-          return {
-            status: rawBalance !== null ? "active" : "partial",
-            source: "live_api",
-            httpStatus: resProf.status,
-            latencyMs: resProf.latencyMs,
-            balanceUsd: rawBalance,
-            currency: "USD",
-            accountHolder: (u == null ? void 0 : u.username) || (u == null ? void 0 : u.name) || null,
-            role: (u == null ? void 0 : u.role) === 100 || (u == null ? void 0 : u.role) === "admin" ? "admin" : (u == null ? void 0 : u.role) ?? null
-          };
-        }
-      } catch {
+      var _a2, _b2, _c2;
+      const t0 = performance.now();
+      const client = createNexusMindApiClient(ctx, {
+        getToken: () => tok,
+        storage: null,
+        userAgent: "BuzzDesktop/NexusMindPlugin"
+      });
+      const res = await client.getUserProfile();
+      const latencyMs = Math.round(performance.now() - t0);
+      if (res.status === "live" && res.data) {
+        const u = res.data;
+        const rawBalance = typeof u.balance === "number" ? u.balance : null;
+        return {
+          status: rawBalance !== null ? "active" : "partial",
+          source: res.source === "mcp" ? "live_mcp" : "live_api",
+          httpStatus: 200,
+          latencyMs,
+          balanceUsd: rawBalance,
+          currency: "USD",
+          accountHolder: u.username || u.email || null,
+          role: u.role || null
+        };
       }
-      try {
-        const t0 = performance.now();
-        const mcpReq = await ctx.host.request({
-          url: "https://nexusmind.digital/api/v1/mcp",
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${tok}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-            "User-Agent": "BuzzDesktop/NexusMindPlugin"
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: { name: "user_get_profile", arguments: {} }
-          }),
-          timeoutMs: 8e3
-        });
-        const latencyMs = Math.round(performance.now() - t0);
-        if (mcpReq.status === 200 && mcpReq.body) {
-          const mcpData = JSON.parse(mcpReq.body);
-          const innerText = (_c2 = (_b2 = (_a2 = mcpData.result) == null ? void 0 : _a2.content) == null ? void 0 : _b2[0]) == null ? void 0 : _c2.text;
-          if (innerText) {
-            const inner = JSON.parse(innerText);
-            const u = ((_d = inner.result) == null ? void 0 : _d.data) || inner.data || inner;
-            const rawBalance = typeof (u == null ? void 0 : u.balance) === "number" ? u.balance : typeof (u == null ? void 0 : u.quota) === "number" ? u.quota : null;
-            if (rawBalance !== null) {
-              return {
-                status: "active",
-                source: "live_api",
-                httpStatus: 200,
-                latencyMs,
-                balanceUsd: rawBalance,
-                currency: "USD",
-                accountHolder: (u == null ? void 0 : u.username) || "HeltonFraga01",
-                role: (u == null ? void 0 : u.role) === 100 || (u == null ? void 0 : u.role) === "admin" ? "admin" : (u == null ? void 0 : u.role) ?? null
-              };
-            }
-          }
-        } else if (mcpReq.status === 401) {
-          return { httpStatus: 401, status: "unauthorized" };
-        }
-      } catch {
-      }
-      return null;
+      return {
+        status: ((_a2 = res.error) == null ? void 0 : _a2.http_status) === 401 ? "unauthorized" : "error",
+        httpStatus: ((_b2 = res.error) == null ? void 0 : _b2.http_status) ?? null,
+        error: ((_c2 = res.error) == null ? void 0 : _c2.message) || "Erro ao consultar perfil"
+      };
     };
     let result = await queryQuota(token);
     if (!result || result.httpStatus === 401) {
@@ -10451,11 +10858,11 @@ print("SYNC_SUCCESS")
     return {
       status: "unavailable",
       source: "live_api_error",
-      httpStatus: (result == null ? void 0 : result.httpStatus) || null,
+      httpStatus: (result == null ? void 0 : result.httpStatus) ?? null,
       balanceUsd: null,
       currency: "USD",
       accountHolder: null,
-      error: "Sessão expirada ou sem permissão de leitura de saldo"
+      error: (result == null ? void 0 : result.error) || "Sessão expirada ou sem permissão de leitura de saldo"
     };
   };
   if ((_a = ctx.decisions) == null ? void 0 : _a.registerProvider) {
@@ -10950,7 +11357,10 @@ export {
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
   LOCAL_ROUTER_BASE_URL,
+  NEXUSMIND_API_BASE_URL,
   NEXUSMIND_AUTH_JSON_PATHS,
+  NEXUSMIND_CACHE_PREFIX,
+  NEXUSMIND_MCP_ENDPOINT,
   NEXUSMIND_THEME_CSS,
   OFFICIAL_ENDPOINTS,
   SESSION_FILE_PATHS,
@@ -10961,17 +11371,22 @@ export {
   applyVipLaddersToControlPlane,
   buildModelRankingSnapshot,
   classifyGatewayError,
+  createInitialResourceState,
+  createNexusMindApiClient,
   createNexusMindDecisionProvider,
   executeAgentFailover,
   extractHttpStatusFromText,
   extractVipLaddersFromControlPlane,
+  formatDataAge,
   formatFailoverErrorDisplay,
+  formatResourceStatusLabel,
   formatTelemetryErrorCause,
   getModelAccessMode,
   getModelGroups,
   hydrateCanonicalGroupKeys,
   inject,
   isLocalRouterTierModel,
+  isMcpToken,
   isVipAgent,
   loadGatewayUsageByModel,
   loadPersistedAccountToken,
@@ -10997,5 +11412,6 @@ export {
   setModelAccessMode,
   sliceDecisionContext,
   toggleVipAgent,
+  unwrapApiEnvelope,
   writePrivateSessionData
 };
