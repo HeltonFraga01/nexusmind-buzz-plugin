@@ -4256,6 +4256,79 @@ function getTodayDateKey(nowMs = Date.now()) {
   const d = new Date(nowMs);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
+function resolveLocalTimezone$1() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) return tz;
+  } catch {
+  }
+  return "UTC";
+}
+function buildDailyUsageCacheKey(day, scope = {}) {
+  const localTz = resolveLocalTimezone$1();
+  const normalizedTz = scope.timezone && scope.timezone !== localTz ? scope.timezone : "";
+  const scopeSuffix = [
+    scope.api_key_id ? `k${scope.api_key_id}` : "",
+    scope.group_id ? `g${scope.group_id}` : "",
+    scope.model ? `m${scope.model}` : "",
+    normalizedTz ? `tz${normalizedTz}` : ""
+  ].filter(Boolean).join("|");
+  return `${NEXUSMIND_MCP_DAY_CACHE_PREFIX}${scopeSuffix ? `${scopeSuffix}:` : ""}${day}`;
+}
+function readCachedDailyUsageCurve(storage, params) {
+  const store = storage !== void 0 ? storage : getDefaultStorage();
+  if (!store) return null;
+  const days = enumerateDateRange(params.start_date, params.end_date);
+  if (days.length === 0) return null;
+  const points = [];
+  let latestFetchedAt = null;
+  for (const day of days) {
+    const key = buildDailyUsageCacheKey(day, params);
+    const cached = readCache$1(store, key);
+    if (cached == null ? void 0 : cached.data) {
+      points.push(cached.data);
+      if (!latestFetchedAt || cached.fetched_at > latestFetchedAt) {
+        latestFetchedAt = cached.fetched_at;
+      }
+    }
+  }
+  if (points.length === 0 || !latestFetchedAt) return null;
+  return {
+    points,
+    fetched_at: latestFetchedAt,
+    hitCount: points.length,
+    totalDays: days.length,
+    complete: points.length === days.length
+  };
+}
+function seedCachedDailyUsageCurve(storage, points, scope = {}, fetchedAt = (/* @__PURE__ */ new Date()).toISOString(), route = "shared:daily_curve") {
+  const store = storage !== void 0 ? storage : getDefaultStorage();
+  if (!store || !Array.isArray(points)) return;
+  for (const point of points) {
+    const day = String((point == null ? void 0 : point.date) || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    const key = buildDailyUsageCacheKey(day, scope);
+    writeCache$1(store, key, {
+      fetched_at: fetchedAt,
+      data: { ...point, date: day },
+      route
+    });
+  }
+}
+function readSharedCacheJson(storage, cacheKey) {
+  const store = storage !== void 0 ? storage : getDefaultStorage();
+  if (!store) return null;
+  return readCache$1(store, `${NEXUSMIND_MCP_CACHE_PREFIX}${cacheKey}`);
+}
+function writeSharedCacheJson(storage, cacheKey, data, fetchedAt = (/* @__PURE__ */ new Date()).toISOString(), route = "shared:cache") {
+  const store = storage !== void 0 ? storage : getDefaultStorage();
+  if (!store) return;
+  writeCache$1(store, `${NEXUSMIND_MCP_CACHE_PREFIX}${cacheKey}`, {
+    fetched_at: fetchedAt,
+    data,
+    route
+  });
+}
 async function runWithConcurrencyLimit(items, limit, worker) {
   const safeLimit = Math.max(1, Math.floor(limit || 1));
   const results = new Array(items.length);
@@ -4549,7 +4622,7 @@ function createNexusMindMcpClient(ctx, options) {
       }
     }),
     /** 3. user_get_usage_stats (totais agregados para um intervalo start_date..end_date) */
-    getUsageStats: (params = {}, opts) => {
+    getUsageStats: async (params = {}, opts) => {
       const query = cleanQueryObject({
         api_key_id: params.api_key_id,
         group_id: params.group_id,
@@ -4560,12 +4633,33 @@ function createNexusMindMcpClient(ctx, options) {
         period: params.period,
         stream: params.stream
       });
-      const cacheSuffix = JSON.stringify(query);
+      const localTz = resolveLocalTimezone$1();
+      const cacheQuery = cleanQueryObject({
+        ...query,
+        timezone: params.timezone && params.timezone !== localTz ? params.timezone : void 0
+      });
+      const cacheKey = `usage_stats:${JSON.stringify(cacheQuery)}`;
+      const todayKey = params.todayDateKey || getTodayDateKey(nowFn());
+      const isClosedRange = Boolean(params.end_date && params.end_date < todayKey);
+      if (isClosedRange && !(opts == null ? void 0 : opts.bypassCache)) {
+        const cachedClosed = readCache$1(storage, `${NEXUSMIND_MCP_CACHE_PREFIX}${cacheKey}`);
+        if (cachedClosed == null ? void 0 : cachedClosed.data) {
+          const d = cachedClosed.data;
+          const empty = toFiniteNumber$1(d.total_requests) === 0 && toFiniteNumber$1(d.total_tokens) === 0 && toFiniteNumber$1(d.total_actual_cost) === 0;
+          return {
+            status: empty ? "empty" : "live",
+            data: d,
+            fetched_at: cachedClosed.fetched_at,
+            source: "cache",
+            route: "mcp:user_get_usage_stats"
+          };
+        }
+      }
       return callTool(
         "user_get_usage_stats",
         Object.keys(query).length > 0 ? { query } : {},
         {
-          cacheKey: `usage_stats:${cacheSuffix}`,
+          cacheKey,
           bypassCache: opts == null ? void 0 : opts.bypassCache,
           transform: (raw) => {
             const d = raw && typeof raw === "object" ? raw : {};
@@ -4706,12 +4800,6 @@ function createNexusMindMcpClient(ctx, options) {
         MCP_DEFAULT_MAX_CONCURRENCY,
         Math.max(1, Number(params.concurrency ?? MCP_DEFAULT_MAX_CONCURRENCY))
       );
-      const scopeSuffix = [
-        params.api_key_id ? `k${params.api_key_id}` : "",
-        params.group_id ? `g${params.group_id}` : "",
-        params.model ? `m${params.model}` : "",
-        params.timezone ? `tz${params.timezone}` : ""
-      ].filter(Boolean).join("|");
       let unauthorizedError = null;
       let anyLive = false;
       let anyCache = false;
@@ -4720,7 +4808,7 @@ function createNexusMindMcpClient(ctx, options) {
       const dayResults = await runWithConcurrencyLimit(days, concurrency, async (day) => {
         var _a, _b;
         const isClosedDay = day < todayKey;
-        const dayCacheKey = `${NEXUSMIND_MCP_DAY_CACHE_PREFIX}${scopeSuffix ? `${scopeSuffix}:` : ""}${day}`;
+        const dayCacheKey = buildDailyUsageCacheKey(day, params);
         if (isClosedDay && !params.bypassCache) {
           const cachedDay = readCache$1(storage, dayCacheKey);
           if (cachedDay == null ? void 0 : cachedDay.data) {
@@ -4845,84 +4933,111 @@ function createNexusMindMcpClient(ctx, options) {
      * Quando truncado pelo limite de páginas, expõe `notice: "amostra das últimas N requisições"`.
      */
     fetchPaginatedUsageLogs: async (params = {}, groupNameById = {}) => {
-      var _a, _b, _c, _d;
+      var _a, _b, _c, _d, _e, _f;
       const route = "mcp:user_list_usage(paginated)";
       const pageSize = Math.min(MCP_MAX_PAGE_SIZE, Math.max(1, Number(params.pageSize ?? MCP_MAX_PAGE_SIZE)));
       const maxPages = Math.max(1, Number(params.maxPages ?? MCP_DEFAULT_USAGE_MAX_PAGES));
+      const fetchOnePage = (page) => callTool(
+        "user_list_usage",
+        {
+          query: cleanQueryObject({
+            page,
+            page_size: pageSize,
+            start_date: params.start_date,
+            end_date: params.end_date,
+            timezone: params.timezone,
+            period: params.period,
+            api_key_id: params.api_key_id,
+            group_id: params.group_id,
+            model: params.model,
+            stream: params.stream
+          })
+        },
+        {
+          cacheKey: `usage_list_p${page}_${pageSize}_${params.start_date || ""}_${params.end_date || ""}_${params.model || ""}_${params.api_key_id || ""}_${params.group_id || ""}`,
+          bypassCache: params.bypassCache,
+          transform: (raw) => {
+            const items = Array.isArray(raw) ? raw : Array.isArray(raw == null ? void 0 : raw.items) ? raw.items : Array.isArray(raw == null ? void 0 : raw.data) ? raw.data : [];
+            const total = toFiniteNumber$1(raw == null ? void 0 : raw.total, items.length);
+            const pageSizeNum = toFiniteNumber$1(raw == null ? void 0 : raw.page_size, pageSize) || pageSize;
+            return {
+              items,
+              total,
+              page: toFiniteNumber$1(raw == null ? void 0 : raw.page, page),
+              page_size: pageSizeNum,
+              pages: (raw == null ? void 0 : raw.pages) !== void 0 ? toFiniteNumber$1(raw.pages) : Math.max(1, Math.ceil(total / pageSizeNum))
+            };
+          }
+        }
+      );
       const allItems = [];
       let totalReported = 0;
       let pagesFetched = 0;
       let truncated = false;
       let latestFetchedAt = null;
       let anyCache = false;
-      for (let page = 1; page <= maxPages; page++) {
-        const res = await callTool(
-          "user_list_usage",
-          {
-            query: cleanQueryObject({
-              page,
-              page_size: pageSize,
-              start_date: params.start_date,
-              end_date: params.end_date,
-              timezone: params.timezone,
-              period: params.period,
-              api_key_id: params.api_key_id,
-              group_id: params.group_id,
-              model: params.model,
-              stream: params.stream
-            })
-          },
-          {
-            cacheKey: `usage_list_p${page}_${pageSize}_${params.start_date || ""}_${params.end_date || ""}_${params.model || ""}_${params.api_key_id || ""}_${params.group_id || ""}`,
-            bypassCache: params.bypassCache,
-            transform: (raw) => {
-              const items = Array.isArray(raw) ? raw : Array.isArray(raw == null ? void 0 : raw.items) ? raw.items : Array.isArray(raw == null ? void 0 : raw.data) ? raw.data : [];
-              const total = toFiniteNumber$1(raw == null ? void 0 : raw.total, items.length);
-              const pageSizeNum = toFiniteNumber$1(raw == null ? void 0 : raw.page_size, pageSize) || pageSize;
-              return {
-                items,
-                total,
-                page: toFiniteNumber$1(raw == null ? void 0 : raw.page, page),
-                page_size: pageSizeNum,
-                pages: (raw == null ? void 0 : raw.pages) !== void 0 ? toFiniteNumber$1(raw.pages) : Math.max(1, Math.ceil(total / pageSizeNum))
-              };
+      const firstRes = await fetchOnePage(1);
+      if (firstRes.status === "error") {
+        return {
+          status: "error",
+          data: null,
+          fetched_at: null,
+          source: "none",
+          route,
+          error: firstRes.error
+        };
+      }
+      if (firstRes.status === "stale") anyCache = true;
+      if (firstRes.fetched_at) latestFetchedAt = firstRes.fetched_at;
+      const firstItems = Array.isArray((_a = firstRes.data) == null ? void 0 : _a.items) ? firstRes.data.items : [];
+      allItems.push(...firstItems);
+      pagesFetched = 1;
+      if (typeof ((_b = firstRes.data) == null ? void 0 : _b.total) === "number" && firstRes.data.total > totalReported) {
+        totalReported = firstRes.data.total;
+      }
+      const totalPagesKnown = typeof ((_c = firstRes.data) == null ? void 0 : _c.pages) === "number" && firstRes.data.pages > 0 ? firstRes.data.pages : totalReported > 0 ? Math.ceil(totalReported / pageSize) : null;
+      if (firstItems.length >= pageSize && maxPages > 1 && (totalPagesKnown === null || totalPagesKnown > 1)) {
+        const targetLastPage = totalPagesKnown !== null ? Math.min(maxPages, totalPagesKnown) : maxPages;
+        const remainingPages = [];
+        for (let p = 2; p <= targetLastPage; p++) remainingPages.push(p);
+        if (remainingPages.length > 0) {
+          const restResults = await runWithConcurrencyLimit(
+            remainingPages,
+            MCP_DEFAULT_MAX_CONCURRENCY,
+            (p) => fetchOnePage(p)
+          );
+          for (let i = 0; i < restResults.length; i++) {
+            const res = restResults[i];
+            if (res.status === "error") {
+              if (((_d = res.error) == null ? void 0 : _d.http_status) === 401) {
+                return {
+                  status: "error",
+                  data: null,
+                  fetched_at: null,
+                  source: "none",
+                  route,
+                  error: res.error
+                };
+              }
+              truncated = true;
+              break;
             }
-          }
-        );
-        if (res.status === "error") {
-          if (page === 1 || ((_a = res.error) == null ? void 0 : _a.http_status) === 401) {
-            return {
-              status: "error",
-              data: null,
-              fetched_at: null,
-              source: "none",
-              route,
-              error: res.error
-            };
-          }
-          truncated = true;
-          break;
-        }
-        if (res.status === "stale") anyCache = true;
-        if (res.fetched_at) latestFetchedAt = res.fetched_at;
-        const pageItems = Array.isArray((_b = res.data) == null ? void 0 : _b.items) ? res.data.items : [];
-        allItems.push(...pageItems);
-        pagesFetched = page;
-        if (typeof ((_c = res.data) == null ? void 0 : _c.total) === "number" && res.data.total > totalReported) {
-          totalReported = res.data.total;
-        }
-        const totalPagesKnown = typeof ((_d = res.data) == null ? void 0 : _d.pages) === "number" && res.data.pages > 0 ? res.data.pages : totalReported > 0 ? Math.ceil(totalReported / pageSize) : null;
-        if (pageItems.length < pageSize) {
-          break;
-        }
-        if (totalPagesKnown !== null && page >= totalPagesKnown) {
-          break;
-        }
-        if (page === maxPages) {
-          if (totalReported > allItems.length || totalPagesKnown !== null && totalPagesKnown > maxPages || pageItems.length === pageSize) {
-            truncated = true;
+            if (res.status === "stale") anyCache = true;
+            if (res.fetched_at && (!latestFetchedAt || res.fetched_at > latestFetchedAt)) {
+              latestFetchedAt = res.fetched_at;
+            }
+            const pageItems = Array.isArray((_e = res.data) == null ? void 0 : _e.items) ? res.data.items : [];
+            allItems.push(...pageItems);
+            pagesFetched += 1;
+            if (typeof ((_f = res.data) == null ? void 0 : _f.total) === "number" && res.data.total > totalReported) {
+              totalReported = res.data.total;
+            }
+            if (pageItems.length < pageSize) break;
           }
         }
+      }
+      if (totalReported > allItems.length || totalPagesKnown !== null && totalPagesKnown > maxPages || pagesFetched === maxPages && allItems.length >= maxPages * pageSize) {
+        truncated = true;
       }
       const finalTotal = Math.max(totalReported, allItems.length);
       if (finalTotal > allItems.length) {
@@ -11271,6 +11386,15 @@ function createTrendAreaChartComponent(React) {
     );
   };
 }
+const OVERVIEW_SNAPSHOT_CACHE_KEY = "overview_snapshot_v1";
+function readCachedOverviewSnapshot(storage) {
+  const cached = readSharedCacheJson(storage, OVERVIEW_SNAPSHOT_CACHE_KEY);
+  if (!(cached == null ? void 0 : cached.data)) return null;
+  return { snapshot: cached.data, fetched_at: cached.fetched_at };
+}
+function writeCachedOverviewSnapshot(storage, snapshot) {
+  writeSharedCacheJson(storage, OVERVIEW_SNAPSHOT_CACHE_KEY, snapshot, snapshot.generatedAt, "overview:snapshot");
+}
 const MONTHS_PT_BR = [
   "janeiro",
   "fevereiro",
@@ -12000,7 +12124,7 @@ async function loadOverviewDataViaMcp(ctx, opts, nowMs, todayDateKey, startDate3
       error: logsRes.error
     };
   }
-  return {
+  const snapshot = {
     generatedAt: new Date(nowMs).toISOString(),
     todayDateKey,
     balance: balanceBlock,
@@ -12010,6 +12134,8 @@ async function loadOverviewDataViaMcp(ctx, opts, nowMs, todayDateKey, startDate3
     health: healthBlock,
     agents: agentsBlock
   };
+  writeCachedOverviewSnapshot(opts.storage, snapshot);
+  return snapshot;
 }
 async function loadOverviewData(ctx, opts) {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
@@ -12128,6 +12254,15 @@ async function loadOverviewData(ctx, opts) {
   }
   const rawTrend = ((_e = snapshotRes.data) == null ? void 0 : _e.trend) && snapshotRes.data.trend.length > 0 ? snapshotRes.data.trend : ((_f = trendFallbackRes == null ? void 0 : trendFallbackRes.data) == null ? void 0 : _f.trend) ?? null;
   const trendSourceState = ((_g = snapshotRes.data) == null ? void 0 : _g.trend) && snapshotRes.data.trend.length > 0 ? snapshotRes : trendFallbackRes ?? snapshotRes;
+  if (Array.isArray(rawTrend) && rawTrend.length > 0) {
+    seedCachedDailyUsageCurve(
+      opts.storage,
+      rawTrend,
+      {},
+      trendSourceState.fetched_at || new Date(nowMs).toISOString(),
+      trendSourceState.route
+    );
+  }
   const normalizedTrend = normalizeTrendPoints(rawTrend, todayDateKey);
   const average7d = computeAverageDailySpend(normalizedTrend, todayDateKey, 7);
   const runway = computeBalanceRunway(
@@ -12266,7 +12401,7 @@ async function loadOverviewData(ctx, opts) {
       error: usageRes.error
     };
   }
-  return {
+  const snapshot = {
     generatedAt: new Date(nowMs).toISOString(),
     todayDateKey,
     balance: balanceBlock,
@@ -12276,6 +12411,8 @@ async function loadOverviewData(ctx, opts) {
     health: healthBlock,
     agents: agentsBlock
   };
+  writeCachedOverviewSnapshot(opts.storage, snapshot);
+  return snapshot;
 }
 const OVERVIEW_SEMANTIC_COLORS = Object.freeze({
   dark: { ok: "#4cc38a", warn: "#e0a43a", err: "#e5484d" },
@@ -15161,7 +15298,15 @@ function renderBarList(React, props) {
         h(
           "div",
           { className: "nm-bar-list-head" },
-          h("span", { className: "nm-bar-list-label" }, item.label),
+          h(
+            "span",
+            {
+              className: "nm-bar-list-label",
+              style: item.leading ? { display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 } : void 0
+            },
+            item.leading || null,
+            h("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, item.label)
+          ),
           h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
         ),
         h(
@@ -15193,6 +15338,439 @@ function renderBarList(React, props) {
       );
     })
   );
+}
+function resolveSeriesAccent(series) {
+  if (series.accentColor) return series.accentColor;
+  switch (series.tone) {
+    case "ok":
+      return "var(--nm-ok)";
+    case "warn":
+      return "var(--nm-warn)";
+    case "danger":
+      return "var(--nm-danger)";
+    case "info":
+      return "var(--nm-info)";
+    default:
+      return "var(--ov-accent, var(--affordance-accent-prominent, var(--nm-primary, AccentColor)))";
+  }
+}
+function resolveDeltaColor(tone) {
+  if (tone === "ok") return "var(--nm-ok)";
+  if (tone === "warn") return "var(--nm-warn)";
+  return "var(--ov-fg-ter, var(--nm-muted, var(--text-tertiary)))";
+}
+function createTrendMultiplesChartComponent(React) {
+  const h = React.createElement;
+  return function TrendMultiplesChart(props) {
+    var _a, _b;
+    const rawReactId = typeof React.useId === "function" ? React.useId() : "";
+    const seriesList = (props.series || []).filter(Boolean);
+    const points = (props.points || []).filter(Boolean);
+    const gradientIds = typeof React.useMemo === "function" ? React.useMemo(() => {
+      const map = {};
+      for (const s of seriesList) {
+        map[s.id] = nextTrendGradientId(`${rawReactId}-${s.id}`);
+      }
+      return map;
+    }, [seriesList.map((s) => s.id).join("|")]) : (() => {
+      const map = {};
+      for (const s of seriesList) {
+        map[s.id] = nextTrendGradientId(`${rawReactId}-${s.id}`);
+      }
+      return map;
+    })();
+    const [internalHoveredIdx, setInternalHoveredIdx] = React.useState(null);
+    const hoveredIdx = props.activeIndex !== void 0 ? props.activeIndex : internalHoveredIdx;
+    const setHoveredIdx = (next) => {
+      if (props.onActiveIndexChange) {
+        props.onActiveIndexChange(next);
+      }
+      if (props.activeIndex === void 0) {
+        setInternalHoveredIdx(next);
+      }
+    };
+    if (seriesList.length === 0 || points.length === 0) {
+      return h(
+        "div",
+        {
+          className: "ov-chart-empty",
+          "data-trend-multiples": "true",
+          "data-series-count": String(seriesList.length),
+          ...props.wrapperAttr || {}
+        },
+        props.emptyLabel || "Sem série temporal disponível para o período."
+      );
+    }
+    const width = Math.max(160, props.width ?? 680);
+    const rowHeight = Math.max(56, props.rowHeight ?? 74);
+    const padLeft = 6;
+    const padRight = 6;
+    const padTop = 10;
+    const padBottom = 10;
+    const innerW = width - padLeft - padRight;
+    const innerH = rowHeight - padTop - padBottom;
+    const panelBg = "var(--ov-bg-panel, var(--nm-card-bg, var(--bg-panel, Canvas)))";
+    const gridColor = "var(--ov-border, var(--nm-border, var(--border-primary)))";
+    const mutedColor = "var(--ov-fg-ter, var(--nm-muted, var(--text-tertiary)))";
+    const fgPrimary = "var(--ov-fg, var(--nm-fg, var(--text-primary)))";
+    const borderStrong = "var(--ov-border-strong, var(--nm-border-strong, var(--border-prominent)))";
+    const surfaceInset = "var(--ov-surface-inset, var(--nm-surface-inset, var(--surface-inset, Canvas)))";
+    const activePoint = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < points.length ? points[hoveredIdx] : null;
+    const firstLabel = ((_a = points[0]) == null ? void 0 : _a.label) || "";
+    const midLabel = points.length >= 3 ? ((_b = points[Math.floor(points.length / 2)]) == null ? void 0 : _b.label) || "" : "";
+    const lastDatum = points[points.length - 1];
+    const lastLabel = (lastDatum == null ? void 0 : lastDatum.isPartialToday) ? "hoje, parcial" : (lastDatum == null ? void 0 : lastDatum.label) || "";
+    const hitW = points.length > 1 ? innerW / (points.length - 1) : innerW;
+    return h(
+      "div",
+      {
+        className: "nm-trend-multiples",
+        "data-trend-multiples": "true",
+        "data-series-count": String(seriesList.length),
+        "data-active-index": hoveredIdx !== null ? String(hoveredIdx) : "",
+        role: "group",
+        "aria-label": props.ariaLabel || "Tendência em pequenos múltiplos sincronizados",
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          gap: "10px",
+          width: "100%",
+          minWidth: 0
+        },
+        onMouseLeave: () => setHoveredIdx(null),
+        ...props.wrapperAttr || {}
+      },
+      // Barra sincronizada de leitura do ponto focado/hover
+      activePoint && h(
+        "div",
+        {
+          className: "nm-trend-sync-readout",
+          "data-sync-readout": "true",
+          style: {
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            padding: "8px 12px",
+            borderRadius: "10px",
+            background: surfaceInset,
+            border: `1px solid ${borderStrong}`,
+            fontSize: "12px",
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h(
+          "span",
+          { style: { fontWeight: 600, color: fgPrimary } },
+          activePoint.tooltipTitle || (activePoint.isPartialToday ? `${activePoint.label} (hoje, parcial)` : activePoint.label)
+        ),
+        h(
+          "div",
+          {
+            style: {
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: "14px"
+            }
+          },
+          seriesList.map((s) => {
+            var _a2, _b2;
+            const rawVal = Number(((_a2 = activePoint.values) == null ? void 0 : _a2[s.id]) ?? 0);
+            const valText = ((_b2 = activePoint.formattedValues) == null ? void 0 : _b2[s.id]) ?? s.formatValue(Number.isFinite(rawVal) ? rawVal : 0);
+            const accent = resolveSeriesAccent(s);
+            return h(
+              "span",
+              {
+                key: s.id,
+                "data-sync-metric": s.id,
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  color: fgPrimary
+                }
+              },
+              h("span", {
+                "aria-hidden": "true",
+                style: {
+                  width: "8px",
+                  height: "8px",
+                  borderRadius: "999px",
+                  background: accent,
+                  display: "inline-block",
+                  flexShrink: 0
+                }
+              }),
+              h("span", { style: { color: mutedColor } }, s.label),
+              h("strong", { style: { fontWeight: 600 } }, valText)
+            );
+          })
+        )
+      ),
+      // Múltiplos empilhados (cada um com sua escala própria, total e variação)
+      seriesList.map((s, sIdx) => {
+        const accent = resolveSeriesAccent(s);
+        const gradId = gradientIds[s.id] || nextTrendGradientId(s.id);
+        const values = points.map((pt) => {
+          var _a2;
+          const v = Number(((_a2 = pt.values) == null ? void 0 : _a2[s.id]) ?? 0);
+          return Number.isFinite(v) ? Math.max(0, v) : 0;
+        });
+        const maxVal = Math.max(...values, 0.01);
+        const coords = points.map((pt, idx) => {
+          const x = points.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (points.length - 1) * innerW;
+          const y = padTop + innerH - values[idx] / maxVal * innerH;
+          return { x, y, value: values[idx], pt };
+        });
+        const lastPt = coords[coords.length - 1];
+        const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
+        const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
+        const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
+        const tailTo = hasPartialTail ? lastPt : null;
+        const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+        const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
+        const baseY = (padTop + innerH).toFixed(1);
+        const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
+        const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
+        return h(
+          "div",
+          {
+            key: s.id,
+            className: "nm-trend-multiple-row",
+            "data-multiple-series": s.id,
+            style: {
+              display: "flex",
+              flexDirection: "column",
+              gap: "4px",
+              paddingTop: sIdx > 0 ? "8px" : "0px",
+              borderTop: sIdx > 0 ? `1px solid ${gridColor}` : "none",
+              minWidth: 0
+            }
+          },
+          h(
+            "div",
+            {
+              className: "nm-trend-multiple-head",
+              style: {
+                display: "flex",
+                alignItems: "baseline",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "8px",
+                fontVariantNumeric: "tabular-nums"
+              }
+            },
+            h(
+              "div",
+              {
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "7px"
+                }
+              },
+              h("span", {
+                "aria-hidden": "true",
+                style: {
+                  width: "8px",
+                  height: "8px",
+                  borderRadius: "999px",
+                  background: accent,
+                  display: "inline-block"
+                }
+              }),
+              h(
+                "span",
+                {
+                  style: {
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    color: fgPrimary
+                  }
+                },
+                s.label
+              )
+            ),
+            h(
+              "div",
+              {
+                style: {
+                  display: "inline-flex",
+                  alignItems: "baseline",
+                  gap: "10px"
+                }
+              },
+              h(
+                "span",
+                {
+                  "data-multiple-total": s.id,
+                  style: {
+                    fontSize: "14px",
+                    fontWeight: 600,
+                    color: fgPrimary
+                  }
+                },
+                s.totalLabel
+              ),
+              s.deltaLabel && h(
+                "span",
+                {
+                  "data-multiple-delta": s.id,
+                  style: {
+                    fontSize: "11.5px",
+                    fontWeight: 500,
+                    color: resolveDeltaColor(s.deltaTone)
+                  }
+                },
+                s.deltaLabel
+              )
+            )
+          ),
+          h(
+            "svg",
+            {
+              className: "nm-trend-multiple-svg",
+              style: { width: "100%", height: "auto", display: "block", overflow: "visible" },
+              viewBox: `0 0 ${width} ${rowHeight}`,
+              role: "img",
+              "aria-label": `${s.label}: ${s.totalLabel}`
+            },
+            h(
+              "defs",
+              null,
+              h(
+                "linearGradient",
+                { id: gradId, x1: "0", y1: "0", x2: "0", y2: "1" },
+                h("stop", { offset: "0%", style: { stopColor: accent, stopOpacity: 0.24 } }),
+                h("stop", { offset: "100%", style: { stopColor: accent, stopOpacity: 0 } })
+              )
+            ),
+            h("line", {
+              x1: padLeft,
+              y1: padTop + innerH,
+              x2: width - padRight,
+              y2: padTop + innerH,
+              stroke: gridColor,
+              style: { strokeWidth: 1 }
+            }),
+            areaPath && h("path", {
+              d: areaPath,
+              fill: `url(#${gradId})`
+            }),
+            solidLinePath && h("path", {
+              d: solidLinePath,
+              fill: "none",
+              stroke: accent,
+              style: {
+                strokeWidth: 2,
+                strokeLinecap: "round",
+                strokeLinejoin: "round"
+              }
+            }),
+            tailFrom && tailTo && h(
+              "g",
+              { "data-partial-today-segment": "true" },
+              h("line", {
+                x1: tailFrom.x.toFixed(1),
+                y1: tailFrom.y.toFixed(1),
+                x2: tailTo.x.toFixed(1),
+                y2: tailTo.y.toFixed(1),
+                stroke: accent,
+                style: {
+                  strokeWidth: 2,
+                  strokeDasharray: "4 4",
+                  strokeLinecap: "round"
+                }
+              }),
+              h("circle", {
+                cx: tailTo.x.toFixed(1),
+                cy: tailTo.y.toFixed(1),
+                r: "3.5",
+                fill: panelBg,
+                stroke: accent,
+                style: { strokeWidth: 2 }
+              })
+            ),
+            !hasPartialTail && lastPt && h("circle", {
+              cx: lastPt.x.toFixed(1),
+              cy: lastPt.y.toFixed(1),
+              r: "3.5",
+              fill: panelBg,
+              stroke: accent,
+              style: { strokeWidth: 2 }
+            }),
+            activeCoord && h(
+              "g",
+              { "data-sync-cursor": "true" },
+              h("line", {
+                x1: activeCoord.x.toFixed(1),
+                y1: padTop,
+                x2: activeCoord.x.toFixed(1),
+                y2: padTop + innerH,
+                stroke: borderStrong,
+                style: { strokeWidth: 1, strokeDasharray: "2 2" }
+              }),
+              h("circle", {
+                cx: activeCoord.x.toFixed(1),
+                cy: activeCoord.y.toFixed(1),
+                r: "4",
+                fill: accent,
+                stroke: panelBg,
+                style: { strokeWidth: 2 }
+              })
+            ),
+            coords.map(
+              (c, idx) => {
+                var _a2;
+                return h("rect", {
+                  key: `${s.id}-${c.pt.id}-${idx}`,
+                  "data-multiple-hit-index": String(idx),
+                  x: Math.max(0, c.x - hitW / 2).toFixed(1),
+                  y: 0,
+                  width: Math.max(10, hitW).toFixed(1),
+                  height: rowHeight,
+                  fill: "transparent",
+                  style: { cursor: "crosshair" },
+                  onMouseEnter: () => setHoveredIdx(idx),
+                  onFocus: () => setHoveredIdx(idx),
+                  tabIndex: sIdx === 0 ? 0 : -1,
+                  "aria-label": `${s.label} em ${c.pt.tooltipTitle || c.pt.label}: ${((_a2 = c.pt.formattedValues) == null ? void 0 : _a2[s.id]) ?? s.formatValue(c.value)}`
+                });
+              }
+            )
+          )
+        );
+      }),
+      // Eixo temporal único compartilhado no rodapé
+      h(
+        "div",
+        {
+          className: "ov-chart-axis",
+          "data-shared-time-axis": "true",
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            fontSize: "11px",
+            color: mutedColor,
+            marginTop: "2px",
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h("span", null, firstLabel),
+        midLabel ? h("span", null, midLabel) : null,
+        h(
+          "span",
+          {
+            style: (lastDatum == null ? void 0 : lastDatum.isPartialToday) ? { color: "var(--ov-fg-sec, var(--nm-fg, inherit))", fontWeight: 500 } : void 0
+          },
+          lastLabel
+        )
+      )
+    );
+  };
 }
 function renderKpiTile(React, props) {
   const h = React.createElement;
@@ -15679,6 +16257,20 @@ const USAGE_TAB_CSS = `
   color: var(--nm-fg);
 }
 
+.ut-metric-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ut-below-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
 @media (max-width: 760px) {
   .ut-grid2 {
     grid-template-columns: 1fr;
@@ -15696,11 +16288,31 @@ const USAGE_TAB_CSS = `
   }
 }
 `;
+const ALL_USAGE_TREND_METRICS = [
+  "actual_cost",
+  "requests",
+  "total_tokens"
+];
 const USAGE_PERIOD_OPTIONS = [
   { id: "today", label: "Hoje" },
   { id: "7d", label: "7 d" },
   { id: "30d", label: "30 d" }
 ];
+function toggleUsageTrendMetric(current, clicked) {
+  if (clicked === "all") {
+    return [...ALL_USAGE_TREND_METRICS];
+  }
+  const active = new Set(current.length > 0 ? current : ALL_USAGE_TREND_METRICS);
+  if (active.has(clicked)) {
+    if (active.size === 1) {
+      return [clicked];
+    }
+    active.delete(clicked);
+  } else {
+    active.add(clicked);
+  }
+  return ALL_USAGE_TREND_METRICS.filter((m) => active.has(m));
+}
 function pad2(n) {
   return n < 10 ? `0${n}` : String(n);
 }
@@ -15735,6 +16347,37 @@ function resolveUsagePeriodRange(period, now = /* @__PURE__ */ new Date(), timez
     granularity,
     timezone
   };
+}
+function resolvePreviousUsagePeriodRange(range) {
+  const s = parseYmdParts(range.start_date);
+  const e = parseYmdParts(range.end_date);
+  if (!s || !e) return { ...range };
+  const startMs = Date.UTC(s.year, s.month - 1, s.day);
+  const endMs = Date.UTC(e.year, e.month - 1, e.day);
+  const spanDays = Math.max(1, Math.round((endMs - startMs) / 864e5) + 1);
+  const prevEndMs = startMs - 864e5;
+  const prevStartMs = prevEndMs - (spanDays - 1) * 864e5;
+  const fmtUtc = (ms) => {
+    const d = new Date(ms);
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  };
+  return {
+    period: range.period,
+    start_date: fmtUtc(prevStartMs),
+    end_date: fmtUtc(prevEndMs),
+    granularity: range.granularity,
+    timezone: range.timezone
+  };
+}
+function computePeriodDelta(current, previous, lowerIsBetter = true) {
+  if (typeof current !== "number" || !Number.isFinite(current) || typeof previous !== "number" || !Number.isFinite(previous) || previous <= 0) {
+    return { pct: null, label: null, tone: "neutral" };
+  }
+  const pct = Math.round((current - previous) / previous * 100);
+  const sign = pct > 0 ? "+" : pct < 0 ? "−" : "";
+  const label = `${sign}${Math.abs(pct)}% vs período anterior`;
+  const tone = pct === 0 ? "neutral" : lowerIsBetter ? pct < 0 ? "ok" : "warn" : pct > 0 ? "ok" : "warn";
+  return { pct, label, tone };
 }
 function formatUsageNumber(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
@@ -15948,10 +16591,10 @@ function toneForKeyStatus(status) {
 function renderUsageMeta(React, opts) {
   var _a;
   const tone = opts.state === "live" ? "ok" : opts.state === "stale" ? "warn" : "danger";
-  const stateLabel = opts.label || (opts.state === "live" ? "Ao vivo" : opts.state === "stale" ? "Em cache" : "Erro");
+  const stateLabel = opts.label || (opts.state === "live" ? "Ao vivo" : opts.state === "stale" ? opts.revalidating ? "Em cache (atualizando…)" : "Em cache" : "Erro");
   const ts = toEpochMs(opts.updatedAt);
   const HostRel = (_a = opts.hostUI) == null ? void 0 : _a.RelativeTime;
-  const ageNode = opts.updatedAt && typeof HostRel === "function" && ts !== null ? React.createElement(HostRel, { timestamp: ts }) : opts.updatedAt ? formatRelativeAge(opts.updatedAt) : null;
+  const ageNode = opts.updatedAt && typeof HostRel === "function" && ts !== null ? React.createElement(HostRel, { timestamp: ts }) : opts.updatedAt ? `atualizado ${formatRelativeAge(opts.updatedAt)}` : null;
   return React.createElement(
     "span",
     { className: "ut-meta", "data-state": opts.state, title: opts.source },
@@ -15964,70 +16607,123 @@ function renderUsageMeta(React, opts) {
     ageNode ? React.createElement("span", { className: "nm-num" }, ageNode) : null
   );
 }
-async function fetchUsageTabBundle(client, period, options) {
-  var _a, _b;
-  const range = resolveUsagePeriodRange(period, options == null ? void 0 : options.now, options == null ? void 0 : options.timezone);
+function buildUsageSummaryCacheKey(period, startDate, endDate) {
+  return `usage_above_fold_v1:${period}:${startDate}:${endDate}`;
+}
+function createPendingEmptyState(route, data) {
+  return {
+    status: "empty",
+    data,
+    fetched_at: null,
+    source: "none",
+    route
+  };
+}
+function sumStatsFromTrendPoints(points) {
+  let total_requests = 0;
+  let total_input_tokens = 0;
+  let total_output_tokens = 0;
+  let total_cache_creation_tokens = 0;
+  let total_cache_read_tokens = 0;
+  let total_cache_tokens = 0;
+  let total_tokens = 0;
+  let total_cost = 0;
+  let total_actual_cost = 0;
+  for (const p of points) {
+    const cacheCreation = Number(p.cache_creation_tokens || 0);
+    const cacheRead = Number(p.cache_read_tokens || 0);
+    total_requests += Number(p.requests || 0);
+    total_input_tokens += Number(p.input_tokens || 0);
+    total_output_tokens += Number(p.output_tokens || 0);
+    total_cache_creation_tokens += cacheCreation;
+    total_cache_read_tokens += cacheRead;
+    total_cache_tokens += cacheCreation + cacheRead;
+    total_tokens += Number(p.total_tokens || 0);
+    total_cost += Number(p.cost || 0);
+    total_actual_cost += Number(p.actual_cost ?? p.cost ?? 0);
+  }
+  return {
+    total_requests,
+    total_input_tokens,
+    total_output_tokens,
+    total_cache_creation_tokens,
+    total_cache_read_tokens,
+    total_cache_tokens,
+    total_tokens,
+    total_cost,
+    total_actual_cost,
+    average_duration_ms: 0
+  };
+}
+function readCachedUsageTabBundle(storage, period, options) {
+  var _a, _b, _c;
+  const now = (options == null ? void 0 : options.now) || /* @__PURE__ */ new Date();
+  const range = resolveUsagePeriodRange(period, now, options == null ? void 0 : options.timezone);
   const granularity = (options == null ? void 0 : options.granularity) || range.granularity;
-  const filterParams = {
+  const cachedCurve = readCachedDailyUsageCurve(storage, {
     start_date: range.start_date,
     end_date: range.end_date,
     timezone: range.timezone
-  };
-  const [stats, snapshot, apiKeys, errors, logs] = await Promise.all([
-    client.getUsageStats(filterParams),
-    client.getDashboardSnapshotV2({
-      ...filterParams,
-      granularity,
-      include_trend: true,
-      include_model_stats: true,
-      include_group_stats: false
-    }),
-    client.listApiKeys({ page: 1, page_size: 100 }),
-    client.listUsageErrors({ ...filterParams, page: 1, page_size: 100 }),
-    client.listUsage({ ...filterParams, page: 1, page_size: 100 })
-  ]);
-  let trendFallback = null;
-  if (snapshot.status !== "error" && (!Array.isArray((_a = snapshot.data) == null ? void 0 : _a.trend) || snapshot.data.trend.length === 0)) {
-    trendFallback = await client.getDashboardTrend({
-      ...filterParams,
-      granularity
-    });
+  });
+  const cachedSummary = readSharedCacheJson(storage, buildUsageSummaryCacheKey(period, range.start_date, range.end_date));
+  if (!cachedCurve && !(cachedSummary == null ? void 0 : cachedSummary.data)) {
+    return null;
   }
-  let apiKeysUsage;
-  const keyIds = Array.isArray((_b = apiKeys.data) == null ? void 0 : _b.items) ? apiKeys.data.items.map((k) => k.id).filter((id) => typeof id === "number" && Number.isFinite(id)) : [];
-  if (keyIds.length > 0) {
-    apiKeysUsage = await client.getApiKeysUsage(keyIds);
-  } else {
-    apiKeysUsage = {
-      status: apiKeys.status === "error" ? "error" : "empty",
-      data: apiKeys.status === "error" ? null : { stats: {} },
-      fetched_at: apiKeys.fetched_at,
-      source: apiKeys.source,
-      route: "/usage/dashboard/api-keys-usage",
-      error: apiKeys.error
-    };
-  }
+  const trendPoints = (cachedCurve == null ? void 0 : cachedCurve.points) || [];
+  const fetchedAt = (cachedCurve == null ? void 0 : cachedCurve.fetched_at) || (cachedSummary == null ? void 0 : cachedSummary.fetched_at) || now.toISOString();
+  const statsData = ((_a = cachedSummary == null ? void 0 : cachedSummary.data) == null ? void 0 : _a.stats) ?? (trendPoints.length > 0 ? sumStatsFromTrendPoints(trendPoints) : null);
+  const prevStatsData = ((_b = cachedSummary == null ? void 0 : cachedSummary.data) == null ? void 0 : _b.previousStats) ?? null;
+  const cachedModels = Array.isArray((_c = cachedSummary == null ? void 0 : cachedSummary.data) == null ? void 0 : _c.models) ? cachedSummary.data.models : [];
   return {
     period,
     granularity,
     range,
-    stats,
-    snapshot,
-    trendFallback,
-    apiKeys,
-    apiKeysUsage,
-    errors,
-    logs,
-    logsNotice: null
+    stats: {
+      status: statsData ? "stale" : "empty",
+      data: statsData,
+      fetched_at: fetchedAt,
+      source: "cache",
+      route: "cache:shared"
+    },
+    previousStats: prevStatsData ? {
+      status: "stale",
+      data: prevStatsData,
+      fetched_at: fetchedAt,
+      source: "cache",
+      route: "cache:shared"
+    } : null,
+    snapshot: {
+      status: trendPoints.length > 0 || cachedModels.length > 0 ? "stale" : "empty",
+      data: {
+        generated_at: fetchedAt,
+        start_date: range.start_date,
+        end_date: range.end_date,
+        granularity,
+        trend: trendPoints,
+        models: cachedModels
+      },
+      fetched_at: fetchedAt,
+      source: "cache",
+      route: "cache:shared_daily_curve"
+    },
+    trendFallback: null,
+    apiKeys: createPendingEmptyState("lazy:api_keys", { items: [], total: 0, page: 1, page_size: 100, pages: 0 }),
+    apiKeysUsage: createPendingEmptyState("lazy:api_keys_usage", { stats: {} }),
+    errors: createPendingEmptyState("lazy:errors", { items: [], total: 0, page: 1, page_size: 100, pages: 0 }),
+    logs: createPendingEmptyState("lazy:logs", { items: [], total: 0, page: 1, page_size: 100, pages: 0 }),
+    logsNotice: null,
+    belowFoldLoaded: false
   };
 }
-async function fetchUsageTabBundleViaMcp(ctx, period, options) {
-  var _a, _b, _c, _d, _e, _f, _g, _h;
+async function fetchUsageAboveFoldViaMcp(ctx, period, options) {
+  var _a;
   const now = (options == null ? void 0 : options.now) || /* @__PURE__ */ new Date();
   const range = resolveUsagePeriodRange(period, now, options == null ? void 0 : options.timezone);
+  const prevRange = resolvePreviousUsagePeriodRange(range);
   const granularity = (options == null ? void 0 : options.granularity) || range.granularity;
   const mcp = (options == null ? void 0 : options.mcpClient) || createNexusMindMcpClient(ctx, {
     getToken: (options == null ? void 0 : options.getToken) || (() => null),
+    storage: options == null ? void 0 : options.storage,
     now: () => now.getTime()
   });
   const filterParams = {
@@ -16036,8 +16732,8 @@ async function fetchUsageTabBundleViaMcp(ctx, period, options) {
     timezone: range.timezone
   };
   const todayKey = getTodayDateKey(now.getTime());
-  const [stats, curve, logsAgg, apiKeys] = await Promise.all([
-    mcp.getUsageStats(filterParams),
+  const [stats, curve, previousStats] = await Promise.all([
+    mcp.getUsageStats({ ...filterParams, todayDateKey: todayKey }),
     mcp.fetchDailyUsageCurve({
       start_date: range.start_date,
       end_date: range.end_date,
@@ -16045,6 +16741,66 @@ async function fetchUsageTabBundleViaMcp(ctx, period, options) {
       concurrency: (options == null ? void 0 : options.maxConcurrency) ?? 6,
       todayDateKey: todayKey
     }),
+    mcp.getUsageStats({
+      start_date: prevRange.start_date,
+      end_date: prevRange.end_date,
+      timezone: prevRange.timezone,
+      todayDateKey: todayKey
+    })
+  ]);
+  const trendPoints = ((_a = curve.data) == null ? void 0 : _a.trend) || [];
+  const snapshotStatus = curve.status === "error" ? "error" : curve.status === "stale" ? "stale" : trendPoints.length > 0 ? "live" : "empty";
+  const snapshot = {
+    status: snapshotStatus,
+    data: snapshotStatus === "error" ? null : {
+      generated_at: curve.fetched_at || now.toISOString(),
+      start_date: range.start_date,
+      end_date: range.end_date,
+      granularity,
+      trend: trendPoints,
+      models: []
+    },
+    fetched_at: curve.fetched_at || stats.fetched_at,
+    source: curve.source,
+    route: "mcp:user_get_usage_stats(above_fold)",
+    error: snapshotStatus === "error" ? curve.error : void 0
+  };
+  if (stats.data || previousStats.data) {
+    writeSharedCacheJson(
+      options == null ? void 0 : options.storage,
+      buildUsageSummaryCacheKey(period, range.start_date, range.end_date),
+      {
+        stats: stats.data,
+        previousStats: previousStats.data
+      },
+      stats.fetched_at || curve.fetched_at || now.toISOString(),
+      "mcp:above_fold"
+    );
+  }
+  return {
+    period,
+    granularity,
+    range,
+    stats,
+    previousStats,
+    snapshot,
+    trendFallback: null
+  };
+}
+async function fetchUsageBelowFoldViaMcp(ctx, range, options) {
+  var _a, _b, _c, _d, _e, _f, _g;
+  const now = (options == null ? void 0 : options.now) || /* @__PURE__ */ new Date();
+  const mcp = (options == null ? void 0 : options.mcpClient) || createNexusMindMcpClient(ctx, {
+    getToken: (options == null ? void 0 : options.getToken) || (() => null),
+    storage: options == null ? void 0 : options.storage,
+    now: () => now.getTime()
+  });
+  const filterParams = {
+    start_date: range.start_date,
+    end_date: range.end_date,
+    timezone: range.timezone
+  };
+  const [logsAgg, apiKeys] = await Promise.all([
     mcp.fetchPaginatedUsageLogs({
       ...filterParams,
       pageSize: 100,
@@ -16052,26 +16808,9 @@ async function fetchUsageTabBundleViaMcp(ctx, period, options) {
     }),
     mcp.listApiKeys({ page: 1, page_size: 100 })
   ]);
-  const trendPoints = ((_a = curve.data) == null ? void 0 : _a.trend) || [];
-  const modelStats = ((_b = logsAgg.data) == null ? void 0 : _b.byModel) || [];
-  const snapshotStatus = curve.status === "error" && logsAgg.status === "error" ? "error" : curve.status === "stale" || logsAgg.status === "stale" ? "stale" : trendPoints.length > 0 || modelStats.length > 0 ? "live" : "empty";
-  const snapshot = {
-    status: snapshotStatus,
-    data: snapshotStatus === "error" ? null : {
-      generated_at: curve.fetched_at || logsAgg.fetched_at || now.toISOString(),
-      start_date: range.start_date,
-      end_date: range.end_date,
-      granularity,
-      trend: trendPoints,
-      models: modelStats
-    },
-    fetched_at: curve.fetched_at || logsAgg.fetched_at || stats.fetched_at,
-    source: curve.source !== "none" ? curve.source : logsAgg.source,
-    route: "mcp:user_get_usage_stats+user_list_usage",
-    error: snapshotStatus === "error" ? curve.error || logsAgg.error : void 0
-  };
+  const modelStats = ((_a = logsAgg.data) == null ? void 0 : _a.byModel) || [];
   const apiKeysUsageStats = {};
-  const byApiKey = ((_c = logsAgg.data) == null ? void 0 : _c.byApiKey) || {};
+  const byApiKey = ((_b = logsAgg.data) == null ? void 0 : _b.byApiKey) || {};
   for (const [keyId, entry] of Object.entries(byApiKey)) {
     apiKeysUsageStats[keyId] = {
       api_key_id: Number(keyId),
@@ -16090,8 +16829,8 @@ async function fetchUsageTabBundleViaMcp(ctx, period, options) {
   const errors = {
     status: "empty",
     data: { items: [], total: 0, page: 1, page_size: 100, pages: 0 },
-    fetched_at: stats.fetched_at,
-    source: stats.source,
+    fetched_at: logsAgg.fetched_at || apiKeys.fetched_at,
+    source: logsAgg.source,
     route: "mcp:unavailable"
   };
   const logsState = logsAgg.status === "error" ? {
@@ -16104,11 +16843,11 @@ async function fetchUsageTabBundleViaMcp(ctx, period, options) {
   } : {
     status: logsAgg.status,
     data: {
-      items: ((_d = logsAgg.data) == null ? void 0 : _d.items) || [],
-      total: ((_e = logsAgg.data) == null ? void 0 : _e.total) || 0,
+      items: ((_c = logsAgg.data) == null ? void 0 : _c.items) || [],
+      total: ((_d = logsAgg.data) == null ? void 0 : _d.total) || 0,
       page: 1,
-      page_size: ((_f = logsAgg.data) == null ? void 0 : _f.pageSize) || 100,
-      pages: ((_g = logsAgg.data) == null ? void 0 : _g.pagesFetched) || 1
+      page_size: ((_e = logsAgg.data) == null ? void 0 : _e.pageSize) || 100,
+      pages: ((_f = logsAgg.data) == null ? void 0 : _f.pagesFetched) || 1
     },
     fetched_at: logsAgg.fetched_at,
     source: logsAgg.source,
@@ -16116,30 +16855,221 @@ async function fetchUsageTabBundleViaMcp(ctx, period, options) {
     error: logsAgg.error
   };
   return {
-    period,
-    granularity,
-    range,
-    stats,
-    snapshot,
-    trendFallback: null,
+    models: modelStats,
     apiKeys,
     apiKeysUsage,
     errors,
     logs: logsState,
-    logsNotice: ((_h = logsAgg.data) == null ? void 0 : _h.notice) ?? null
+    logsNotice: ((_g = logsAgg.data) == null ? void 0 : _g.notice) ?? null,
+    fetchedAt: logsAgg.fetched_at || apiKeys.fetched_at || now.toISOString()
+  };
+}
+async function fetchUsageAboveFold(client, period, options) {
+  var _a, _b, _c, _d, _e;
+  const now = (options == null ? void 0 : options.now) || /* @__PURE__ */ new Date();
+  const range = resolveUsagePeriodRange(period, now, options == null ? void 0 : options.timezone);
+  const prevRange = resolvePreviousUsagePeriodRange(range);
+  const granularity = (options == null ? void 0 : options.granularity) || range.granularity;
+  const filterParams = {
+    start_date: range.start_date,
+    end_date: range.end_date,
+    timezone: range.timezone
+  };
+  const [stats, snapshot, previousStats] = await Promise.all([
+    client.getUsageStats(filterParams),
+    client.getDashboardSnapshotV2({
+      ...filterParams,
+      granularity,
+      include_trend: true,
+      include_model_stats: true,
+      include_group_stats: false
+    }),
+    client.getUsageStats({
+      start_date: prevRange.start_date,
+      end_date: prevRange.end_date,
+      timezone: prevRange.timezone
+    })
+  ]);
+  let trendFallback = null;
+  if (snapshot.status !== "error" && (!Array.isArray((_a = snapshot.data) == null ? void 0 : _a.trend) || snapshot.data.trend.length === 0)) {
+    trendFallback = await client.getDashboardTrend({
+      ...filterParams,
+      granularity
+    });
+  }
+  const trendToSeed = ((_c = (_b = snapshot.data) == null ? void 0 : _b.trend) == null ? void 0 : _c.length) ? snapshot.data.trend : (_d = trendFallback == null ? void 0 : trendFallback.data) == null ? void 0 : _d.trend;
+  if (granularity === "day" && Array.isArray(trendToSeed) && trendToSeed.length > 0) {
+    seedCachedDailyUsageCurve(
+      options == null ? void 0 : options.storage,
+      trendToSeed,
+      { timezone: range.timezone },
+      snapshot.fetched_at || (trendFallback == null ? void 0 : trendFallback.fetched_at) || now.toISOString(),
+      snapshot.route
+    );
+  }
+  if (stats.data || previousStats.data) {
+    writeSharedCacheJson(
+      options == null ? void 0 : options.storage,
+      buildUsageSummaryCacheKey(period, range.start_date, range.end_date),
+      {
+        stats: stats.data,
+        previousStats: previousStats.data,
+        models: ((_e = snapshot.data) == null ? void 0 : _e.models) || []
+      },
+      stats.fetched_at || snapshot.fetched_at || now.toISOString(),
+      "rest:above_fold"
+    );
+  }
+  return {
+    period,
+    granularity,
+    range,
+    stats,
+    previousStats,
+    snapshot,
+    trendFallback
+  };
+}
+async function fetchUsageBelowFold(client, range) {
+  var _a;
+  const filterParams = {
+    start_date: range.start_date,
+    end_date: range.end_date,
+    timezone: range.timezone
+  };
+  const [apiKeys, errors, logs] = await Promise.all([
+    client.listApiKeys({ page: 1, page_size: 100 }),
+    client.listUsageErrors({ ...filterParams, page: 1, page_size: 100 }),
+    client.listUsage({ ...filterParams, page: 1, page_size: 100 })
+  ]);
+  let apiKeysUsage;
+  const keyIds = Array.isArray((_a = apiKeys.data) == null ? void 0 : _a.items) ? apiKeys.data.items.map((k) => k.id).filter((id) => typeof id === "number" && Number.isFinite(id)) : [];
+  if (keyIds.length > 0) {
+    apiKeysUsage = await client.getApiKeysUsage(keyIds);
+  } else {
+    apiKeysUsage = {
+      status: apiKeys.status === "error" ? "error" : "empty",
+      data: apiKeys.status === "error" ? null : { stats: {} },
+      fetched_at: apiKeys.fetched_at,
+      source: apiKeys.source,
+      route: "/usage/dashboard/api-keys-usage",
+      error: apiKeys.error
+    };
+  }
+  return {
+    models: [],
+    apiKeys,
+    apiKeysUsage,
+    errors,
+    logs,
+    logsNotice: null,
+    fetchedAt: apiKeysUsage.fetched_at || logs.fetched_at || errors.fetched_at
+  };
+}
+async function fetchUsageTabBundle(client, period, options) {
+  const range = resolveUsagePeriodRange(period, options == null ? void 0 : options.now, options == null ? void 0 : options.timezone);
+  const [above, below] = await Promise.all([
+    fetchUsageAboveFold(client, period, options),
+    fetchUsageBelowFold(client, range)
+  ]);
+  return {
+    period: above.period,
+    granularity: above.granularity,
+    range: above.range,
+    stats: above.stats,
+    previousStats: above.previousStats,
+    snapshot: above.snapshot,
+    trendFallback: above.trendFallback,
+    apiKeys: below.apiKeys,
+    apiKeysUsage: below.apiKeysUsage,
+    errors: below.errors,
+    logs: below.logs,
+    logsNotice: below.logsNotice,
+    belowFoldLoaded: true
+  };
+}
+async function fetchUsageTabBundleViaMcp(ctx, period, options) {
+  var _a;
+  const now = (options == null ? void 0 : options.now) || /* @__PURE__ */ new Date();
+  const range = resolveUsagePeriodRange(period, now, options == null ? void 0 : options.timezone);
+  const mcp = (options == null ? void 0 : options.mcpClient) || createNexusMindMcpClient(ctx, {
+    getToken: (options == null ? void 0 : options.getToken) || (() => null),
+    storage: options == null ? void 0 : options.storage,
+    now: () => now.getTime()
+  });
+  const [above, below] = await Promise.all([
+    fetchUsageAboveFoldViaMcp(ctx, period, {
+      granularity: options == null ? void 0 : options.granularity,
+      now,
+      timezone: options == null ? void 0 : options.timezone,
+      mcpClient: mcp,
+      storage: options == null ? void 0 : options.storage,
+      maxConcurrency: options == null ? void 0 : options.maxConcurrency
+    }),
+    fetchUsageBelowFoldViaMcp(ctx, range, {
+      now,
+      mcpClient: mcp,
+      storage: options == null ? void 0 : options.storage,
+      maxLogPages: options == null ? void 0 : options.maxLogPages
+    })
+  ]);
+  const trendPoints = ((_a = above.snapshot.data) == null ? void 0 : _a.trend) || [];
+  const modelStats = below.models;
+  const snapshotStatus = above.snapshot.status === "error" && below.logs.status === "error" ? "error" : above.snapshot.status === "stale" || below.logs.status === "stale" ? "stale" : trendPoints.length > 0 || modelStats.length > 0 ? "live" : "empty";
+  const mergedSnapshot = {
+    status: snapshotStatus,
+    data: snapshotStatus === "error" ? null : {
+      generated_at: above.snapshot.fetched_at || below.fetchedAt || now.toISOString(),
+      start_date: above.range.start_date,
+      end_date: above.range.end_date,
+      granularity: above.granularity,
+      trend: trendPoints,
+      models: modelStats
+    },
+    fetched_at: above.snapshot.fetched_at || below.fetchedAt || above.stats.fetched_at,
+    source: above.snapshot.source !== "none" ? above.snapshot.source : below.logs.source,
+    route: "mcp:user_get_usage_stats+user_list_usage",
+    error: snapshotStatus === "error" ? above.snapshot.error || below.logs.error : void 0
+  };
+  return {
+    period: above.period,
+    granularity: above.granularity,
+    range: above.range,
+    stats: above.stats,
+    previousStats: above.previousStats,
+    snapshot: mergedSnapshot,
+    trendFallback: null,
+    apiKeys: below.apiKeys,
+    apiKeysUsage: below.apiKeysUsage,
+    errors: below.errors,
+    logs: below.logs,
+    logsNotice: below.logsNotice,
+    belowFoldLoaded: true
   };
 }
 function createUsageTabComponent(ctx) {
   const React = ctx == null ? void 0 : ctx.react;
   const SharedTrendAreaChart = createTrendAreaChartComponent(React);
+  const SharedTrendMultiplesChart = createTrendMultiplesChartComponent(React);
   return function UsageTab(props) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-    const { token, loadToken, hostUI = null, apiClient } = props;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
+    const { token, loadToken, hostUI = null, apiClient, mcpClient, storage, now } = props;
+    const nowFn = now || (() => /* @__PURE__ */ new Date());
     const [period, setPeriod] = React.useState("7d");
     const [granularityOverride, setGranularityOverride] = React.useState(null);
-    const [trendMetric, setTrendMetric] = React.useState("actual_cost");
-    const [bundle, setBundle] = React.useState(null);
-    const [loading, setLoading] = React.useState(false);
+    const [selectedMetrics, setSelectedMetrics] = React.useState(
+      () => [...ALL_USAGE_TREND_METRICS]
+    );
+    const [bundle, setBundle] = React.useState(
+      () => readCachedUsageTabBundle(storage, "7d", { now: nowFn() })
+    );
+    const [loadingAbove, setLoadingAbove] = React.useState(false);
+    const [loadingBelow, setLoadingBelow] = React.useState(false);
+    const [belowFoldVisible, setBelowFoldVisible] = React.useState(
+      () => typeof IntersectionObserver === "undefined"
+    );
+    const belowFoldRef = React.useRef(null);
+    const loadSeqRef = React.useRef(0);
     const effectiveGranularity = granularityOverride || (period === "today" ? "hour" : "day");
     const resolveToken = React.useCallback(async () => {
       if (token && token.trim()) return token.trim();
@@ -16149,62 +17079,176 @@ function createUsageTabComponent(ctx) {
     const clientRef = React.useRef(null);
     if (!clientRef.current) {
       clientRef.current = apiClient || createNexusMindApiClient(ctx, {
-        getToken: resolveToken
+        getToken: resolveToken,
+        storage
       });
     } else if (apiClient && clientRef.current !== apiClient) {
       clientRef.current = apiClient;
     }
-    const loadBundle = React.useCallback(
-      async (targetPeriod, targetGranularity) => {
-        setLoading(true);
-        try {
-          if (!apiClient) {
-            const tok = await resolveToken();
-            if (shouldUseMcp(tok)) {
-              const next2 = await fetchUsageTabBundleViaMcp(ctx, targetPeriod, {
-                granularity: targetGranularity,
-                getToken: () => tok
-              });
-              setBundle(next2);
-              return;
-            }
+    React.useEffect(() => {
+      if (belowFoldVisible) return;
+      if (typeof IntersectionObserver === "undefined") {
+        setBelowFoldVisible(true);
+        return;
+      }
+      const el = belowFoldRef.current;
+      if (!el) return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            setBelowFoldVisible(true);
+            observer.disconnect();
           }
-          if (!clientRef.current) return;
-          const next = await fetchUsageTabBundle(clientRef.current, targetPeriod, {
-            granularity: targetGranularity
+        },
+        { rootMargin: "120px 0px" }
+      );
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, [belowFoldVisible]);
+    const loadBelowFold = React.useCallback(
+      async (targetRange, reqSeq) => {
+        setLoadingBelow(true);
+        try {
+          let below;
+          if (!apiClient && (mcpClient || shouldUseMcp(await resolveToken()))) {
+            const tok = mcpClient ? null : await resolveToken();
+            below = await fetchUsageBelowFoldViaMcp(ctx, targetRange, {
+              now: nowFn(),
+              getToken: () => tok,
+              mcpClient,
+              storage
+            });
+          } else if (clientRef.current) {
+            below = await fetchUsageBelowFold(clientRef.current, targetRange);
+          } else {
+            return;
+          }
+          if (loadSeqRef.current !== reqSeq) return;
+          setBundle((prev) => {
+            var _a2;
+            if (!prev) return prev;
+            const prevModels = ((_a2 = prev.snapshot.data) == null ? void 0 : _a2.models) || [];
+            const nextModels = below.models.length > 0 ? below.models : prevModels;
+            const nextSnapshotData = prev.snapshot.data ? { ...prev.snapshot.data, models: nextModels } : nextModels.length > 0 ? {
+              generated_at: below.fetchedAt || nowFn().toISOString(),
+              start_date: prev.range.start_date,
+              end_date: prev.range.end_date,
+              granularity: prev.granularity,
+              trend: [],
+              models: nextModels
+            } : null;
+            return {
+              ...prev,
+              snapshot: {
+                ...prev.snapshot,
+                data: nextSnapshotData
+              },
+              apiKeys: below.apiKeys,
+              apiKeysUsage: below.apiKeysUsage,
+              errors: below.errors,
+              logs: below.logs,
+              logsNotice: below.logsNotice,
+              belowFoldLoaded: true
+            };
           });
-          setBundle(next);
         } finally {
-          setLoading(false);
+          if (loadSeqRef.current === reqSeq) {
+            setLoadingBelow(false);
+          }
         }
       },
-      [apiClient, resolveToken]
+      [apiClient, mcpClient, resolveToken, storage]
+    );
+    const loadAboveFold = React.useCallback(
+      async (targetPeriod, targetGranularity) => {
+        const reqSeq = ++loadSeqRef.current;
+        const currentNow = nowFn();
+        const cached = readCachedUsageTabBundle(storage, targetPeriod, {
+          granularity: targetGranularity,
+          now: currentNow
+        });
+        if (cached) {
+          setBundle(cached);
+        }
+        setLoadingAbove(true);
+        try {
+          let above;
+          if (!apiClient && (mcpClient || shouldUseMcp(await resolveToken()))) {
+            const tok = mcpClient ? null : await resolveToken();
+            above = await fetchUsageAboveFoldViaMcp(ctx, targetPeriod, {
+              granularity: targetGranularity,
+              now: currentNow,
+              getToken: () => tok,
+              mcpClient,
+              storage
+            });
+          } else if (clientRef.current) {
+            above = await fetchUsageAboveFold(clientRef.current, targetPeriod, {
+              granularity: targetGranularity,
+              now: currentNow,
+              storage
+            });
+          } else {
+            return;
+          }
+          if (loadSeqRef.current !== reqSeq) return;
+          setBundle((prev) => ({
+            period: above.period,
+            granularity: above.granularity,
+            range: above.range,
+            stats: above.stats,
+            previousStats: above.previousStats,
+            snapshot: above.snapshot,
+            trendFallback: above.trendFallback,
+            apiKeys: (prev == null ? void 0 : prev.belowFoldLoaded) && prev.period === above.period ? prev.apiKeys : createPendingEmptyState("lazy:api_keys", { items: [], total: 0, page: 1, page_size: 100, pages: 0 }),
+            apiKeysUsage: (prev == null ? void 0 : prev.belowFoldLoaded) && prev.period === above.period ? prev.apiKeysUsage : createPendingEmptyState("lazy:api_keys_usage", { stats: {} }),
+            errors: (prev == null ? void 0 : prev.belowFoldLoaded) && prev.period === above.period ? prev.errors : createPendingEmptyState("lazy:errors", { items: [], total: 0, page: 1, page_size: 100, pages: 0 }),
+            logs: (prev == null ? void 0 : prev.belowFoldLoaded) && prev.period === above.period ? prev.logs : createPendingEmptyState("lazy:logs", { items: [], total: 0, page: 1, page_size: 100, pages: 0 }),
+            logsNotice: (prev == null ? void 0 : prev.belowFoldLoaded) && prev.period === above.period ? prev.logsNotice : null,
+            belowFoldLoaded: false
+          }));
+          if (belowFoldVisible) {
+            void loadBelowFold(above.range, reqSeq);
+          }
+        } finally {
+          if (loadSeqRef.current === reqSeq) {
+            setLoadingAbove(false);
+          }
+        }
+      },
+      [apiClient, mcpClient, resolveToken, storage, belowFoldVisible, loadBelowFold]
     );
     React.useEffect(() => {
-      loadBundle(period, effectiveGranularity);
-    }, [period, effectiveGranularity, loadBundle]);
+      void loadAboveFold(period, effectiveGranularity);
+    }, [period, effectiveGranularity, loadAboveFold]);
+    React.useEffect(() => {
+      if (!belowFoldVisible || !bundle || bundle.belowFoldLoaded || loadingBelow) return;
+      void loadBelowFold(bundle.range, loadSeqRef.current);
+    }, [belowFoldVisible, bundle == null ? void 0 : bundle.range.start_date, bundle == null ? void 0 : bundle.range.end_date, bundle == null ? void 0 : bundle.belowFoldLoaded, loadingBelow, loadBelowFold]);
     const handlePeriodChange = (nextPeriod) => {
       const valid = nextPeriod === "today" || nextPeriod === "30d" ? nextPeriod : "7d";
       setPeriod(valid);
       setGranularityOverride(null);
     };
     const statsState = (bundle == null ? void 0 : bundle.stats) || null;
+    const prevStatsData = ((_a = bundle == null ? void 0 : bundle.previousStats) == null ? void 0 : _a.data) || null;
     const snapshotState = (bundle == null ? void 0 : bundle.snapshot) || null;
     const statsData = (statsState == null ? void 0 : statsState.data) || null;
     const trendPoints = extractTrendPoints(bundle);
     const modelStats = extractModelStats(bundle);
-    const keyRows = mergeApiKeysWithUsage((_a = bundle == null ? void 0 : bundle.apiKeys.data) == null ? void 0 : _a.items, (_b = bundle == null ? void 0 : bundle.apiKeysUsage.data) == null ? void 0 : _b.stats);
-    const errorGroups = groupUsageErrorsByStatus((_c = bundle == null ? void 0 : bundle.errors.data) == null ? void 0 : _c.items);
+    const keyRows = mergeApiKeysWithUsage((_b = bundle == null ? void 0 : bundle.apiKeys.data) == null ? void 0 : _b.items, (_c = bundle == null ? void 0 : bundle.apiKeysUsage.data) == null ? void 0 : _c.stats);
+    const errorGroups = groupUsageErrorsByStatus((_d = bundle == null ? void 0 : bundle.errors.data) == null ? void 0 : _d.items);
     const agentReport = React.useMemo(
       () => {
         var _a2;
         return aggregateUsageByAgent(((_a2 = bundle == null ? void 0 : bundle.logs.data) == null ? void 0 : _a2.items) || []);
       },
-      [(_d = bundle == null ? void 0 : bundle.logs.data) == null ? void 0 : _d.items]
+      [(_e = bundle == null ? void 0 : bundle.logs.data) == null ? void 0 : _e.items]
     );
     const primaryErrorTag = formatUsageErrorTag(statsState) || formatUsageErrorTag(snapshotState);
     const headerState = primaryErrorTag ? "error" : mapResourceStateToDataAge(statsState || snapshotState);
     const headerUpdatedAt = (statsState == null ? void 0 : statsState.fetched_at) || (snapshotState == null ? void 0 : snapshotState.fetched_at) || null;
+    const todayKey = getTodayDateKey(nowFn().getTime());
     const periodControl = (hostUI == null ? void 0 : hostUI.Tabs) ? React.createElement(hostUI.Tabs, {
       items: USAGE_PERIOD_OPTIONS.map((o) => ({ id: o.id, label: o.label })),
       value: period,
@@ -16255,6 +17299,7 @@ function createUsageTabComponent(ctx) {
           updatedAt: headerUpdatedAt,
           state: headerState,
           label: primaryErrorTag || void 0,
+          revalidating: loadingAbove && headerState === "stale",
           hostUI
         })
       ),
@@ -16267,15 +17312,15 @@ function createUsageTabComponent(ctx) {
           {
             type: "button",
             className: "nm-btn",
-            disabled: loading,
-            onClick: () => loadBundle(period, effectiveGranularity)
+            disabled: loadingAbove,
+            onClick: () => void loadAboveFold(period, effectiveGranularity)
           },
-          loading ? "Atualizando…" : "Atualizar"
+          loadingAbove ? "Atualizando…" : "Atualizar"
         )
       )
     );
     const cacheTokensTotal = statsData && typeof statsData.total_cache_tokens === "number" ? statsData.total_cache_tokens : statsData && (typeof statsData.total_cache_creation_tokens === "number" || typeof statsData.total_cache_read_tokens === "number") ? (statsData.total_cache_creation_tokens || 0) + (statsData.total_cache_read_tokens || 0) : null;
-    const kpiSection = loading && !bundle ? renderSkeleton(React, { count: 4, height: 76 }) : React.createElement(
+    const kpiSection = loadingAbove && !bundle ? renderSkeleton(React, { count: 4, height: 76 }) : React.createElement(
       "section",
       { className: "ut-summary", "data-section": "usage-kpis" },
       React.createElement(
@@ -16337,26 +17382,95 @@ function createUsageTabComponent(ctx) {
       )
     );
     const trendErrorTag = formatUsageErrorTag(snapshotState) || formatUsageErrorTag(bundle == null ? void 0 : bundle.trendFallback);
-    const formatTrendVal = (v) => {
-      if (trendMetric === "requests") return formatUsageNumber(v);
-      if (trendMetric === "total_tokens") return formatUsageTokens(v);
+    const isAllSelected = selectedMetrics.length === ALL_USAGE_TREND_METRICS.length;
+    const isSingleMetric = selectedMetrics.length === 1;
+    const singleMetric = selectedMetrics[0] || "actual_cost";
+    const periodCostTotal = statsData && typeof statsData.total_actual_cost === "number" ? statsData.total_actual_cost : trendPoints.reduce((acc, p) => acc + Number(p.actual_cost || 0), 0);
+    const periodReqTotal = statsData && typeof statsData.total_requests === "number" ? statsData.total_requests : trendPoints.reduce((acc, p) => acc + Number(p.requests || 0), 0);
+    const periodTokTotal = statsData && typeof statsData.total_tokens === "number" ? statsData.total_tokens : trendPoints.reduce((acc, p) => acc + Number(p.total_tokens || 0), 0);
+    const costDelta = computePeriodDelta(periodCostTotal, prevStatsData == null ? void 0 : prevStatsData.total_actual_cost, true);
+    const reqDelta = computePeriodDelta(periodReqTotal, prevStatsData == null ? void 0 : prevStatsData.total_requests, false);
+    const tokDelta = computePeriodDelta(periodTokTotal, prevStatsData == null ? void 0 : prevStatsData.total_tokens, false);
+    const multipleSeriesAll = {
+      actual_cost: {
+        id: "actual_cost",
+        label: "Custo",
+        totalLabel: formatUsageCostUsd(periodCostTotal),
+        deltaLabel: costDelta.label,
+        deltaTone: costDelta.tone,
+        tone: "accent",
+        accentColor: "var(--affordance-accent-prominent, var(--nm-primary, AccentColor))",
+        formatValue: formatUsageCostUsd
+      },
+      requests: {
+        id: "requests",
+        label: "Requisições",
+        totalLabel: formatUsageNumber(periodReqTotal),
+        deltaLabel: reqDelta.label,
+        deltaTone: reqDelta.tone,
+        tone: "info",
+        formatValue: formatUsageNumber
+      },
+      total_tokens: {
+        id: "total_tokens",
+        label: "Tokens",
+        totalLabel: formatUsageTokens(periodTokTotal),
+        deltaLabel: tokDelta.label,
+        deltaTone: tokDelta.tone,
+        tone: "ok",
+        formatValue: formatUsageTokens
+      }
+    };
+    const activeMultipleSeries = selectedMetrics.map(
+      (m) => multipleSeriesAll[m]
+    );
+    const multipleData = trendPoints.map((pt) => {
+      const label = formatTrendAxisLabel(pt.date, effectiveGranularity);
+      const isPartialToday = effectiveGranularity === "day" && String(pt.date || "").slice(0, 10) === todayKey;
+      return {
+        id: pt.date,
+        label,
+        tooltipTitle: isPartialToday ? `${label} (hoje, parcial)` : label,
+        isPartialToday,
+        values: {
+          actual_cost: Number(pt.actual_cost || 0),
+          requests: Number(pt.requests || 0),
+          total_tokens: Number(pt.total_tokens || 0)
+        },
+        formattedValues: {
+          actual_cost: formatUsageCostUsd(pt.actual_cost),
+          requests: formatUsageNumber(pt.requests),
+          total_tokens: formatUsageTokens(pt.total_tokens)
+        }
+      };
+    });
+    const formatSingleVal = (v) => {
+      if (singleMetric === "requests") return formatUsageNumber(v);
+      if (singleMetric === "total_tokens") return formatUsageTokens(v);
       return formatUsageCostUsd(v);
     };
-    const areaPoints = trendPoints.map((pt) => {
+    const singleAreaPoints = trendPoints.map((pt) => {
       const label = formatTrendAxisLabel(pt.date, effectiveGranularity);
-      const val = trendMetric === "requests" ? pt.requests : trendMetric === "total_tokens" ? pt.total_tokens : pt.actual_cost;
+      const isPartialToday = effectiveGranularity === "day" && String(pt.date || "").slice(0, 10) === todayKey;
+      const val = singleMetric === "requests" ? pt.requests : singleMetric === "total_tokens" ? pt.total_tokens : pt.actual_cost;
       return {
         id: pt.date,
         label,
         value: val,
-        tooltipTitle: label,
-        tooltipValue: formatTrendVal(val),
+        isPartialToday,
+        tooltipTitle: isPartialToday ? `${label} (hoje, parcial)` : label,
+        tooltipValue: formatSingleVal(val),
         tooltipSub: `${formatUsageTokens(pt.total_tokens)} tokens, ${formatUsageNumber(pt.requests)} requisições`
       };
     });
     const trendCard = React.createElement(
       "section",
-      { className: "ui-card-pad", "data-section": "usage-trend" },
+      {
+        className: "ui-card-pad",
+        "data-section": "usage-trend",
+        "data-trend-mode": isSingleMetric ? "single" : "multiples",
+        "data-selected-metrics": selectedMetrics.join(",")
+      },
       React.createElement(
         "div",
         { className: "ut-section-head" },
@@ -16376,28 +17490,48 @@ function createUsageTabComponent(ctx) {
           { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
           React.createElement(
             "div",
-            { className: "nm-segmented" },
+            {
+              className: "nm-segmented ut-metric-chips",
+              role: "group",
+              "aria-label": "Métricas da tendência"
+            },
+            React.createElement(
+              "button",
+              {
+                key: "all",
+                type: "button",
+                className: "nm-seg-btn",
+                "data-metric-chip": "all",
+                "data-active": isAllSelected ? "true" : "false",
+                "aria-pressed": isAllSelected,
+                onClick: () => setSelectedMetrics((curr) => toggleUsageTrendMetric(curr, "all"))
+              },
+              "Todas"
+            ),
             ...[
               { id: "actual_cost", label: "Custo" },
               { id: "requests", label: "Requisições" },
               { id: "total_tokens", label: "Tokens" }
-            ].map(
-              (m) => React.createElement(
+            ].map((m) => {
+              const active = selectedMetrics.includes(m.id);
+              return React.createElement(
                 "button",
                 {
                   key: m.id,
                   type: "button",
                   className: "nm-seg-btn",
-                  "data-active": trendMetric === m.id ? "true" : "false",
-                  onClick: () => setTrendMetric(m.id)
+                  "data-metric-chip": m.id,
+                  "data-active": active ? "true" : "false",
+                  "aria-pressed": active,
+                  onClick: () => setSelectedMetrics((curr) => toggleUsageTrendMetric(curr, m.id))
                 },
                 m.label
-              )
-            )
+              );
+            })
           ),
           React.createElement(
             "div",
-            { className: "nm-segmented" },
+            { className: "nm-segmented", role: "group", "aria-label": "Granularidade da tendência" },
             ...[
               { id: "hour", label: "Hora" },
               { id: "day", label: "Dia" }
@@ -16408,6 +17542,7 @@ function createUsageTabComponent(ctx) {
                   key: g.id,
                   type: "button",
                   className: "nm-seg-btn",
+                  "data-granularity-btn": g.id,
                   "data-active": effectiveGranularity === g.id ? "true" : "false",
                   onClick: () => setGranularityOverride(g.id)
                 },
@@ -16419,26 +17554,33 @@ function createUsageTabComponent(ctx) {
       ),
       trendErrorTag ? renderEmptyState(React, {
         title: `Falha ao carregar tendência (${trendErrorTag})`,
-        description: ((_e = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _e.message) || "A API não respondeu para o período selecionado.",
+        description: ((_f = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _f.message) || "A API não respondeu para o período selecionado.",
         hostUI
-      }) : areaPoints.length > 0 ? React.createElement(SharedTrendAreaChart, {
-        points: areaPoints,
+      }) : loadingAbove && trendPoints.length === 0 ? renderSkeleton(React, { count: 3, height: 68 }) : trendPoints.length > 0 ? isSingleMetric ? React.createElement(SharedTrendAreaChart, {
+        points: singleAreaPoints,
         width: 680,
         height: 160,
-        tone: trendMetric === "actual_cost" ? "accent" : trendMetric === "requests" ? "info" : "ok",
-        accentColor: trendMetric === "actual_cost" ? "var(--affordance-accent-prominent, var(--nm-primary, AccentColor))" : void 0,
+        tone: singleMetric === "actual_cost" ? "accent" : singleMetric === "requests" ? "info" : "ok",
+        accentColor: singleMetric === "actual_cost" ? "var(--affordance-accent-prominent, var(--nm-primary, AccentColor))" : void 0,
         panelBgColor: "var(--nm-card-bg, var(--bg-panel, Canvas))",
         gridColor: "var(--nm-border, var(--border-primary))",
         mutedColor: "var(--nm-muted, var(--text-tertiary))",
         borderStrongColor: "var(--nm-border-strong, var(--border-prominent))",
         surfaceInsetColor: "var(--nm-surface-inset, var(--surface-inset, Canvas))",
-        ariaLabel: "Gráfico de tendência de uso"
+        ariaLabel: `Gráfico de tendência de ${multipleSeriesAll[singleMetric].label}`
+      }) : React.createElement(SharedTrendMultiplesChart, {
+        series: activeMultipleSeries,
+        points: multipleData,
+        width: 680,
+        rowHeight: 74,
+        ariaLabel: "Tendência em pequenos múltiplos sincronizados"
       }) : renderEmptyState(React, {
         title: "Sem série temporal no período",
         description: "Nenhum ponto de consumo retornado pelo gateway para esta janela.",
         hostUI
       })
     );
+    const belowFoldPending = !belowFoldVisible || loadingBelow && !(bundle == null ? void 0 : bundle.belowFoldLoaded);
     const modelsCard = React.createElement(
       "section",
       { className: "ui-card-pad", "data-section": "usage-models" },
@@ -16459,9 +17601,9 @@ function createUsageTabComponent(ctx) {
           hostUI
         })
       ),
-      formatUsageErrorTag(snapshotState) ? renderEmptyState(React, {
+      belowFoldPending && modelStats.length === 0 ? renderSkeleton(React, { count: 4, height: 32 }) : formatUsageErrorTag(snapshotState) ? renderEmptyState(React, {
         title: `Ranking indisponível (${formatUsageErrorTag(snapshotState)})`,
-        description: (_f = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _f.message,
+        description: (_g = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _g.message,
         hostUI
       }) : modelStats.length === 0 ? renderEmptyState(React, {
         title: "Sem consumo por modelo",
@@ -16474,6 +17616,7 @@ function createUsageTabComponent(ctx) {
           items: modelStats.slice(0, 12).map((m) => ({
             id: m.model,
             label: m.model,
+            leading: renderBrandIcon(React, { model: m.model, size: 16, hostUI }),
             value: m.actual_cost > 0 ? m.actual_cost : m.requests,
             valueLabel: `${formatUsageCostUsd(m.actual_cost)} (${formatUsageNumber(m.requests)} requisições)`,
             tone: "accent"
@@ -16524,12 +17667,16 @@ function createUsageTabComponent(ctx) {
           hostUI
         })
       ),
-      formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeys) ? React.createElement(
+      belowFoldPending && keyRows.length === 0 ? React.createElement(
+        "div",
+        { style: { padding: "0 16px 16px" } },
+        renderSkeleton(React, { count: 3, height: 34 })
+      ) : formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeys) ? React.createElement(
         "div",
         { style: { padding: "0 16px 16px" } },
         renderEmptyState(React, {
           title: `Chaves indisponíveis (${formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeys)})`,
-          description: (_g = bundle == null ? void 0 : bundle.apiKeys.error) == null ? void 0 : _g.message,
+          description: (_h = bundle == null ? void 0 : bundle.apiKeys.error) == null ? void 0 : _h.message,
           hostUI
         })
       ) : keyRows.length === 0 ? React.createElement(
@@ -16618,9 +17765,9 @@ function createUsageTabComponent(ctx) {
           hostUI
         })
       ),
-      errorsErrorTag ? renderEmptyState(React, {
+      belowFoldPending && errorGroups.length === 0 ? renderSkeleton(React, { count: 3, height: 32 }) : errorsErrorTag ? renderEmptyState(React, {
         title: `Falha ao consultar erros (${errorsErrorTag})`,
-        description: ((_h = bundle == null ? void 0 : bundle.errors.error) == null ? void 0 : _h.http_status) === 403 ? "Visualização de erros por usuário desabilitada no servidor ou sem permissão." : (_i = bundle == null ? void 0 : bundle.errors.error) == null ? void 0 : _i.message,
+        description: ((_i = bundle == null ? void 0 : bundle.errors.error) == null ? void 0 : _i.http_status) === 403 ? "Visualização de erros por usuário desabilitada no servidor ou sem permissão." : (_j = bundle == null ? void 0 : bundle.errors.error) == null ? void 0 : _j.message,
         hostUI
       }) : errorGroups.length === 0 ? renderEmptyState(React, {
         title: "Nenhum erro no período",
@@ -16703,9 +17850,9 @@ function createUsageTabComponent(ctx) {
           hostUI
         })
       ),
-      logsErrorTag ? renderEmptyState(React, {
+      belowFoldPending && !hasAttributedAgents ? renderSkeleton(React, { count: 3, height: 32 }) : logsErrorTag ? renderEmptyState(React, {
         title: `Logs de uso indisponíveis (${logsErrorTag})`,
-        description: (_j = bundle == null ? void 0 : bundle.logs.error) == null ? void 0 : _j.message,
+        description: (_k = bundle == null ? void 0 : bundle.logs.error) == null ? void 0 : _k.message,
         hostUI
       }) : !hasAttributedAgents ? renderEmptyState(React, {
         title: "Agentes ainda não se identificam nas requisições",
@@ -16753,9 +17900,19 @@ function createUsageTabComponent(ctx) {
       headerBar,
       kpiSection,
       trendCard,
-      React.createElement("div", { className: "ut-grid2" }, modelsCard, errorsCard),
-      apiKeysCard,
-      byAgentCard
+      React.createElement(
+        "div",
+        {
+          ref: belowFoldRef,
+          className: "ut-below-fold",
+          "data-below-fold": "true",
+          "data-below-fold-visible": belowFoldVisible ? "true" : "false",
+          "data-below-fold-loaded": (bundle == null ? void 0 : bundle.belowFoldLoaded) ? "true" : "false"
+        },
+        React.createElement("div", { className: "ut-grid2" }, modelsCard, errorsCard),
+        apiKeysCard,
+        byAgentCard
+      )
     );
   };
 }
@@ -21305,6 +22462,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
   }
 }
 export {
+  ALL_USAGE_TREND_METRICS,
   ANTHROPIC_ONLY_CLAUDE,
   ANTIGRAVITY_ONLY_CLAUDE,
   BRAND_DISPLAY_NAMES,
@@ -21358,6 +22516,7 @@ export {
   buildAccountGroupsFromApi,
   buildChannelModelMatrixGrid,
   buildChannelMonitorQuery,
+  buildDailyUsageCacheKey,
   buildDynamicSyncProviders,
   buildGroupHealthRows,
   buildModelRankingSnapshot,
@@ -21366,6 +22525,7 @@ export {
   computeAverageDailySpend,
   computeBalanceRunway,
   computePercentile,
+  computePeriodDelta,
   computeTodayDeltaVsAverage,
   countAgentsByModelFromSnapshot,
   createDevShowcaseTabComponent,
@@ -21379,6 +22539,7 @@ export {
   createQualityTabComponent,
   createRoutingTabComponent,
   createTrendAreaChartComponent,
+  createTrendMultiplesChartComponent,
   createUsageTabComponent,
   deriveGatewayHealth,
   deriveProviderIdForGroup,
@@ -21396,6 +22557,10 @@ export {
   fetchChannelMonitorMatrix,
   fetchChannelMonitorModels,
   fetchChannelMonitorSnapshot,
+  fetchUsageAboveFold,
+  fetchUsageAboveFoldViaMcp,
+  fetchUsageBelowFold,
+  fetchUsageBelowFoldViaMcp,
   fetchUsageTabBundle,
   fetchUsageTabBundleViaMcp,
   formatAvailabilityPct,
@@ -21469,6 +22634,9 @@ export {
   quarantineModel,
   rateToPercent,
   readAllLocalGroupKeys,
+  readCachedDailyUsageCurve,
+  readCachedOverviewSnapshot,
+  readCachedUsageTabBundle,
   readPrivateSessionFile,
   releaseQuarantine,
   renderAppShell,
@@ -21491,6 +22659,7 @@ export {
   resolveHostUI,
   resolveLocalTimezone,
   resolveModelRowStatus,
+  resolvePreviousUsagePeriodRange,
   resolveQualityProbeEndpoint,
   resolveShortGroupLabel,
   resolveUsagePeriodRange,
@@ -21501,6 +22670,7 @@ export {
   saveVipPolicy,
   scanLiveAgentErrors,
   scoreModelForTier,
+  seedCachedDailyUsageCurve,
   selectBestModelByTier,
   selectTopGooseModelsByGroup,
   setActiveAccountGroups,
@@ -21508,8 +22678,10 @@ export {
   shouldUseMcp,
   sliceDecisionContext,
   slugifyGroupSegment,
+  toggleUsageTrendMetric,
   toggleVipAgent,
   unwrapApiEnvelope,
   wrapHostContextForChannelMonitor,
+  writeCachedOverviewSnapshot,
   writePrivateSessionData
 };
