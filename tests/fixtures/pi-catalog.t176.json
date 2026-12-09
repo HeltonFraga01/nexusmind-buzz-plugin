@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-09T14:00:00.000Z",
+  "source": "nexusmind-buzz-plugin@025630d",
+  "providers": [
+    {
+      "id": "nexusmind_anthropic",
+      "name": "NexusMind Anthropic",
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.nexusmind.digital",
+      "models": [
+        {
+          "id": "claude-sonnet-4-6",
+          "name": "Claude Sonnet 4.6",
+          "contextWindow": 200000,
+          "maxTokens": 64000,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high"],
+          "input": ["text", "image"],
+          "tier": "frontier"
+        },
+        {
+          "id": "claude-opus-4-6",
+          "name": "Claude Opus 4.6",
+          "contextWindow": 200000,
+          "maxTokens": 64000,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high", "max"],
+          "input": ["text", "image"],
+          "tier": "reasoning"
+        },
+        {
+          "id": "claude-haiku-4-5-20251001",
+          "name": "Claude Haiku 4.5",
+          "contextWindow": 200000,
+          "maxTokens": 64000,
+          "reasoning": false,
+          "input": ["text", "image"],
+          "tier": "fast"
+        }
+      ]
+    },
+    {
+      "id": "nexusmind_openai",
+      "name": "NexusMind OpenAI",
+      "api": "openai-completions",
+      "baseUrl": "https://api.nexusmind.digital/v1",
+      "models": [
+        {
+          "id": "gpt-5.4",
+          "name": "GPT-5.4",
+          "contextWindow": 200000,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high", "xhigh"],
+          "input": ["text", "image"],
+          "tier": "frontier"
+        },
+        {
+          "id": "gpt-5.3-codex",
+          "name": "GPT-5.3 Codex",
+          "contextWindow": 200000,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high"],
+          "input": ["text", "image"],
+          "tier": "code"
+        }
+      ]
+    },
+    {
+      "id": "nexusmind_responses",
+      "name": "NexusMind OpenAI Responses",
+      "api": "openai-responses",
+      "baseUrl": "https://api.nexusmind.digital/v1",
+      "models": [
+        {
+          "id": "gpt-5.4",
+          "name": "GPT-5.4 (Responses)",
+          "contextWindow": 200000,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high", "xhigh"],
+          "input": ["text", "image"],
+          "tier": "frontier"
+        },
+        {
+          "id": "gpt-5.3-codex",
+          "name": "GPT-5.3 Codex (Responses)",
+          "contextWindow": 200000,
+          "maxTokens": 32768,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high"],
+          "input": ["text", "image"],
+          "tier": "code"
+        }
+      ]
+    },
+    {
+      "id": "nexusmind_antigravity",
+      "name": "NexusMind Antigravity",
+      "api": "openai-completions",
+      "baseUrl": "https://api.nexusmind.digital/v1",
+      "models": [
+        {
+          "id": "gemini-3.5-flash",
+          "name": "Gemini 3.5 Flash",
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "reasoning": true,
+          "thinkingLevels": ["minimal", "low", "medium", "high"],
+          "input": ["text", "image"],
+          "tier": "fast"
+        },
+        {
+          "id": "gemini-3.8-flash-medium",
+          "name": "Gemini 3.8 Flash Medium",
+          "contextWindow": 1048576,
+          "maxTokens": 65536,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high"],
+          "input": ["text", "image"],
+          "tier": "frontier"
+        }
+      ]
+    },
+    {
+      "id": "nexusmind_grok",
+      "name": "NexusMind Grok",
+      "api": "openai-completions",
+      "baseUrl": "https://api.nexusmind.digital/v1",
+      "models": [
+        {
+          "id": "grok-4.3",
+          "name": "Grok 4.3",
+          "contextWindow": 131072,
+          "maxTokens": 16384,
+          "reasoning": false,
+          "input": ["text", "image"],
+          "tier": "frontier"
+        },
+        {
+          "id": "grok-4.20-reasoning",
+          "name": "Grok 4.20 Reasoning",
+          "contextWindow": 131072,
+          "maxTokens": 16384,
+          "reasoning": true,
+          "thinkingLevels": ["low", "medium", "high"],
+          "input": ["text"],
+          "tier": "reasoning"
+        }
+      ]
+    }
+  ]
+}
