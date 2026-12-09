@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * Smoke manual (T176) do pacote @nexusmind/pi-provider contra o runtime Pi 1.8.
+ * Smoke manual (T176 / T176b) do pacote @nexusmind/pi-provider contra o runtime Pi 1.8.
+ * - Suporta todas as APIs do contrato v1.1 (anthropic-messages, google-generative-ai,
+ *   openai-completions, openai-responses) e provedores mistos (ex.: Antigravity).
  * - Usa PI_CODING_AGENT_DIR temporário (nunca escreve em ~/.pi/, ~/.config/goose/ ou ~/Library/).
- * - Lê chaves exclusivamente de variáveis de ambiente (NEXUSMIND_<GRUPO>_API_KEY ou NEXUSMIND_API_KEY).
+ * - Lê chaves exclusivamente de variáveis de ambiente (authEnvVars do catálogo ou fallback).
  * - Nunca imprime chaves de API.
  */
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,6 +24,7 @@ const PI_HOST_NODE_MODULES =
 
 const dryRun = process.argv.includes("--dry-run");
 const catalogArg = process.argv.find((a) => a.startsWith("--catalog="))?.slice("--catalog=".length);
+const providerArg = process.argv.find((a) => a.startsWith("--provider="))?.slice("--provider=".length);
 const catalogSource = catalogArg ? resolve(catalogArg) : DEFAULT_CATALOG;
 
 if (!existsSync(join(PI_HOST_NODE_MODULES, "@earendil-works/pi-ai/package.json"))) {
@@ -57,14 +60,22 @@ try {
     models.setProvider(prov);
   }
 
+  const selectedProviders = providerArg
+    ? providers.filter((p) => p.id === providerArg)
+    : providers;
+
   const results = [];
-  for (const prov of providers) {
-    const firstModel = prov.getModels()[0];
+  for (const prov of selectedProviders) {
+    const provModels = prov.getModels();
+    const firstModel = provModels[0];
     const auth = await models.getAuth(prov.id);
     if (!auth) {
       results.push({
         provider: prov.id,
         model: firstModel?.id ?? null,
+        api: firstModel?.api ?? null,
+        baseUrl: firstModel?.baseUrl ?? prov.baseUrl,
+        modelCount: provModels.length,
         status: "skipped_no_env_key",
       });
       continue;
@@ -73,6 +84,9 @@ try {
       results.push({
         provider: prov.id,
         model: firstModel.id,
+        api: firstModel.api,
+        baseUrl: firstModel.baseUrl,
+        modelCount: provModels.length,
         status: "ready_dry_run",
         authSource: auth.source,
       });
@@ -91,6 +105,7 @@ try {
       provider: prov.id,
       model: firstModel.id,
       api: firstModel.api,
+      baseUrl: firstModel.baseUrl,
       stopReason: reply.stopReason,
       durationMs: Date.now() - t0,
       errorMessage: reply.errorMessage ?? null,

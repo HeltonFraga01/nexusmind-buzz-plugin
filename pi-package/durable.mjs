@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProvider, envApiKeyAuth } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 
@@ -11,6 +12,7 @@ const CATALOG_FILENAME = "catalog.json";
 
 const API_FACTORIES = {
   "anthropic-messages": anthropicMessagesApi,
+  "google-generative-ai": googleGenerativeAIApi,
   "openai-completions": openAICompletionsApi,
   "openai-responses": openAIResponsesApi,
 };
@@ -27,8 +29,11 @@ const DEFAULT_COMPAT_BY_API = {
   "anthropic-messages": {
     supportsMessageThreads: false,
   },
+  "google-generative-ai": {},
 };
 
+const SUPPORTED_VERSIONS = new Set([1, 1.1, "1", "1.1"]);
+const ALLOWED_MODEL_TYPES = new Set(["chat", "image", "video", "audio", "embedding", "classifier"]);
 const STANDARD_THINKING_LEVELS = ["minimal", "low", "medium", "high"];
 const OPT_IN_THINKING_LEVELS = ["xhigh", "max"];
 const ALLOWED_THINKING_KEYS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -62,6 +67,45 @@ function buildEnvVarsForProvider(providerId) {
   }
   const groupVar = `NEXUSMIND_${groupSegment}_API_KEY`;
   return groupVar === "NEXUSMIND_API_KEY" ? [groupVar] : [groupVar, "NEXUSMIND_API_KEY"];
+}
+
+function parseAuthEnvVars(rawAuthEnvVars, providerId) {
+  if (rawAuthEnvVars === undefined) {
+    return buildEnvVarsForProvider(providerId);
+  }
+  if (!Array.isArray(rawAuthEnvVars)) {
+    throw new Error(
+      `Invalid NexusMind catalog provider "${providerId}": "authEnvVars" must be an array of non-empty strings`
+    );
+  }
+  const envVars = rawAuthEnvVars
+    .filter((v) => isNonEmptyString(v))
+    .map((v) => v.trim());
+  if (envVars.length !== rawAuthEnvVars.length || envVars.length === 0) {
+    throw new Error(
+      `Invalid NexusMind catalog provider "${providerId}": "authEnvVars" must be a non-empty array of non-empty strings`
+    );
+  }
+  return Array.from(new Set(envVars));
+}
+
+function parseHeaders(rawHeaders, contextLabel) {
+  if (rawHeaders === undefined) {
+    return undefined;
+  }
+  if (!isPlainObject(rawHeaders)) {
+    throw new Error(`Invalid NexusMind catalog ${contextLabel}: "headers" must be an object`);
+  }
+  const headers = {};
+  for (const [key, val] of Object.entries(rawHeaders)) {
+    if (!isNonEmptyString(key) || typeof val !== "string") {
+      throw new Error(
+        `Invalid NexusMind catalog ${contextLabel}: "headers.${key}" must be a string`
+      );
+    }
+    headers[key.trim()] = val;
+  }
+  return Object.keys(headers).length > 0 ? headers : undefined;
 }
 
 function buildAuthLabel(providerName) {
@@ -150,7 +194,43 @@ function parseCost(rawCost, providerId, modelId) {
   return cost;
 }
 
-function buildModel(rawModel, providerId, api, baseUrl, index) {
+function parseModelType(rawType, providerId, modelId) {
+  if (rawType === undefined) {
+    return "chat";
+  }
+  if (!isNonEmptyString(rawType)) {
+    throw new Error(
+      `Invalid NexusMind catalog provider "${providerId}" (model "${modelId}"): "type" must be a non-empty string`
+    );
+  }
+  const normalized = rawType.trim().toLowerCase();
+  if (!ALLOWED_MODEL_TYPES.has(normalized)) {
+    throw new Error(
+      `Invalid NexusMind catalog provider "${providerId}" (model "${modelId}"): unsupported type "${normalized}"`
+    );
+  }
+  return normalized;
+}
+
+function resolveModelApi(rawApi, providerApi, providerId, modelId) {
+  if (rawApi === undefined) {
+    return providerApi;
+  }
+  if (!isNonEmptyString(rawApi)) {
+    throw new Error(
+      `Invalid NexusMind catalog provider "${providerId}" (model "${modelId}"): "api" must be a non-empty string`
+    );
+  }
+  const api = rawApi.trim();
+  if (!API_FACTORIES[api]) {
+    throw new Error(
+      `Invalid NexusMind catalog provider "${providerId}" (model "${modelId}"): unsupported api "${api}" (expected one of ${Object.keys(API_FACTORIES).join(", ")})`
+    );
+  }
+  return api;
+}
+
+function buildModel(rawModel, providerId, providerApi, providerBaseUrl, index) {
   if (!isPlainObject(rawModel)) {
     throw new Error(
       `Invalid NexusMind catalog provider "${providerId}": model at index ${index} must be an object`
@@ -162,6 +242,11 @@ function buildModel(rawModel, providerId, api, baseUrl, index) {
     );
   }
   const modelId = rawModel.id.trim();
+
+  const modelType = parseModelType(rawModel.type, providerId, modelId);
+  if (modelType !== "chat") {
+    return null;
+  }
 
   if (!isNonEmptyString(rawModel.name)) {
     throw new Error(
@@ -179,10 +264,13 @@ function buildModel(rawModel, providerId, api, baseUrl, index) {
     );
   }
 
+  const api = resolveModelApi(rawModel.api, providerApi, providerId, modelId);
+  const baseUrl = isNonEmptyString(rawModel.baseUrl) ? rawModel.baseUrl.trim() : providerBaseUrl;
   const reasoning = typeof rawModel.reasoning === "boolean" ? rawModel.reasoning : false;
   const input = parseInputModalities(rawModel.input, providerId, modelId);
   const cost = parseCost(rawModel.cost, providerId, modelId);
   const thinkingLevelMap = buildThinkingLevelMap(rawModel, reasoning);
+  const headers = parseHeaders(rawModel.headers, `provider "${providerId}" (model "${modelId}")`);
 
   const defaultCompat = DEFAULT_COMPAT_BY_API[api] ?? {};
   const compat = isPlainObject(rawModel.compat)
@@ -206,8 +294,30 @@ function buildModel(rawModel, providerId, api, baseUrl, index) {
   if (thinkingLevelMap) {
     model.thinkingLevelMap = thinkingLevelMap;
   }
+  if (isPlainObject(rawModel.promptCache)) {
+    model.promptCache = { ...rawModel.promptCache };
+  }
+  if (isPlainObject(rawModel.inputLimits)) {
+    model.inputLimits = { ...rawModel.inputLimits };
+  }
+  if (headers) {
+    model.headers = headers;
+  }
 
   return model;
+}
+
+function buildProviderApiMap(models, fallbackApi) {
+  const usedApis = Array.from(new Set(models.map((m) => m.api)));
+  if (usedApis.length <= 1) {
+    const onlyApi = usedApis[0] ?? fallbackApi;
+    return API_FACTORIES[onlyApi]();
+  }
+  const map = {};
+  for (const apiName of usedApis) {
+    map[apiName] = API_FACTORIES[apiName]();
+  }
+  return map;
 }
 
 function buildProvider(rawProvider, index) {
@@ -226,8 +336,7 @@ function buildProvider(rawProvider, index) {
     throw new Error(`Invalid NexusMind catalog provider "${providerId}": missing required field "api"`);
   }
   const api = rawProvider.api.trim();
-  const apiFactory = API_FACTORIES[api];
-  if (!apiFactory) {
+  if (!API_FACTORIES[api]) {
     throw new Error(
       `Invalid NexusMind catalog provider "${providerId}": unsupported api "${api}" (expected one of ${Object.keys(API_FACTORIES).join(", ")})`
     );
@@ -236,6 +345,8 @@ function buildProvider(rawProvider, index) {
     throw new Error(`Invalid NexusMind catalog provider "${providerId}": missing required field "baseUrl"`);
   }
   const baseUrl = rawProvider.baseUrl.trim();
+  const envVars = parseAuthEnvVars(rawProvider.authEnvVars, providerId);
+  const headers = parseHeaders(rawProvider.headers, `provider "${providerId}"`);
 
   if (!Array.isArray(rawProvider.models) || rawProvider.models.length === 0) {
     throw new Error(
@@ -243,20 +354,32 @@ function buildProvider(rawProvider, index) {
     );
   }
 
-  const models = rawProvider.models.map((rawModel, mIdx) =>
-    buildModel(rawModel, providerId, api, baseUrl, mIdx)
-  );
+  const models = rawProvider.models
+    .map((rawModel, mIdx) => buildModel(rawModel, providerId, api, baseUrl, mIdx))
+    .filter((m) => m !== null);
 
-  return createProvider({
+  if (models.length === 0) {
+    throw new Error(
+      `Invalid NexusMind catalog provider "${providerId}": "models" has no chat models after filtering`
+    );
+  }
+
+  const providerConfig = {
     id: providerId,
     name: rawProvider.name.trim(),
     baseUrl,
     auth: {
-      apiKey: envApiKeyAuth(buildAuthLabel(rawProvider.name), buildEnvVarsForProvider(providerId)),
+      apiKey: envApiKeyAuth(buildAuthLabel(rawProvider.name), envVars),
     },
-    api: apiFactory(),
+    api: buildProviderApiMap(models, api),
     models,
-  });
+  };
+
+  if (headers) {
+    providerConfig.headers = headers;
+  }
+
+  return createProvider(providerConfig);
 }
 
 export default async function setup() {
@@ -278,9 +401,9 @@ export default async function setup() {
   if (!isPlainObject(catalog)) {
     throw new Error("Invalid NexusMind catalog: root must be a JSON object");
   }
-  if (catalog.version !== 1) {
+  if (!SUPPORTED_VERSIONS.has(catalog.version)) {
     throw new Error(
-      `Invalid NexusMind catalog: unsupported version ${JSON.stringify(catalog.version)} (expected 1)`
+      `Invalid NexusMind catalog: unsupported version ${JSON.stringify(catalog.version)} (expected 1 or "1.1")`
     );
   }
   if (!Array.isArray(catalog.providers)) {
