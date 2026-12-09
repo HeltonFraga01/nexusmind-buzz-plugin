@@ -15,7 +15,7 @@ import {
   resolveModelRowStatus,
   getModelGroups,
   accountGroupsToMap,
-} from "./dist/plugin.js";
+} from "./plugin.js";
 
 function createFakeReact() {
   const states = [];

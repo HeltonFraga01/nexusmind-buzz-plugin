@@ -230,7 +230,10 @@ export function resolveModelRowStatus(params: {
 
   const monitorHealth = String(params.monitor?.health || "").trim().toLowerCase();
   const monitorErrRate = typeof params.monitor?.errorRate === "number" ? params.monitor.errorRate : 0;
-  const isQuarantined = Boolean(params.quarantine && (!params.quarantine.until || params.quarantine.until > Date.now()));
+  const quarantineExp = params.quarantine?.expiresAt ? Date.parse(params.quarantine.expiresAt) : NaN;
+  const isQuarantined = Boolean(
+    params.quarantine && (!Number.isFinite(quarantineExp) || quarantineExp > Date.now())
+  );
   const benchDegraded = Boolean(
     params.qualityBench && (!params.qualityBench.online || params.qualityBench.toolCallOk === false)
   );
@@ -248,7 +251,7 @@ export function resolveModelRowStatus(params: {
       : monitorErrRate >= 0.05
       ? `Taxa de erro de ${Math.round(monitorErrRate * 100)}% nas últimas 24 h`
       : benchDegraded
-      ? params.qualityBench?.error || "Instabilidade detectada no benchmark"
+      ? params.qualityBench?.errorMsg || "Instabilidade detectada no benchmark"
       : "Canal degradado nas últimas 24 h";
     return { state: "unstable", label: "Instável", tone: "warn", detail };
   }
@@ -921,25 +924,37 @@ export function createModelsTabComponent(ctx: any) {
   const h = React.createElement;
 
   return function ModelsTab(props: ModelsTabProps) {
-    const [selectedGroup, setSelectedGroup] = React.useState<string>("all");
-    const [searchQuery, setSearchQuery] = React.useState<string>("");
-    const [showDisabled, setShowDisabled] = React.useState<boolean>(Boolean(props.initialShowDisabled));
-    const [bulkMenuOpen, setBulkMenuOpen] = React.useState<boolean>(Boolean(props.initialBulkMenuOpen));
-    const [openRowMenuId, setOpenRowMenuId] = React.useState<string | null>(props.initialOpenRowMenuId ?? null);
-    const [pendingConfirm, setPendingConfirm] = React.useState<BulkActionId | null>(
+    const [selectedGroup, setSelectedGroup] = React.useState("all") as [string, (v: string) => void];
+    const [searchQuery, setSearchQuery] = React.useState("") as [string, (v: string) => void];
+    const [showDisabled, setShowDisabled] = React.useState(Boolean(props.initialShowDisabled)) as [
+      boolean,
+      (v: boolean | ((prev: boolean) => boolean)) => void
+    ];
+    const [bulkMenuOpen, setBulkMenuOpen] = React.useState(Boolean(props.initialBulkMenuOpen)) as [
+      boolean,
+      (v: boolean | ((prev: boolean) => boolean)) => void
+    ];
+    const [openRowMenuId, setOpenRowMenuId] = React.useState(props.initialOpenRowMenuId ?? null) as [
+      string | null,
+      (v: string | null | ((prev: string | null) => string | null)) => void
+    ];
+    const [pendingConfirm, setPendingConfirm] = React.useState(
       props.initialPendingConfirmAction ?? null
-    );
+    ) as [BulkActionId | null, (v: BulkActionId | null) => void];
 
-    const [spendByModel, setSpendByModel] = React.useState<Record<string, number>>(
+    const [spendByModel, setSpendByModel] = React.useState(
       () => props.initialSpendByModel || {}
-    );
-    const [monitorByModel, setMonitorByModel] = React.useState<Record<string, ModelMonitorMetric>>(
+    ) as [Record<string, number>, (v: Record<string, number>) => void];
+    const [monitorByModel, setMonitorByModel] = React.useState(
       () => props.initialMonitorByModel || {}
-    );
-    const [telemetryNote, setTelemetryNote] = React.useState<string | null>(null);
-    const [agentCountsByModel, setAgentCountsByModel] = React.useState<Record<string, number>>(
+    ) as [Record<string, ModelMonitorMetric>, (v: Record<string, ModelMonitorMetric>) => void];
+    const [telemetryNote, setTelemetryNote] = React.useState(null) as [
+      string | null,
+      (v: string | null) => void
+    ];
+    const [agentCountsByModel, setAgentCountsByModel] = React.useState(
       () => props.initialAgentCountsByModel || countAgentsByModelFromSnapshot(ctx)
-    );
+    ) as [Record<string, number>, (v: Record<string, number>) => void];
 
     // Mantém contagem de agentes sincronizada com ctx.agents.snapshot()
     React.useEffect(() => {
@@ -979,7 +994,7 @@ export function createModelsTabComponent(ctx: any) {
 
         const [modelsSpendRes, monitorModelsRes] = await Promise.all([
           apiClient.getDashboardModels({ start_date, end_date }).catch(() => null),
-          fetchChannelMonitorModels(wrappedCtx as any, { token: tok, range: "24h" }).catch(() => null),
+          fetchChannelMonitorModels(wrappedCtx as any, tok, { range: "24h" }).catch(() => null),
         ]);
         if (cancelled) return;
 
@@ -1025,7 +1040,7 @@ export function createModelsTabComponent(ctx: any) {
       };
     }, [props.token, props.models.length]);
 
-    const prepared = React.useMemo(
+    const prepared: PreparedModelsResult = React.useMemo(
       () =>
         prepareModelsList({
           models: props.models,
