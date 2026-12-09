@@ -858,7 +858,7 @@ async function pingModel(ctx, modelId, group) {
   if (typeof (host == null ? void 0 : host.request) !== "function") {
     return { online: false, latencyMs: null, error: "ctx.host.request indisponível" };
   }
-  const isAnthropic = group.id === "nexusmind_anthropic";
+  const isAnthropic = group.platformKey === "anthropic" || group.id === "nexusmind_anthropic";
   const url = isAnthropic ? "https://api.nexusmind.digital/v1/messages" : "https://api.nexusmind.digital/v1/chat/completions";
   const headers = isAnthropic ? {
     "x-api-key": group.defaultKey,
@@ -923,7 +923,7 @@ async function selectBestModelByTier(ctx, groups, input = {}) {
   const catalog = /* @__PURE__ */ new Map();
   if (typeof (host == null ? void 0 : host.request) === "function") {
     await Promise.all(
-      Object.values(groups).map(async (grp) => {
+      Object.values(groups).filter((grp) => Boolean(grp.defaultKey)).map(async (grp) => {
         try {
           const res = await host.request({
             url: "https://api.nexusmind.digital/v1/models",
@@ -1083,13 +1083,26 @@ function saveDecisionsConfig(ctx, cfg) {
 }
 function resolveGroupForModel(modelId, groups, fallbackGroup) {
   const m = String(modelId || "").toLowerCase();
-  if (m.includes("grok") && groups.nexusmind_grok) return groups.nexusmind_grok;
-  if (m.includes("claude") && groups.nexusmind_anthropic) return groups.nexusmind_anthropic;
-  if ((m.includes("gemini") || m.includes("antigravity")) && groups.nexusmind_antigravity) {
-    return groups.nexusmind_antigravity;
+  const values = Object.values(groups);
+  const findByPlatform = (platform) => values.find((g) => g.platformKey === platform && g.defaultKey) || values.find((g) => g.platformKey === platform);
+  if (m.includes("grok")) {
+    const g = groups.nexusmind_grok || findByPlatform("grok");
+    if (g) return g;
+  }
+  if (m.includes("claude")) {
+    const g = groups.nexusmind_anthropic || findByPlatform("anthropic");
+    if (g) return g;
+  }
+  if (m.includes("antigravity") || m.includes("thinking") || m.includes("-high") || m.includes("-medium") || m.includes("-low")) {
+    const g = groups.nexusmind_antigravity || findByPlatform("antigravity");
+    if (g) return g;
+  }
+  if (m.includes("gemini")) {
+    const g = groups.nexusmind_gemini || findByPlatform("gemini") || groups.nexusmind_antigravity || findByPlatform("antigravity");
+    if (g) return g;
   }
   if (groups.nexusmind_openai) return groups.nexusmind_openai;
-  return fallbackGroup;
+  return values.find((g) => Boolean(g.defaultKey)) || fallbackGroup;
 }
 function getKnownDecisionModels(groups) {
   var _a, _b, _c, _d;
@@ -1422,7 +1435,7 @@ function createNexusMindDecisionProvider(ctx, groups) {
         if ((_a2 = options == null ? void 0 : options.signal) == null ? void 0 : _a2.aborted) {
           return { outcome: "failed", reason: "timeout" };
         }
-        const isAnthropic = grp.id === "nexusmind_anthropic";
+        const isAnthropic = grp.platformKey === "anthropic" || grp.id === "nexusmind_anthropic";
         const url = isAnthropic ? "https://api.nexusmind.digital/v1/messages" : "https://api.nexusmind.digital/v1/chat/completions";
         const headers = isAnthropic ? {
           "x-api-key": grp.defaultKey,
@@ -1612,16 +1625,30 @@ function decodeFileContent(raw) {
 }
 function inferCanonicalGroupForModel(modelId, groups) {
   const m = String(modelId || "").toLowerCase();
-  if (m.includes("grok") && groups.nexusmind_grok) return groups.nexusmind_grok;
-  if ((m.includes("/") || m.includes(":free")) && groups.nexusmind_openai) {
-    return groups.nexusmind_openai;
+  const values = Object.values(groups);
+  const findByPlatform = (platform) => values.find((g) => g.platformKey === platform && g.defaultKey) || values.find((g) => g.platformKey === platform);
+  if (m.includes("grok")) {
+    const g = groups.nexusmind_grok || findByPlatform("grok");
+    if (g) return g;
   }
-  if ((m.includes("gemini") || m.includes("antigravity") || m.includes("thinking") || m.includes("-high") || m.includes("-medium") || m.includes("-low")) && groups.nexusmind_antigravity) {
-    return groups.nexusmind_antigravity;
+  if (m.includes("/") || m.includes(":free")) {
+    const g = groups.nexusmind_openai || findByPlatform("openai");
+    if (g) return g;
   }
-  if (m.includes("claude") && groups.nexusmind_anthropic) return groups.nexusmind_anthropic;
+  if (m.includes("antigravity") || m.includes("thinking") || m.includes("-high") || m.includes("-medium") || m.includes("-low")) {
+    const g = groups.nexusmind_antigravity || findByPlatform("antigravity");
+    if (g) return g;
+  }
+  if (m.includes("gemini")) {
+    const g = groups.nexusmind_gemini || findByPlatform("gemini") || groups.nexusmind_antigravity || findByPlatform("antigravity");
+    if (g) return g;
+  }
+  if (m.includes("claude")) {
+    const g = groups.nexusmind_anthropic || findByPlatform("anthropic");
+    if (g) return g;
+  }
   if (groups.nexusmind_openai) return groups.nexusmind_openai;
-  return Object.values(groups)[0];
+  return values.find((g) => Boolean(g.defaultKey)) || values[0];
 }
 async function loadGatewayUsageByModel(ctx) {
   var _a;
@@ -8628,6 +8655,22 @@ function createNexusMindApiClient(ctx, options) {
         isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
       });
     },
+    listAvailableGroups() {
+      return requestResource({
+        method: "GET",
+        path: "/groups/available",
+        cacheKey: "groups_available",
+        isEmpty: (d) => !Array.isArray(d) || d.length === 0
+      });
+    },
+    getUserGroupRates() {
+      return requestResource({
+        method: "GET",
+        path: "/groups/rates",
+        cacheKey: "groups_rates",
+        isEmpty: (d) => !d || typeof d !== "object" || Object.keys(d).length === 0
+      });
+    },
     getApiKeysUsage(apiKeyIds) {
       const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
       return requestResource({
@@ -13433,6 +13476,401 @@ const NEXUSMIND_THEME_CSS = `
   }
 }
 `;
+function resolveGatewayOrigin() {
+  try {
+    const u = new URL(NEXUSMIND_API_BASE_URL);
+    const host = u.hostname.startsWith("api.") ? u.hostname : `api.${u.hostname}`;
+    return `${u.protocol}//${host}`;
+  } catch {
+    return `${"https:"}//${"api.nexusmind.digital"}`;
+  }
+}
+const GATEWAY_ANTHROPIC_BASE_URL = resolveGatewayOrigin();
+const GATEWAY_OPENAI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1`;
+const GATEWAY_GEMINI_NATIVE_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1beta`;
+function envVarFor(prefix) {
+  return `${prefix}_API_KEY`;
+}
+const PLATFORM_PRESENTATION_MAP = Object.freeze({
+  openai: {
+    platformKey: "openai",
+    label: "OpenAI",
+    logoKey: "openai",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("OPENAI"),
+    defaultModel: "gpt-6.1-terra",
+    defaultCtx: 131072,
+    defaultOut: 8192,
+    isGeneric: false
+  },
+  anthropic: {
+    platformKey: "anthropic",
+    label: "Anthropic",
+    logoKey: "claude",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "anthropic",
+    baseUrl: GATEWAY_ANTHROPIC_BASE_URL,
+    piApi: "anthropic-messages",
+    piBaseUrl: GATEWAY_ANTHROPIC_BASE_URL,
+    apiKeyEnv: envVarFor("ANTHROPIC"),
+    defaultModel: "claude-sonnet-4-6",
+    defaultCtx: 2e5,
+    defaultOut: 8192,
+    isGeneric: false
+  },
+  gemini: {
+    platformKey: "gemini",
+    label: "Gemini",
+    logoKey: "gemini",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    nativeBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("GEMINI"),
+    defaultModel: "gemini-2.5-flash",
+    defaultCtx: 1048576,
+    defaultOut: 65536,
+    isGeneric: false
+  },
+  antigravity: {
+    platformKey: "antigravity",
+    label: "Antigravity",
+    logoKey: "gemini",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("ANTIGRAVITY"),
+    defaultModel: "gemini-2.5-flash",
+    defaultCtx: 1048576,
+    defaultOut: 65536,
+    isGeneric: false
+  },
+  grok: {
+    platformKey: "grok",
+    label: "Grok",
+    logoKey: "grok",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("GROK"),
+    defaultModel: "grok-4.5",
+    defaultCtx: 131072,
+    defaultOut: 8192,
+    isGeneric: false
+  }
+});
+const CANONICAL_PLATFORM_PROVIDER_IDS = Object.freeze({
+  openai: "nexusmind_openai",
+  anthropic: "nexusmind_anthropic",
+  gemini: "nexusmind_gemini",
+  antigravity: "nexusmind_antigravity",
+  grok: "nexusmind_grok"
+});
+function normalizePlatformKey(rawPlatform, groupName) {
+  const p = String(rawPlatform || "").trim().toLowerCase();
+  if (p === "claude") return "anthropic";
+  if (p === "xai") return "grok";
+  if (p === "google" || p === "google-ai" || p === "vertex-gemini") return "gemini";
+  if (p) return p;
+  const n = String(groupName || "").trim().toLowerCase();
+  if (n.includes("antigravity")) return "antigravity";
+  if (n.includes("gemini")) return "gemini";
+  if (n.includes("claude") || n.includes("anthropic")) return "anthropic";
+  if (n.includes("grok") || n.includes("xai")) return "grok";
+  if (n.includes("openai") || n.includes("gpt")) return "openai";
+  return "custom";
+}
+function slugifyGroupSegment(input) {
+  return String(input || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "group";
+}
+function getPlatformPresentation(rawPlatform, groupName) {
+  const key = normalizePlatformKey(rawPlatform, groupName);
+  const known = PLATFORM_PRESENTATION_MAP[key];
+  if (known) return known;
+  const cleanLabel = key === "custom" ? String(groupName || "").trim() || "Grupo" : key.charAt(0).toUpperCase() + key.slice(1);
+  const envSlug = slugifyGroupSegment(key === "custom" ? groupName || "custom" : key).toUpperCase();
+  return {
+    platformKey: key,
+    label: cleanLabel,
+    logoKey: "generic",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor(`NEXUSMIND_${envSlug}`),
+    defaultModel: "",
+    defaultCtx: 131072,
+    defaultOut: 8192,
+    isGeneric: true
+  };
+}
+function deriveProviderIdForGroup(group, usedIds) {
+  const platformKey = normalizePlatformKey(group.platform, group.name);
+  const canonicalId = CANONICAL_PLATFORM_PROVIDER_IDS[platformKey];
+  if (canonicalId && !usedIds.has(canonicalId)) {
+    usedIds.add(canonicalId);
+    return canonicalId;
+  }
+  const baseSlug = slugifyGroupSegment(group.name || platformKey);
+  const candidate = baseSlug.startsWith("nexusmind_") ? baseSlug : `nexusmind_${baseSlug}`;
+  if (!usedIds.has(candidate)) {
+    usedIds.add(candidate);
+    return candidate;
+  }
+  const withId = `${candidate}_${group.id}`;
+  usedIds.add(withId);
+  return withId;
+}
+function formatRateMultiplier(rate) {
+  if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) return "1x";
+  const rounded = Number(rate.toFixed(2));
+  return `${rounded}x`;
+}
+function buildAccountGroupsFromApi(input) {
+  const keysList = Array.isArray(input.keys) ? input.keys : [];
+  const ratesMap = input.rates && typeof input.rates === "object" ? input.rates : {};
+  const localKeys = input.localKeys && typeof input.localKeys === "object" ? input.localKeys : {};
+  const mergedGroupById = /* @__PURE__ */ new Map();
+  for (const g of Array.isArray(input.groups) ? input.groups : []) {
+    if (g && typeof g.id === "number") {
+      mergedGroupById.set(g.id, g);
+    }
+  }
+  for (const k of keysList) {
+    if ((k == null ? void 0 : k.group) && typeof k.group.id === "number" && !mergedGroupById.has(k.group.id)) {
+      mergedGroupById.set(k.group.id, k.group);
+    }
+  }
+  const activeKeyByGroupId = /* @__PURE__ */ new Map();
+  for (const k of keysList) {
+    if (!k || typeof k.group_id !== "number") continue;
+    const isKeyActive = String(k.status || "active").toLowerCase() === "active";
+    if (!isKeyActive) continue;
+    if (!activeKeyByGroupId.has(k.group_id)) {
+      activeKeyByGroupId.set(k.group_id, k);
+    }
+  }
+  const platformRank = {
+    openai: 1,
+    anthropic: 2,
+    antigravity: 3,
+    grok: 4,
+    gemini: 5
+  };
+  const sortedGroups = Array.from(mergedGroupById.values()).sort((a, b) => {
+    const pa = platformRank[normalizePlatformKey(a.platform, a.name)] ?? 99;
+    const pb = platformRank[normalizePlatformKey(b.platform, b.name)] ?? 99;
+    if (pa !== pb) return pa - pb;
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  });
+  const usedIds = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const g of sortedGroups) {
+    const providerId = deriveProviderIdForGroup(g, usedIds);
+    const presentation = getPlatformPresentation(g.platform, g.name);
+    const activeKey = activeKeyByGroupId.get(g.id) || null;
+    const localKeyVal = typeof localKeys[providerId] === "string" ? localKeys[providerId].trim() : "";
+    const apiKeyVal = typeof (activeKey == null ? void 0 : activeKey.key) === "string" ? activeKey.key.trim() : "";
+    const effectiveKey = apiKeyVal || localKeyVal;
+    const hasActiveKey = Boolean(activeKey || localKeyVal);
+    const groupStatus = String(g.status || "active").toLowerCase();
+    const isGroupActive = groupStatus === "active";
+    const enabled = isGroupActive && hasActiveKey;
+    let disabledReason = null;
+    if (!isGroupActive) {
+      disabledReason = `Grupo inativo na conta (${groupStatus})`;
+    } else if (!hasActiveKey) {
+      disabledReason = "Sem chave ativa vinculada a este grupo";
+    }
+    const overrideRate = ratesMap[String(g.id)];
+    const rateMultiplier = typeof overrideRate === "number" && Number.isFinite(overrideRate) && overrideRate > 0 ? overrideRate : typeof g.rate_multiplier === "number" && Number.isFinite(g.rate_multiplier) && g.rate_multiplier > 0 ? g.rate_multiplier : 1;
+    const cleanName = String(g.name || presentation.label).trim() || presentation.label;
+    const displayName = cleanName.toLowerCase().startsWith("nexusmind") ? cleanName : `NexusMind ${cleanName}`;
+    out.push({
+      id: providerId,
+      groupId: g.id,
+      platformKey: presentation.platformKey,
+      platformLabel: presentation.label,
+      groupName: cleanName,
+      displayName,
+      description: String(g.description || "").trim() || `Grupo ${cleanName} (${presentation.label}) via NexusMind Gateway`,
+      logoKey: presentation.logoKey,
+      accentToken: presentation.accentToken,
+      accentSoftToken: presentation.accentSoftToken,
+      accentBorderToken: presentation.accentBorderToken,
+      rateMultiplier,
+      subscriptionType: String(g.subscription_type || "standard"),
+      isExclusive: Boolean(g.is_exclusive),
+      status: groupStatus,
+      hasActiveKey,
+      enabled,
+      disabledReason,
+      activeKeyId: (activeKey == null ? void 0 : activeKey.id) ?? null,
+      activeKeyName: (activeKey == null ? void 0 : activeKey.name) ?? null,
+      defaultKey: effectiveKey,
+      defaultModel: presentation.defaultModel,
+      defaultCtx: presentation.defaultCtx,
+      defaultOut: presentation.defaultOut,
+      engine: presentation.engine,
+      baseUrl: presentation.baseUrl,
+      nativeBaseUrl: presentation.nativeBaseUrl,
+      piApi: presentation.piApi,
+      piBaseUrl: presentation.piBaseUrl,
+      apiKeyEnv: presentation.apiKeyEnv,
+      isGenericPlatform: presentation.isGeneric,
+      isOfflineFallback: false
+    });
+  }
+  return out;
+}
+function getOfflineFallbackGroups(localKeys = {}) {
+  const seeds = [
+    { id: "nexusmind_openai", platform: "openai", name: "Saldo OpenAI" },
+    { id: "nexusmind_anthropic", platform: "anthropic", name: "Saldo Claude" },
+    { id: "nexusmind_antigravity", platform: "antigravity", name: "Antigravity-Saldo" },
+    { id: "nexusmind_grok", platform: "grok", name: "Grok" },
+    { id: "nexusmind_gemini", platform: "gemini", name: "Gemini-Saldo" }
+  ];
+  return seeds.map((seed) => {
+    const pres = getPlatformPresentation(seed.platform, seed.name);
+    const localKey = typeof localKeys[seed.id] === "string" ? localKeys[seed.id].trim() : "";
+    const hasKey = Boolean(localKey);
+    return {
+      id: seed.id,
+      groupId: null,
+      platformKey: pres.platformKey,
+      platformLabel: pres.label,
+      groupName: seed.name,
+      displayName: `NexusMind ${seed.name}`,
+      description: `${seed.name} (modo offline — sem conexão)`,
+      logoKey: pres.logoKey,
+      accentToken: pres.accentToken,
+      accentSoftToken: pres.accentSoftToken,
+      accentBorderToken: pres.accentBorderToken,
+      rateMultiplier: 1,
+      subscriptionType: "standard",
+      isExclusive: false,
+      status: "offline",
+      hasActiveKey: hasKey,
+      enabled: hasKey,
+      disabledReason: hasKey ? null : "Sem conexão e sem chave local em auth.json",
+      activeKeyId: null,
+      activeKeyName: null,
+      defaultKey: localKey,
+      defaultModel: pres.defaultModel,
+      defaultCtx: pres.defaultCtx,
+      defaultOut: pres.defaultOut,
+      engine: pres.engine,
+      baseUrl: pres.baseUrl,
+      nativeBaseUrl: pres.nativeBaseUrl,
+      piApi: pres.piApi,
+      piBaseUrl: pres.piBaseUrl,
+      apiKeyEnv: pres.apiKeyEnv,
+      isGenericPlatform: pres.isGeneric,
+      isOfflineFallback: true
+    };
+  });
+}
+function accountGroupsToMap(groups) {
+  const map = {};
+  for (const g of groups) {
+    if (g == null ? void 0 : g.id) map[g.id] = g;
+  }
+  return map;
+}
+async function loadAccountGroups(ctx, options) {
+  var _a;
+  const client = createNexusMindApiClient(ctx, {
+    baseUrl: options.baseUrl,
+    getToken: options.getToken,
+    storage: options.storage,
+    timeoutMs: options.timeoutMs,
+    now: options.now
+  });
+  const [groupsRes, keysRes, ratesRes] = await Promise.all([
+    client.listAvailableGroups(),
+    client.listApiKeys({ page: 1, page_size: 100 }),
+    client.getUserGroupRates()
+  ]);
+  const rawGroups = Array.isArray(groupsRes.data) ? groupsRes.data : [];
+  const rawKeys = Array.isArray((_a = keysRes.data) == null ? void 0 : _a.items) ? keysRes.data.items : [];
+  const rawRates = ratesRes.data && typeof ratesRes.data === "object" ? ratesRes.data : null;
+  const bothFailed = (groupsRes.status === "error" || groupsRes.status === "empty") && rawGroups.length === 0 && rawKeys.length === 0;
+  if (bothFailed) {
+    return {
+      status: groupsRes.status === "error" ? "error" : "empty",
+      data: null,
+      fetched_at: groupsRes.fetched_at || keysRes.fetched_at || null,
+      source: groupsRes.source,
+      route: "/groups/available",
+      error: groupsRes.error || keysRes.error
+    };
+  }
+  const built = buildAccountGroupsFromApi({
+    groups: rawGroups,
+    keys: rawKeys,
+    rates: rawRates,
+    localKeys: options.localKeys
+  });
+  const isAnyStale = groupsRes.status === "stale" || keysRes.status === "stale";
+  const status = built.length === 0 ? "empty" : isAnyStale ? "stale" : "live";
+  return {
+    status,
+    data: built,
+    fetched_at: groupsRes.fetched_at || keysRes.fetched_at || (options.now ? options.now() : /* @__PURE__ */ new Date()).toISOString(),
+    source: groupsRes.source !== "none" ? groupsRes.source : keysRes.source,
+    route: "/groups/available",
+    ...groupsRes.error || keysRes.error ? { error: groupsRes.error || keysRes.error } : {}
+  };
+}
+function buildDynamicSyncProviders(groups) {
+  const out = {};
+  for (const g of groups) {
+    if (!(g == null ? void 0 : g.id)) continue;
+    out[g.id] = {
+      id: g.id,
+      groupName: g.groupName,
+      platform: g.platformKey,
+      engine: g.engine,
+      api_key_env: g.apiKeyEnv,
+      base_url: g.baseUrl,
+      ...g.nativeBaseUrl ? { native_base_url: g.nativeBaseUrl } : {},
+      display_name: g.displayName,
+      description: g.description,
+      default_ctx: g.defaultCtx,
+      default_out: g.defaultOut,
+      default_model: g.defaultModel,
+      pi_api: g.piApi,
+      pi_baseUrl: g.piBaseUrl,
+      rate_multiplier: g.rateMultiplier,
+      enabled: g.enabled
+    };
+  }
+  return out;
+}
 const GOOSE_MAX_MODELS_PER_GROUP = 40;
 function selectTopGooseModelsByGroup(params) {
   var _a;
@@ -13440,6 +13878,7 @@ function selectTopGooseModelsByGroup(params) {
   const usageByModel = params.usageByModel || {};
   const liveProbes = params.liveProbes || {};
   const policy = loadSavedRoutingPolicy();
+  const effectiveGroups = params.groups && Object.keys(params.groups).length > 0 ? params.groups : getActiveGroupsMap();
   const normalizedProbes = {};
   for (const [mid, p] of Object.entries(liveProbes)) {
     if ((p == null ? void 0 : p.status) === "ok" || (p == null ? void 0 : p.status) === "error") {
@@ -13448,7 +13887,7 @@ function selectTopGooseModelsByGroup(params) {
   }
   const snap = buildModelRankingSnapshot({
     catalogModels: params.catalogModels || [],
-    groups: CANONICAL_GROUPS,
+    groups: effectiveGroups,
     usageByModel,
     usageSampleSize: params.usageSampleSize || 0,
     liveProbes: normalizedProbes,
@@ -13467,7 +13906,7 @@ function selectTopGooseModelsByGroup(params) {
   const out = {};
   for (const [pid, rawList] of Object.entries(params.groupModelsMap)) {
     const unique = Array.from(new Set((rawList || []).filter(Boolean)));
-    const defModel = (_a = CANONICAL_GROUPS[pid]) == null ? void 0 : _a.defaultModel;
+    const defModel = (_a = effectiveGroups[pid]) == null ? void 0 : _a.defaultModel;
     const scored = unique.map((mid) => {
       var _a2;
       const low = mid.toLowerCase();
@@ -13672,6 +14111,13 @@ const SVG_ICONS = {
     props.h("path", {
       d: "M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"
     })
+  ),
+  generic: (props = {}) => props.h(
+    "svg",
+    { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.75, strokeLinecap: "round", strokeLinejoin: "round", width: 18, height: 18, ...props },
+    props.h("polygon", { points: "12 2 2 7 12 12 22 7 12 2" }),
+    props.h("polyline", { points: "2 17 12 22 22 17" }),
+    props.h("polyline", { points: "2 12 12 17 22 12" })
   ),
   // Minimalist Functional Icons (Buzz UI Standard)
   dashboard: (props = {}) => props.h(
@@ -13890,13 +14336,69 @@ async function resolveGroupKey(ctx, grupo) {
   }
   return "";
 }
-async function hydrateCanonicalGroupKeys(ctx) {
-  for (const g of Object.values(CANONICAL_GROUPS)) {
+let _liveAccountGroups = getOfflineFallbackGroups();
+function getActiveAccountGroups() {
+  return _liveAccountGroups;
+}
+function getActiveGroupsMap() {
+  return accountGroupsToMap(_liveAccountGroups);
+}
+function setActiveAccountGroups(groups) {
+  if (!Array.isArray(groups) || groups.length === 0) return;
+  _liveAccountGroups = groups;
+  for (const g of groups) {
+    const canon = CANONICAL_GROUPS[g.id];
+    if (canon && g.defaultKey) {
+      canon.defaultKey = g.defaultKey;
+    }
+  }
+}
+async function readAllLocalGroupKeys(ctx) {
+  var _a, _b;
+  const out = {};
+  if (typeof ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile) === "function") {
+    for (const p of NEXUSMIND_AUTH_JSON_PATHS) {
+      try {
+        const raw = await ctx.host.readFile(p);
+        if (!raw) continue;
+        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+        const data = JSON.parse(text);
+        if (data && typeof data === "object") {
+          for (const [k, v] of Object.entries(data)) {
+            const key = v && typeof v.key === "string" ? v.key : "";
+            if (key && !out[k]) out[k] = key;
+          }
+        }
+      } catch {
+      }
+    }
+  }
+  if (Object.keys(out).length === 0 && typeof ((_b = ctx == null ? void 0 : ctx.host) == null ? void 0 : _b.spawn) === "function") {
     try {
-      g.defaultKey = await resolveGroupKey(ctx, g.id);
+      await resolveGroupKey(ctx, "nexusmind_openai");
+      if (_spawnedAuthCache == null ? void 0 : _spawnedAuthCache.data) {
+        for (const [k, v] of Object.entries(_spawnedAuthCache.data)) {
+          const key = v && typeof v.key === "string" ? v.key : "";
+          if (key && !out[k]) out[k] = key;
+        }
+      }
     } catch {
     }
   }
+  return out;
+}
+async function hydrateCanonicalGroupKeys(ctx) {
+  const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({}));
+  for (const g of Object.values(CANONICAL_GROUPS)) {
+    try {
+      g.defaultKey = localKeys[g.id] || await resolveGroupKey(ctx, g.id);
+    } catch {
+    }
+  }
+  _liveAccountGroups = _liveAccountGroups.map((g) => {
+    const k = localKeys[g.id] || g.defaultKey;
+    return k && k !== g.defaultKey ? { ...g, defaultKey: k, hasActiveKey: true, enabled: true, disabledReason: null } : g;
+  });
 }
 const ANTHROPIC_ONLY_CLAUDE = /* @__PURE__ */ new Set([
   "claude-fable-5-2",
@@ -13919,17 +14421,29 @@ const ANTIGRAVITY_ONLY_CLAUDE = /* @__PURE__ */ new Set([
   "claude-sonnet-5-5-low",
   "claude-sonnet-5-5-medium"
 ]);
-function getModelGroups(m) {
+function getModelGroups(m, activeGroups) {
   if (!m) return [];
   if (Array.isArray(m.groups) && m.groups.length > 0) return m.groups;
   const rawId = typeof m === "string" ? m : m.id || "";
   const mid = rawId.toLowerCase();
   if (!mid) return [];
+  const knownGroups = activeGroups || getActiveGroupsMap();
   const groups = [];
   if (mid.includes("grok")) {
     groups.push("nexusmind_grok");
   }
-  if (mid.includes("gemini") || mid.includes("antigravity") || mid.includes("tab_flash") || mid.includes("gpt-oss") || mid.includes("imagen")) {
+  if (mid.includes("gemini")) {
+    const geminiGroup = Object.values(knownGroups).find(
+      (g) => (g == null ? void 0 : g.platformKey) === "gemini" || (g == null ? void 0 : g.id) === "nexusmind_gemini"
+    );
+    if (geminiGroup && !groups.includes(geminiGroup.id)) {
+      groups.push(geminiGroup.id);
+    }
+    if (!groups.includes("nexusmind_antigravity")) {
+      groups.push("nexusmind_antigravity");
+    }
+  }
+  if (mid.includes("antigravity") || mid.includes("tab_flash") || mid.includes("gpt-oss") || mid.includes("imagen")) {
     if (!groups.includes("nexusmind_antigravity")) {
       groups.push("nexusmind_antigravity");
     }
@@ -13999,9 +14513,9 @@ const OFFICIAL_ENDPOINTS = [
     id: "gemini",
     label: "Gemini Native API",
     tag: "v1beta",
-    tagColor: "#0284c7",
-    url: "https://api.nexusmind.digital/antigravity/v1beta",
-    desc: "Google GenAI SDK nativo (generateContent)"
+    tagColor: "var(--accent-9)",
+    url: GATEWAY_GEMINI_NATIVE_BASE_URL,
+    desc: "Google GenAI SDK nativo (/v1beta/models)"
   },
   {
     id: "antigravity",
@@ -14094,21 +14608,34 @@ function apply(ctx) {
       () => createRoutingTabComponent(ctx),
       []
     );
+    const [accountGroupsState, setAccountGroupsState] = React.useState(() => ({
+      status: "empty",
+      data: getActiveAccountGroups(),
+      fetched_at: null,
+      source: "none",
+      route: "/groups/available"
+    }));
+    const activeGroups = React.useMemo(
+      () => Array.isArray(accountGroupsState.data) && accountGroupsState.data.length > 0 ? accountGroupsState.data : getOfflineFallbackGroups(),
+      [accountGroupsState.data]
+    );
+    const activeGroupsMap = React.useMemo(() => accountGroupsToMap(activeGroups), [activeGroups]);
+    const isOfflineGroups = React.useMemo(() => activeGroups.some((g) => g.isOfflineFallback), [activeGroups]);
     const ModelRankingTab = React.useMemo(
-      () => createModelRankingTabComponent(ctx, CANONICAL_GROUPS),
-      []
+      () => createModelRankingTabComponent(ctx, activeGroupsMap),
+      [activeGroupsMap]
     );
     const LocalRouterTab = React.useMemo(
       () => createLocalRouterTabComponent(ctx),
       []
     );
     const NexusMindAgentsTab = React.useMemo(
-      () => createNexusMindAgentsTabComponent(ctx, CANONICAL_GROUPS),
-      []
+      () => createNexusMindAgentsTabComponent(ctx, activeGroupsMap),
+      [activeGroupsMap]
     );
     const AutopilotFailoverTab = React.useMemo(
-      () => createAutopilotFailoverTabComponent(ctx, CANONICAL_GROUPS),
-      []
+      () => createAutopilotFailoverTabComponent(ctx, activeGroupsMap),
+      [activeGroupsMap]
     );
     const DevShowcaseTab = React.useMemo(
       () => createDevShowcaseTabComponent(React),
@@ -14146,7 +14673,7 @@ function apply(ctx) {
     const liveRankingSnapshot = React.useMemo(() => {
       return buildModelRankingSnapshot({
         catalogModels: models,
-        groups: CANONICAL_GROUPS,
+        groups: activeGroupsMap,
         usageByModel: usageByModelCache,
         usageSampleSize: usageSampleSizeCache,
         liveProbes: modelTests,
@@ -14157,7 +14684,7 @@ function apply(ctx) {
         qualityBench,
         quarantines
       });
-    }, [models, usageByModelCache, usageSampleSizeCache, modelTests, disabledModels, vipPolicy, qualityBench, quarantines]);
+    }, [models, activeGroupsMap, usageByModelCache, usageSampleSizeCache, modelTests, disabledModels, vipPolicy, qualityBench, quarantines]);
     const handleUpdateVipPolicy = (next) => {
       setVipPolicy(next);
       void saveVipPolicy(ctx, next, disabledModels);
@@ -14194,7 +14721,7 @@ function apply(ctx) {
       handleUpdateVipPolicy(next);
     };
     const handleFailoverAgent = async (agentKey, errorText, trigger = "manual") => {
-      const evt = await executeAgentFailover(ctx, CANONICAL_GROUPS, {
+      const evt = await executeAgentFailover(ctx, activeGroupsMap, {
         agentKeyOrName: agentKey,
         errorText,
         trigger,
@@ -14288,23 +14815,28 @@ function apply(ctx) {
       }, 2500);
     };
     const fetchTelemetry = async (tokenToUse) => {
-      var _a2, _b2, _c2;
+      var _a2, _b2, _c2, _d;
       let activeToken = tokenToUse.trim();
       if (!activeToken || activeToken === "connected") return;
+      const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({}));
       const runFetch = async (tok) => {
         const client = createNexusMindApiClient(ctx, {
           getToken: () => tok,
           userAgent: "BuzzDesktop/2.3"
         });
-        const [profRes, dashRes] = await Promise.all([
+        const [profRes, dashRes, groupsRes] = await Promise.all([
           client.getUserProfile(),
-          client.getDashboardStats()
+          client.getDashboardStats(),
+          loadAccountGroups(ctx, {
+            getToken: () => tok,
+            localKeys
+          })
         ]);
-        return { profRes, dashRes };
+        return { profRes, dashRes, groupsRes };
       };
       try {
-        let { profRes, dashRes } = await runFetch(activeToken);
-        const got401 = ((_a2 = profRes.error) == null ? void 0 : _a2.http_status) === 401 || ((_b2 = dashRes.error) == null ? void 0 : _b2.http_status) === 401;
+        let { profRes, dashRes, groupsRes } = await runFetch(activeToken);
+        const got401 = ((_a2 = profRes.error) == null ? void 0 : _a2.http_status) === 401 || ((_b2 = dashRes.error) == null ? void 0 : _b2.http_status) === 401 || ((_c2 = groupsRes.error) == null ? void 0 : _c2.http_status) === 401;
         if (got401) {
           const renewed = await resolveLiveAccountToken(true).catch(() => null);
           if (renewed && renewed !== activeToken) {
@@ -14313,13 +14845,18 @@ function apply(ctx) {
             const retried = await runFetch(activeToken);
             profRes = retried.profRes;
             dashRes = retried.dashRes;
+            groupsRes = retried.groupsRes;
           }
         }
         setProfileState(profRes);
         setDashboardState(dashRes);
+        setAccountGroupsState(groupsRes);
+        if (Array.isArray(groupsRes.data) && groupsRes.data.length > 0) {
+          setActiveAccountGroups(groupsRes.data);
+        }
         if (dashRes.status === "live" && dashRes.data) {
           try {
-            if ((_c2 = ctx.host) == null ? void 0 : _c2.writeFile) {
+            if ((_d = ctx.host) == null ? void 0 : _d.writeFile) {
               void ctx.host.writeFile(
                 "~/.buzz/.scratch/nm_dashboard_live.json",
                 JSON.stringify(
@@ -14515,22 +15052,27 @@ subprocess.run([sys.executable, script_path])
     };
     const handlePullModelsFromNexusMind = async () => {
       setLoadingPull(true);
+      const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({}));
+      const pullTargets = [];
+      for (const grp of activeGroups) {
+        const resolvedKey = grp.defaultKey || localKeys[grp.id] || await resolveGroupKey(ctx, grp.id);
+        if (!resolvedKey) continue;
+        pullTargets.push({
+          gid: grp.id,
+          key: resolvedKey,
+          baseUrl: `${GATEWAY_OPENAI_BASE_URL}/models`
+        });
+      }
       setStatusMessage({
         type: "info",
-        text: "Consultando catálogo de modelos em tempo real nos 4 grupos NexusMind..."
+        text: `Consultando catálogo de modelos em tempo real nos ${pullTargets.length} grupos ativos da conta...`
       });
       try {
-        const groupKeys = {
-          nexusmind_openai: await resolveGroupKey(ctx, "nexusmind_openai"),
-          nexusmind_anthropic: await resolveGroupKey(ctx, "nexusmind_anthropic"),
-          nexusmind_antigravity: await resolveGroupKey(ctx, "nexusmind_antigravity"),
-          nexusmind_grok: await resolveGroupKey(ctx, "nexusmind_grok")
-        };
         const aggregatedMap = /* @__PURE__ */ new Map();
-        const promises = Object.entries(groupKeys).map(async ([gid, key]) => {
+        const promises = pullTargets.map(async ({ gid, key, baseUrl }) => {
           try {
             const res = await ctx.host.request({
-              url: "https://api.nexusmind.digital/v1/models",
+              url: baseUrl,
               method: "GET",
               headers: {
                 Authorization: `Bearer ${key}`,
@@ -14571,10 +15113,10 @@ subprocess.run([sys.executable, script_path])
           localStorage.setItem("nexusmind_cached_models", JSON.stringify(sorted));
           setStatusMessage({
             type: "success",
-            text: `${sorted.length} modelos recuperados dos 4 grupos corporativos com sucesso!`
+            text: `${sorted.length} modelos recuperados dos ${pullTargets.length} grupos ativos da conta com sucesso!`
           });
         } else {
-          throw new Error("Nenhum modelo foi retornado pelos provedores.");
+          throw new Error("Nenhum modelo foi retornado pelos provedores ativos.");
         }
       } catch (err) {
         setStatusMessage({
@@ -14584,6 +15126,20 @@ subprocess.run([sys.executable, script_path])
       } finally {
         setLoadingPull(false);
       }
+    };
+    const pickTargetGroupForModel = (grps) => {
+      var _a2, _b2;
+      if (selectedGroupTab !== "all" && selectedGroupTab in activeGroupsMap && grps.includes(selectedGroupTab)) {
+        return selectedGroupTab;
+      }
+      const enabledMatch = grps.find((gid) => {
+        var _a3;
+        return (_a3 = activeGroupsMap[gid]) == null ? void 0 : _a3.enabled;
+      });
+      if (enabledMatch) return enabledMatch;
+      const anyMatch = grps.find((gid) => gid in activeGroupsMap);
+      if (anyMatch) return anyMatch;
+      return ((_a2 = activeGroups.find((g) => g.enabled)) == null ? void 0 : _a2.id) || ((_b2 = activeGroups[0]) == null ? void 0 : _b2.id) || "nexusmind_openai";
     };
     const handleTestSingleModel = async (mid) => {
       var _a2;
@@ -14611,22 +15167,12 @@ subprocess.run([sys.executable, script_path])
         return;
       }
       const modelObj = models.find((m) => m.id === mid);
-      const grps = getModelGroups(modelObj || mid);
-      let targetGroup;
-      if (selectedGroupTab !== "all" && selectedGroupTab in CANONICAL_GROUPS && grps.includes(selectedGroupTab)) {
-        targetGroup = selectedGroupTab;
-      } else if (grps.includes("nexusmind_anthropic")) {
-        targetGroup = "nexusmind_anthropic";
-      } else if (grps.includes("nexusmind_antigravity")) {
-        targetGroup = "nexusmind_antigravity";
-      } else if (grps.includes("nexusmind_grok")) {
-        targetGroup = "nexusmind_grok";
-      } else {
-        targetGroup = "nexusmind_openai";
-      }
-      const keyToUse = await resolveGroupKey(ctx, targetGroup);
-      const isAnthropic = targetGroup === "nexusmind_anthropic";
-      const endpointUrl = isAnthropic ? "https://api.nexusmind.digital/v1/messages" : "https://api.nexusmind.digital/v1/chat/completions";
+      const grps = getModelGroups(modelObj || mid, activeGroupsMap);
+      const targetGroup = pickTargetGroupForModel(grps);
+      const targetDef = activeGroupsMap[targetGroup];
+      const keyToUse = (targetDef == null ? void 0 : targetDef.defaultKey) || await resolveGroupKey(ctx, targetGroup);
+      const isAnthropic = (targetDef == null ? void 0 : targetDef.platformKey) === "anthropic" || targetGroup === "nexusmind_anthropic";
+      const endpointUrl = isAnthropic ? `${GATEWAY_ANTHROPIC_BASE_URL}/v1/messages` : `${GATEWAY_OPENAI_BASE_URL}/chat/completions`;
       const reqHeaders = isAnthropic ? {
         "x-api-key": keyToUse,
         Authorization: `Bearer ${keyToUse}`,
@@ -14684,19 +15230,8 @@ subprocess.run([sys.executable, script_path])
     };
     const handleQualifySingleModel = async (mid) => {
       const modelObj = models.find((m) => m.id === mid);
-      const grps = getModelGroups(modelObj || mid);
-      let targetGroup;
-      if (selectedGroupTab !== "all" && selectedGroupTab in CANONICAL_GROUPS && grps.includes(selectedGroupTab)) {
-        targetGroup = selectedGroupTab;
-      } else if (grps.includes("nexusmind_anthropic")) {
-        targetGroup = "nexusmind_anthropic";
-      } else if (grps.includes("nexusmind_antigravity")) {
-        targetGroup = "nexusmind_antigravity";
-      } else if (grps.includes("nexusmind_grok")) {
-        targetGroup = "nexusmind_grok";
-      } else {
-        targetGroup = "nexusmind_openai";
-      }
+      const grps = getModelGroups(modelObj || mid, activeGroupsMap);
+      const targetGroup = pickTargetGroupForModel(grps);
       setModelQualifications((prev) => ({
         ...prev,
         [mid]: { status: "testing" }
@@ -14840,15 +15375,35 @@ subprocess.run([sys.executable, script_path])
       setLoadingSync(true);
       setStatusMessage({
         type: "info",
-        text: "Sincronizando apenas modelos ativos, testados e validados com Goose e Pi..."
+        text: "Sincronizando grupos dinâmicos e modelos validados com Goose e Pi..."
       });
       try {
-        const effectiveKeys = {
-          nexusmind_openai: await resolveGroupKey(ctx, "nexusmind_openai"),
-          nexusmind_anthropic: await resolveGroupKey(ctx, "nexusmind_anthropic"),
-          nexusmind_antigravity: await resolveGroupKey(ctx, "nexusmind_antigravity"),
-          nexusmind_grok: await resolveGroupKey(ctx, "nexusmind_grok")
-        };
+        const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({}));
+        const syncProviders = Object.values(buildDynamicSyncProviders(activeGroups));
+        const effectiveKeys = {};
+        for (const grp of activeGroups) {
+          effectiveKeys[grp.id] = grp.defaultKey || localKeys[grp.id] || await resolveGroupKey(ctx, grp.id);
+        }
+        if (effectiveKeys.nexusmind_openai && !syncProviders.some((p) => p.id === "nexusmind_responses")) {
+          syncProviders.push({
+            id: "nexusmind_responses",
+            groupName: "NexusMind Responses",
+            engine: "openai",
+            api_key_env: "OPENAI_API_KEY",
+            base_url: `${GATEWAY_ANTHROPIC_BASE_URL}/responses`,
+            display_name: "NexusMind Responses",
+            description: "OpenAI Responses API e WebSocket streaming via NexusMind",
+            default_ctx: 131072,
+            default_out: 8192,
+            default_model: "gpt-5",
+            pi_api: "openai-compatible",
+            pi_baseUrl: `${GATEWAY_ANTHROPIC_BASE_URL}/responses`,
+            platform: "openai",
+            rate_multiplier: 1,
+            enabled: true
+          });
+          effectiveKeys.nexusmind_responses = effectiveKeys.nexusmind_openai;
+        }
         const controlPlaneApproved = /* @__PURE__ */ new Set();
         const controlPlaneBlocked = /* @__PURE__ */ new Set();
         if (typeof ((_a2 = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a2.readFile) === "function") {
@@ -14891,12 +15446,10 @@ subprocess.run([sys.executable, script_path])
           if ((t == null ? void 0 : t.status) === "ok") validatedLowerSet.add(low);
           else if ((t == null ? void 0 : t.status) === "error") failedLowerSet.add(low);
         }
-        const groupModelsMap = {
-          nexusmind_openai: [],
-          nexusmind_anthropic: [],
-          nexusmind_antigravity: [],
-          nexusmind_grok: []
-        };
+        const groupModelsMap = {};
+        for (const sp of syncProviders) {
+          groupModelsMap[sp.id] = [];
+        }
         const candidateIds = /* @__PURE__ */ new Set();
         for (const item of models) if (item == null ? void 0 : item.id) candidateIds.add(String(item.id));
         for (const mid of Object.keys(qualityBench || {})) candidateIds.add(mid);
@@ -14910,19 +15463,23 @@ subprocess.run([sys.executable, script_path])
           const low = mid.toLowerCase();
           if (failedLowerSet.has(low)) continue;
           const itemObj = models.find((m) => (m == null ? void 0 : m.id) === mid) || { id: mid };
-          const grps = getModelGroups(itemObj);
+          const grps = getModelGroups(itemObj, activeGroupsMap);
           const primaryGrp = grps[0];
           if (getModelAccessMode(mid, primaryGrp, vipPolicy, disabledModels) === "blocked") continue;
-          if (validatedLowerSet.size > 0 && !validatedLowerSet.has(low)) continue;
+          const hasExplicitNewGroup = grps.some((g) => {
+            var _a3;
+            return ((_a3 = activeGroupsMap[g]) == null ? void 0 : _a3.platformKey) === "gemini";
+          });
+          if (validatedLowerSet.size > 0 && !validatedLowerSet.has(low) && !hasExplicitNewGroup) continue;
           for (const g of grps) {
             if (groupModelsMap[g] && !groupModelsMap[g].includes(mid)) {
               groupModelsMap[g].push(mid);
             }
           }
         }
-        for (const [pid, def] of Object.entries(CANONICAL_GROUPS)) {
-          if (!groupModelsMap[pid] || groupModelsMap[pid].length === 0) {
-            groupModelsMap[pid] = [def.defaultModel];
+        for (const sp of syncProviders) {
+          if (!groupModelsMap[sp.id] || groupModelsMap[sp.id].length === 0) {
+            groupModelsMap[sp.id] = [sp.default_model];
           }
         }
         let usageData = { byModel: {}, sampleSize: 0 };
@@ -14932,6 +15489,7 @@ subprocess.run([sys.executable, script_path])
         }
         const gooseModelsMap = selectTopGooseModelsByGroup({
           groupModelsMap,
+          groups: activeGroupsMap,
           catalogModels: models,
           usageByModel: usageData.byModel,
           usageSampleSize: usageData.sampleSize,
@@ -14940,208 +15498,19 @@ subprocess.run([sys.executable, script_path])
         });
         const syncPayload = {
           effectiveKeys,
+          providers: syncProviders,
           groupModels: groupModelsMap,
           gooseModels: gooseModelsMap
         };
         const pythonSyncScript = `
-import os, sys, json, subprocess
-
-payload = json.loads('''${JSON.stringify(syncPayload)}''')
-keys = payload["effectiveKeys"]
-group_models = payload["groupModels"]
-goose_models = payload.get("gooseModels") or group_models
-
-CANONICAL = {
-    "nexusmind_openai": {
-        "engine": "openai",
-        "api_key_env": "OPENAI_API_KEY",
-        "base_url": "https://api.nexusmind.digital/v1",
-        "display_name": "NexusMind OpenAI",
-        "description": "Modelos OpenAI, Codex, NVIDIA NIM e OpenCode via NexusMind",
-        "default_ctx": 131072,
-        "default_out": 8192,
-        "default_model": "gpt-6.1-terra",
-        "pi_api": "openai-compatible",
-        "pi_baseUrl": "https://api.nexusmind.digital/v1"
-    },
-    "nexusmind_anthropic": {
-        "engine": "anthropic",
-        "api_key_env": "ANTHROPIC_API_KEY",
-        "base_url": "https://api.nexusmind.digital",
-        "display_name": "NexusMind Anthropic",
-        "description": "Modelos Anthropic Claude nativos via NexusMind (/v1/messages)",
-        "default_ctx": 1000000,
-        "default_out": 8192,
-        "default_model": "claude-sonnet-4-6",
-        "pi_api": "anthropic-messages",
-        "pi_baseUrl": "https://api.nexusmind.digital"
-    },
-    "nexusmind_antigravity": {
-        "engine": "openai",
-        "api_key_env": "ANTIGRAVITY_API_KEY",
-        "base_url": "https://api.nexusmind.digital/v1",
-        "display_name": "NexusMind Anti-Gravity",
-        "description": "Modelos Google Gemini, Claude e Anti-Gravity Gateway",
-        "default_ctx": 1048576,
-        "default_out": 65536,
-        "default_model": "gemini-2.5-flash",
-        "pi_api": "openai-compatible",
-        "pi_baseUrl": "https://api.nexusmind.digital/v1"
-    },
-    "nexusmind_grok": {
-        "engine": "openai",
-        "api_key_env": "GROK_API_KEY",
-        "base_url": "https://api.nexusmind.digital/v1",
-        "display_name": "NexusMind Grok",
-        "description": "Modelos xAI Grok via NexusMind",
-        "default_ctx": 131072,
-        "default_out": 8192,
-        "default_model": "grok-4.5",
-        "pi_api": "openai-compatible",
-        "pi_baseUrl": "https://api.nexusmind.digital/v1"
-    },
-    "nexusmind_responses": {
-        "engine": "openai",
-        "api_key_env": "OPENAI_API_KEY",
-        "base_url": "https://api.nexusmind.digital/responses",
-        "display_name": "NexusMind Responses",
-        "description": "OpenAI Responses API e WebSocket streaming via NexusMind",
-        "default_ctx": 131072,
-        "default_out": 8192,
-        "default_model": "gpt-5",
-        "pi_api": "openai-compatible",
-        "pi_baseUrl": "https://api.nexusmind.digital/responses"
-    }
-}
-
-def write_private(path, content):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(content)
-    os.chmod(path, 0o600)
-
-# 1. Update Goose custom_providers (allowlist <= 40 models, sem api_key em texto puro)
-goose_dir = os.path.expanduser("~/.config/goose/custom_providers")
-os.makedirs(goose_dir, exist_ok=True)
-
-for pid, cfg in CANONICAL.items():
-    m_list = [m for m in goose_models.get(pid, [cfg["default_model"]]) if m][:40]
-    if not m_list:
-        m_list = [cfg["default_model"]]
-    models_spec = [{
-        "name": mid,
-        "context_limit": cfg["default_ctx"],
-        "max_tokens": cfg["default_out"]
-    } for mid in m_list]
-    provider_json = {
-        "name": pid,
-        "engine": cfg["engine"],
-        "display_name": cfg["display_name"],
-        "description": cfg["description"],
-        "base_url": cfg["base_url"],
-        "api_key_env": cfg["api_key_env"],
-        "models": models_spec
-    }
-    write_private(os.path.join(goose_dir, f"{pid}.json"), json.dumps(provider_json, indent=2))
-
-# 2. Merge Goose secrets.yaml via PyYAML (yaml.safe_load/safe_dump) com fallback seguro + chmod 0600
-${GOOSE_SECRETS_MERGE_PY}
-goose_secrets_path = os.path.expanduser("~/.config/goose/secrets.yaml")
-secrets_map = {
-    "OPENAI_API_KEY": keys.get("nexusmind_openai", ""),
-    "ANTIGRAVITY_API_KEY": keys.get("nexusmind_antigravity", ""),
-    "ANTHROPIC_API_KEY": keys.get("nexusmind_anthropic", ""),
-    "GROK_API_KEY": keys.get("nexusmind_grok", ""),
-    "XAI_API_KEY": keys.get("nexusmind_grok", ""),
-    "GOOGLE_API_KEY": keys.get("nexusmind_antigravity", "")
-}
-existing_lines = merge_goose_secrets(goose_secrets_path, secrets_map)
-
-# Update macOS Keychain for Goose via stdin (sem expor segredo em argv / ps aux)
-try:
-    keyring_json = json.dumps({k: v for k, v in existing_lines.items() if v})
-    cmd_line = f"add-generic-password -U -s goose -a secrets -w {json.dumps(keyring_json)}\\n"
-    subprocess.run(["security", "-i"], input=cmd_line, text=True, capture_output=True, timeout=5)
-except Exception:
-    pass
-
-# 3. Update Pi models.json & auth.json locations
-pi_paths = [
-    os.path.expanduser("~/.buzz/.pi/models.json"),
-    os.path.expanduser("~/.buzz/.pi/agent/models.json"),
-    os.path.expanduser("~/.pi/agent/models.json"),
-    os.path.expanduser("~/Library/Application Support/Buzz/pi/models.json")
-]
-
-for p in pi_paths:
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    pi_data = {"providers": {}}
-    if os.path.exists(p):
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                pi_data = json.load(f)
-        except Exception:
-            pass
-    if "providers" not in pi_data:
-        pi_data["providers"] = {}
-
-    for pid, cfg in CANONICAL.items():
-        m_list = group_models.get(pid, [cfg["default_model"]])
-        pi_models = {}
-        for mid in m_list:
-            pi_models[mid] = {
-                "name": mid,
-                "contextWindow": cfg["default_ctx"],
-                "maxTokens": cfg["default_out"]
-            }
-        prov_key = keys.get(pid, "")
-        if not prov_key:
-            # Anti-mina P0-KEYS-RUNTIME: nunca gravar chave vazia — preserva o valor existente
-            existing_prov = (pi_data.get("providers") or {}).get(pid)
-            if isinstance(existing_prov, dict):
-                prov_key = existing_prov.get("apiKey", "") or ""
-        pi_data["providers"][pid] = {
-            "baseUrl": cfg["pi_baseUrl"],
-            "apiKey": prov_key,
-            "api": cfg["pi_api"],
-            "models": pi_models
-        }
-
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump(pi_data, f, indent=2)
-
-pi_auth_paths = [
-    os.path.expanduser("~/.buzz/.pi/auth.json"),
-    os.path.expanduser("~/.buzz/.pi/agent/auth.json"),
-    os.path.expanduser("~/.pi/agent/auth.json"),
-    os.path.expanduser("~/.pi/auth.json")
-]
-
-for ap in pi_auth_paths:
-    os.makedirs(os.path.dirname(ap), exist_ok=True)
-    auth_data = {}
-    if os.path.exists(ap):
-        try:
-            with open(ap, "r", encoding="utf-8") as f:
-                auth_data = json.load(f)
-        except Exception:
-            pass
-    for pid in CANONICAL.keys():
-        new_key = keys.get(pid, "")
-        if not new_key:
-            # Anti-mina P0-KEYS-RUNTIME: sync NUNCA grava chave vazia — preserva o valor existente no auth.json
-            existing_entry = auth_data.get(pid)
-            if isinstance(existing_entry, dict):
-                new_key = existing_entry.get("key", "") or ""
-        auth_data[pid] = {
-            "type": "api_key",
-            "key": new_key
-        }
-    with open(ap, "w", encoding="utf-8") as f:
-        json.dump(auth_data, f, indent=2)
-
-print("SYNC_SUCCESS")
+import os, sys, json
+payload = json.loads(${JSON.stringify(JSON.stringify(syncPayload))})
+scripts_dir = os.path.expanduser("~/.buzz/REPOS/nexusmind-buzz-plugin/scripts")
+if os.path.isdir(scripts_dir) and scripts_dir not in sys.path:
+    sys.path.insert(0, scripts_dir)
+import sync_providers
+res = sync_providers.sync_from_payload(payload, update_keychain=True)
+print("SYNC_SUCCESS", json.dumps(res))
 `;
         if (ctx.host && ctx.host.spawn) {
           const proc = await ctx.host.spawn("python", {
@@ -15162,12 +15531,12 @@ print("SYNC_SUCCESS")
         const gooseTotal = Object.values(gooseModelsMap).reduce((acc, arr) => acc + arr.length, 0);
         setStatusMessage({
           type: "success",
-          text: `Sincronização concluída! Goose: ${gooseTotal} modelos (top ${GOOSE_MAX_MODELS_PER_GROUP} por provedor por uso/qualidade). Pi: ${totalActive} ativos (${disabledModels.length} desativados expurgados).`
+          text: `Sincronização concluída (${syncProviders.length} provedores)! Goose: ${gooseTotal} modelos (top ${GOOSE_MAX_MODELS_PER_GROUP} por provedor). Pi: ${totalActive} ativos (${disabledModels.length} desativados expurgados).`
         });
         try {
           (_d = (_c2 = ctx == null ? void 0 : ctx.notifications) == null ? void 0 : _c2.notify) == null ? void 0 : _d.call(_c2, {
             title: "NexusMind Gateway",
-            body: `Sincronizado: ${gooseTotal} modelos no Goose e ${totalActive} ativos no Pi.`
+            body: `Sincronizado (${syncProviders.length} provedores): ${gooseTotal} modelos no Goose e ${totalActive} ativos no Pi.`
           });
         } catch {
         }
@@ -15181,30 +15550,18 @@ print("SYNC_SUCCESS")
       }
     };
     const groupCounts = React.useMemo(() => {
-      if (models.length === 0) {
-        return {
-          all: 0,
-          nexusmind_openai: 0,
-          nexusmind_anthropic: 0,
-          nexusmind_antigravity: 0,
-          nexusmind_grok: 0
-        };
+      const counts = { all: models.length };
+      for (const g of activeGroups) {
+        counts[g.id] = 0;
       }
-      const counts = {
-        all: models.length,
-        nexusmind_openai: 0,
-        nexusmind_anthropic: 0,
-        nexusmind_antigravity: 0,
-        nexusmind_grok: 0
-      };
       for (const m of models) {
-        const grps = getModelGroups(m);
+        const grps = getModelGroups(m, activeGroupsMap);
         for (const g of grps) {
-          if (counts[g] !== void 0) counts[g]++;
+          counts[g] = (counts[g] ?? 0) + 1;
         }
       }
       return counts;
-    }, [models]);
+    }, [models, activeGroups, activeGroupsMap]);
     const statusCounts = React.useMemo(() => {
       const scoped = models.filter((m) => {
         if (selectedGroupTab !== "all") {
@@ -15736,7 +16093,15 @@ print("SYNC_SUCCESS")
                     "div",
                     { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
                     h("span", { className: "nm-kpi-label" }, "Gateway e endpoints"),
-                    h("span", { className: "nm-pill", "data-tone": "accent", style: { fontSize: "10px", padding: "1px 6px" } }, "4 grupos")
+                    h(
+                      "span",
+                      {
+                        className: "nm-pill",
+                        "data-tone": isOfflineGroups ? "warning" : "accent",
+                        style: { fontSize: "9.5px", padding: "1px 6px" }
+                      },
+                      `${activeGroups.length} ${activeGroups.length === 1 ? "grupo" : "grupos"}${isOfflineGroups ? " (sem conexão)" : ""}`
+                    )
                   ),
                   h(
                     "div",
@@ -15824,32 +16189,47 @@ print("SYNC_SUCCESS")
                     gap: "8px"
                   }
                 },
-                Object.entries(CANONICAL_GROUPS).map(
-                  ([pid, group]) => h(
+                activeGroups.map(
+                  (group) => h(
                     "div",
                     {
-                      key: pid,
+                      key: group.id,
+                      title: !group.enabled ? group.disabledReason || "Sem chave ativa na conta" : `${group.groupName} (${group.platformKey})`,
                       style: {
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "space-between",
                         padding: "8px 10px",
-                        backgroundColor: "var(--bg-app, #101010)",
-                        border: "1px solid var(--border-primary, #333333)",
+                        backgroundColor: "var(--bg-app)",
+                        border: "1px solid var(--border-primary)",
                         borderRadius: "6px",
-                        fontSize: "11px"
+                        fontSize: "11px",
+                        opacity: group.enabled ? 1 : 0.6
                       }
                     },
                     h(
                       "div",
                       null,
-                      h("div", { style: { fontWeight: "600", color: "var(--text-primary, #ffffff)" } }, group.groupName),
-                      h("div", { style: { color: "var(--text-tertiary, #a4a4a4)" } }, `Padrão: ${group.defaultModel.split("/").pop()}`)
+                      h(
+                        "div",
+                        { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: "600", color: "var(--text-primary)" } },
+                        h("span", null, group.groupName),
+                        h(
+                          "span",
+                          { className: "nm-pill", "data-tone": group.enabled ? "accent" : "muted", style: { fontSize: "9px", padding: "0px 5px" } },
+                          formatRateMultiplier(group.rateMultiplier)
+                        )
+                      ),
+                      h(
+                        "div",
+                        { style: { color: "var(--text-tertiary)" } },
+                        group.enabled ? `Padrão: ${group.defaultModel.split("/").pop()}` : `Desativado · ${group.disabledReason || "Sem chave ativa"}`
+                      )
                     ),
                     h(
                       "span",
-                      { style: { color: "var(--text-secondary, #c7c7c7)", fontFamily: "monospace" } },
-                      `${groupCounts[pid] ?? 0}`
+                      { style: { color: "var(--text-secondary)", fontFamily: "monospace" } },
+                      `${groupCounts[group.id] ?? 0}`
                     )
                   )
                 )
@@ -15882,17 +16262,28 @@ print("SYNC_SUCCESS")
                   "div",
                   { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
                   [
-                    { id: "all", label: `Todos os Grupos (${groupCounts.all})` },
-                    { id: "nexusmind_openai", label: `Saldo OpenAI (${groupCounts.nexusmind_openai})` },
-                    { id: "nexusmind_anthropic", label: `Saldo Claude (${groupCounts.nexusmind_anthropic})` },
-                    { id: "nexusmind_antigravity", label: `Antigravity-Saldo (${groupCounts.nexusmind_antigravity})` },
-                    { id: "nexusmind_grok", label: `Grok (${groupCounts.nexusmind_grok})` }
+                    {
+                      id: "all",
+                      label: `Todos os Grupos (${groupCounts.all ?? 0})`,
+                      enabled: true,
+                      disabledReason: void 0
+                    },
+                    ...activeGroups.map((g) => ({
+                      id: g.id,
+                      label: `${g.groupName} (${groupCounts[g.id] ?? 0})`,
+                      enabled: g.enabled,
+                      disabledReason: g.disabledReason
+                    }))
                   ].map(
                     (tab) => h(
                       "button",
                       {
                         key: tab.id,
+                        type: "button",
+                        disabled: !tab.enabled,
+                        title: !tab.enabled ? tab.disabledReason || "Sem chave ativa para este grupo" : tab.label,
                         onClick: () => {
+                          if (!tab.enabled) return;
                           setSelectedGroupTab(tab.id);
                           setCurrentPage(1);
                         },
@@ -15900,15 +16291,26 @@ print("SYNC_SUCCESS")
                           borderRadius: "6px",
                           padding: "5px 10px",
                           border: "none",
-                          backgroundColor: selectedGroupTab === tab.id ? "var(--affordance-selected, #333333)" : "transparent",
-                          color: selectedGroupTab === tab.id ? "var(--text-primary, #ffffff)" : "var(--text-tertiary, #a4a4a4)",
-                          cursor: "pointer",
+                          backgroundColor: selectedGroupTab === tab.id ? "var(--affordance-selected)" : "transparent",
+                          color: !tab.enabled ? "var(--text-tertiary)" : selectedGroupTab === tab.id ? "var(--text-primary)" : "var(--text-tertiary)",
+                          opacity: tab.enabled ? 1 : 0.5,
+                          cursor: tab.enabled ? "pointer" : "not-allowed",
                           fontSize: "12px",
                           fontWeight: selectedGroupTab === tab.id ? "600" : "500"
                         }
                       },
-                      tab.label
+                      tab.enabled ? tab.label : `${tab.label} · sem chave`
                     )
+                  ),
+                  isOfflineGroups && h(
+                    "span",
+                    {
+                      className: "nm-pill",
+                      "data-tone": "warning",
+                      title: "Usando lista mínima offline porque a API da conta está indisponível",
+                      style: { fontSize: "10px", padding: "2px 7px" }
+                    },
+                    "sem conexão"
                   )
                 ),
                 // Search Input & Filter Toggles
@@ -16625,9 +17027,10 @@ print("SYNC_SUCCESS")
       } catch {
       }
       const usage = await loadGatewayUsageByModel(ctx).catch(() => ({ byModel: {}, sampleSize: 0 }));
+      const dynamicGroupsMap = getActiveGroupsMap();
       const rankSnap = buildModelRankingSnapshot({
         catalogModels: cachedModels,
-        groups: CANONICAL_GROUPS,
+        groups: dynamicGroupsMap,
         usageByModel: usage.byModel,
         usageSampleSize: usage.sampleSize,
         disabledModels: disabledList,
@@ -16637,7 +17040,7 @@ print("SYNC_SUCCESS")
         qualityBench: qBench,
         quarantines: loadQuarantines()
       });
-      await executeAgentFailover(ctx, CANONICAL_GROUPS, {
+      await executeAgentFailover(ctx, dynamicGroupsMap, {
         agentKeyOrName,
         errorText,
         httpStatus,
@@ -16880,7 +17283,7 @@ print("SYNC_SUCCESS")
   if ((_a = ctx.decisions) == null ? void 0 : _a.registerProvider) {
     try {
       const disposeDecisionProvider = ctx.decisions.registerProvider(
-        createNexusMindDecisionProvider(ctx, CANONICAL_GROUPS)
+        createNexusMindDecisionProvider(ctx, getActiveGroupsMap())
       );
       if (ctx.on && typeof disposeDecisionProvider === "function") {
         ctx.on("dispose", () => {
@@ -16900,15 +17303,10 @@ print("SYNC_SUCCESS")
       ctx.agents.addInstructions({
         id: "nexusmind-gateway-v2",
         text: `NexusMind AI Gateway (Cortexx Platform) — Roteamento Unificado & Melhor Modelo por Tier:
-Acesso aos catálogos de modelos LLM gerenciados com roteamento inteligente, ping real e DecisionProvider nativo.
-Grupos Canônicos:
-- nexusmind_openai: padrão gpt-6.1-terra (OpenAI-compatible /v1)
-- nexusmind_anthropic: padrão claude-sonnet-4-6 (/v1/messages)
-- nexusmind_antigravity: padrão gemini-2.5-flash (Gemini & Claude Thinking)
-- nexusmind_grok: padrão grok-4.5 (xAI Grok)
+Acesso dinâmico a todos os grupos de modelos LLM ativos na conta NexusMind (OpenAI, Claude, Gemini-Saldo, Antigravity, Grok e novos grupos) com roteamento inteligente, ping real e DecisionProvider nativo.
 Ferramentas nativas do Gateway:
 1. nexusmind_models({ group? }): Consulta modelos disponíveis em tempo real (/v1/models) via host bridge com latência real.
-2. nexusmind_status(): Ping HTTP real nos 4 grupos canônicos e consulta ao vivo de saldo/perfil (/api/v1/user/profile).
+2. nexusmind_status(): Ping HTTP real nos grupos ativos da conta e consulta ao vivo de saldo/perfil (/api/v1/user/profile).
 3. nexusmind_best_model({ tier?, exclude_models?, prefer_free?, avoid_free?, max_probes? }): Faz ping real em paralelo e elege o melhor modelo saudável para o tier ('tier1_fast' | 'tier2_balanced' | 'tier3_frontier' | 'reasoning' | 'decision'), evitando modelos :free com rate limit por padrão.
 4. nexusmind_apply_best_model({ agente, tier?, exclude_models?, prefer_free? }): Seleciona o melhor modelo saudável para o tier e já aplica diretamente no agente via ctx.agents.save().
 5. nexusmind_model_ranking({ tier?, live_probe?, avoid_free?, limit? }): Retorna o ranking real de modelos combinando telemetria do Gateway (nm_usage.json) + ping ao vivo, e atualiza ~/.buzz/.scratch/nexusmind-model-ranking.json para todo o ecossistema.
@@ -16929,13 +17327,13 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
           properties: {
             group: {
               type: "string",
-              description: "Filtrar por grupo: 'nexusmind_openai', 'nexusmind_anthropic', 'nexusmind_antigravity', 'nexusmind_grok' ou 'all' (default: 'all')"
+              description: "Filtrar por grupo dinâmico da conta (ex: 'nexusmind_openai', 'nexusmind_anthropic', 'nexusmind_gemini', 'nexusmind_antigravity', 'nexusmind_grok') ou 'all' (default: 'all')"
             }
           }
         },
         call: async (_client, _context, args) => {
           const groupFilter = (args == null ? void 0 : args.group) || "all";
-          const groups = CANONICAL_GROUPS;
+          const groups = getActiveGroupsMap();
           const selectedEntries = Object.entries(groups).filter(
             ([key, grp]) => groupFilter === "all" || key === groupFilter || grp.platformKey === groupFilter
           );
@@ -16945,8 +17343,16 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
             selectedEntries.map(async ([key, grp]) => {
               var _a2, _b2, _c2, _d;
               const t0 = performance.now();
+              const apiKey = grp.defaultKey || await resolveGroupKey(ctx, grp.id || key);
+              if (!apiKey) {
+                groupResults[key] = {
+                  status: "disabled",
+                  reason: grp.disabledReason || "Sem chave ativa configurada"
+                };
+                return;
+              }
               try {
-                const res = await hostGetJson("https://api.nexusmind.digital/v1/models", await resolveGroupKey(ctx, grp.id || key), 1e4);
+                const res = await hostGetJson(`${GATEWAY_OPENAI_BASE_URL}/models`, apiKey, 1e4);
                 if (res.status < 200 || res.status >= 300) {
                   const apiErr = ((_b2 = (_a2 = res.json) == null ? void 0 : _a2.error) == null ? void 0 : _b2.message) || ((_c2 = res.json) == null ? void 0 : _c2.message) || `HTTP ${res.status}`;
                   groupResults[key] = {
@@ -16975,7 +17381,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
                       group: key,
                       groups: [key],
                       platform: grp.platformKey,
-                      baseUrl: "https://api.nexusmind.digital/v1",
+                      baseUrl: GATEWAY_OPENAI_BASE_URL,
                       status: "active",
                       latencyMs: res.latencyMs,
                       createdAt: m.created_at ?? m.created ?? null
@@ -17016,13 +17422,13 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
       });
       ctx.agents.addTool({
         name: "nexusmind_status",
-        description: "Retorna a telemetria ao vivo do gateway NexusMind via ctx.host.request nos 4 grupos canônicos e consulta real de saldo/quota na API do usuário (sem valores hardcoded).",
+        description: "Retorna a telemetria ao vivo do gateway NexusMind via ctx.host.request nos grupos ativos da conta e consulta real de saldo/quota na API do usuário (sem valores hardcoded).",
         inputSchema: {
           type: "object",
           properties: {}
         },
         call: async (_client, _context) => {
-          const groups = CANONICAL_GROUPS;
+          const groups = getActiveGroupsMap();
           const groupsTelemetry = {};
           let totalLatency = 0;
           let successfulGroups = 0;
@@ -17031,8 +17437,18 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
               Object.entries(groups).map(async ([key, grp]) => {
                 var _a2, _b2, _c2, _d;
                 const t0 = performance.now();
+                const apiKey = grp.defaultKey || await resolveGroupKey(ctx, grp.id || key);
+                if (!apiKey) {
+                  groupsTelemetry[key] = {
+                    groupName: grp.groupName,
+                    platform: grp.platformKey,
+                    status: "disabled",
+                    reason: grp.disabledReason || "Sem chave ativa configurada"
+                  };
+                  return;
+                }
                 try {
-                  const res = await hostGetJson("https://api.nexusmind.digital/v1/models", await resolveGroupKey(ctx, grp.id || key), 1e4);
+                  const res = await hostGetJson(`${GATEWAY_OPENAI_BASE_URL}/models`, apiKey, 1e4);
                   if (res.status >= 200 && res.status < 300) {
                     const modelsCount = Array.isArray((_a2 = res.json) == null ? void 0 : _a2.data) ? res.json.data.length : 0;
                     groupsTelemetry[key] = {
@@ -17121,7 +17537,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
           }
         },
         call: async (_client, _context, args) => {
-          const res = await selectBestModelByTier(ctx, CANONICAL_GROUPS, {
+          const res = await selectBestModelByTier(ctx, getActiveGroupsMap(), {
             tier: args == null ? void 0 : args.tier,
             exclude_models: Array.isArray(args == null ? void 0 : args.exclude_models) ? args.exclude_models : void 0,
             prefer_free: Boolean(args == null ? void 0 : args.prefer_free),
@@ -17159,7 +17575,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
           required: ["agente"]
         },
         call: async (_client, _context, args) => {
-          const res = await applyBestModelToAgent(ctx, CANONICAL_GROUPS, {
+          const res = await applyBestModelToAgent(ctx, getActiveGroupsMap(), {
             agente: String((args == null ? void 0 : args.agente) || ""),
             tier: args == null ? void 0 : args.tier,
             exclude_models: Array.isArray(args == null ? void 0 : args.exclude_models) ? args.exclude_models : void 0,
@@ -17199,8 +17615,9 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
           const limit = Math.max(1, Math.min(50, Number((args == null ? void 0 : args.limit) || 15)));
           const usage = await loadGatewayUsageByModel(ctx);
           const liveProbes = {};
+          const dynamicGroupsMap = getActiveGroupsMap();
           if (args == null ? void 0 : args.live_probe) {
-            const probeRes = await selectBestModelByTier(ctx, CANONICAL_GROUPS, {
+            const probeRes = await selectBestModelByTier(ctx, dynamicGroupsMap, {
               tier: tier === "geral" ? "tier2_balanced" : tier,
               avoid_free: avoidFree,
               max_probes: 6
@@ -17222,7 +17639,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
           const savedPolicy = loadSavedRoutingPolicy();
           const snap = buildModelRankingSnapshot({
             catalogModels: cachedModels,
-            groups: CANONICAL_GROUPS,
+            groups: dynamicGroupsMap,
             usageByModel: usage.byModel,
             usageSampleSize: usage.sampleSize,
             liveProbes,
@@ -17263,9 +17680,10 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
           }
           const vipPol = loadVipPolicy();
           const qBench = loadSavedQualityBench();
+          const dynamicGroupsMap = getActiveGroupsMap();
           const rankSnap = buildModelRankingSnapshot({
             catalogModels: cachedModels,
-            groups: CANONICAL_GROUPS,
+            groups: dynamicGroupsMap,
             usageByModel: usage.byModel,
             usageSampleSize: usage.sampleSize,
             tier: "geral",
@@ -17274,7 +17692,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
             qualityBench: qBench,
             quarantines: loadQuarantines()
           });
-          const evt = await executeAgentFailover(ctx, CANONICAL_GROUPS, {
+          const evt = await executeAgentFailover(ctx, dynamicGroupsMap, {
             agentKeyOrName: String((args == null ? void 0 : args.agente) || ""),
             errorText: (args == null ? void 0 : args.erro) ? String(args.erro) : void 0,
             trigger: "tool",
@@ -17297,10 +17715,13 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
           }
         },
         call: async (_client, _context, args) => {
-          const list = Array.isArray(args == null ? void 0 : args.modelos) && args.modelos.length > 0 ? args.modelos.map(String) : Object.values(CANONICAL_GROUPS).map((g) => g.defaultModel);
+          const dynamicGroupsMap = getActiveGroupsMap();
+          const dynamicList = Object.values(dynamicGroupsMap);
+          const fallbackGroup = dynamicGroupsMap.nexusmind_openai || dynamicList[0] || CANONICAL_GROUPS.nexusmind_openai;
+          const list = Array.isArray(args == null ? void 0 : args.modelos) && args.modelos.length > 0 ? args.modelos.map(String) : dynamicList.filter((g) => g.enabled !== false).map((g) => g.defaultModel);
           const candidates = list.slice(0, 8).map((m) => ({
             model: m,
-            group: CANONICAL_GROUPS[getModelGroups(m)[0]] || CANONICAL_GROUPS.nexusmind_openai
+            group: dynamicGroupsMap[getModelGroups(m)[0]] || fallbackGroup
           }));
           const results = await runBatchQualityBench(ctx, candidates);
           return JSON.stringify({ tested: candidates.length, results }, null, 2);
@@ -17370,6 +17791,9 @@ export {
   CHANNEL_MONITOR_RANGES,
   DECISION_CONTEXT_MAX_CHARS,
   DEFAULT_WORKSPACE_SECTION,
+  GATEWAY_ANTHROPIC_BASE_URL,
+  GATEWAY_GEMINI_NATIVE_BASE_URL,
+  GATEWAY_OPENAI_BASE_URL,
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
   HOST_UI_AUDIT,
@@ -17383,6 +17807,7 @@ export {
   OFFICIAL_ENDPOINTS,
   OVERVIEW_SEMANTIC_COLORS,
   OVERVIEW_TAB_CSS,
+  PLATFORM_PRESENTATION_MAP,
   ROUTING_SUBSECTIONS,
   SEMANTIC_HEX_ALLOWLIST,
   SESSION_FILE_PATHS,
@@ -17390,14 +17815,17 @@ export {
   UNATTRIBUTED_AGENT,
   USAGE_PERIOD_OPTIONS,
   VIP_TIER_GROUP_MAP,
+  accountGroupsToMap,
   aggregateMoneyDistribution,
   aggregateUsageByAgent,
   apply,
   applyBestModelToAgent,
   applyQuickVipPreset,
   applyVipLaddersToControlPlane,
+  buildAccountGroupsFromApi,
   buildChannelModelMatrixGrid,
   buildChannelMonitorQuery,
+  buildDynamicSyncProviders,
   buildGroupHealthRows,
   buildModelRankingSnapshot,
   buildV3ShellTabs,
@@ -17415,6 +17843,7 @@ export {
   createRoutingTabComponent,
   createUsageTabComponent,
   deriveGatewayHealth,
+  deriveProviderIdForGroup,
   executeAgentFailover,
   extractAgentFromSessionId,
   extractHttpStatusFromText,
@@ -17441,6 +17870,7 @@ export {
   formatLatencyPtBr,
   formatMatrixChannelLabel,
   formatPercentPtBr,
+  formatRateMultiplier,
   formatRelativeAge$1 as formatRelativeAge,
   formatResourceStatusLabel,
   formatTelemetryErrorCause,
@@ -17451,16 +17881,22 @@ export {
   formatUsageNumber,
   formatUsageTokens,
   formatUsdPtBr,
+  getActiveAccountGroups,
+  getActiveGroupsMap,
   getModelAccessMode,
   getModelGroups,
+  getOfflineFallbackGroups,
+  getPlatformPresentation,
   groupUsageErrorsByStatus,
   hydrateCanonicalGroupKeys,
+  inferCanonicalGroupForModel,
   inject,
   isDevShowcaseEnabled,
   isLocalRouterTierModel,
   isMcpToken,
   isUsageLogError,
   isVipAgent,
+  loadAccountGroups,
   loadGatewayUsageByModel,
   loadOverviewData,
   loadPersistedAccountToken,
@@ -17470,12 +17906,14 @@ export {
   mapResourceStateToDataAge,
   mergeApiKeysWithUsage,
   mergeModelsWithQualityBench,
+  normalizePlatformKey,
   normalizeTrendPoints,
   parseVipLadderInput,
   persistModelRankingSnapshot,
   pickFailoverCandidate,
   quarantineModel,
   rateToPercent,
+  readAllLocalGroupKeys,
   readPrivateSessionFile,
   releaseQuarantine,
   renderAppShell,
@@ -17503,8 +17941,10 @@ export {
   scoreModelForTier,
   selectBestModelByTier,
   selectTopGooseModelsByGroup,
+  setActiveAccountGroups,
   setModelAccessMode,
   sliceDecisionContext,
+  slugifyGroupSegment,
   toggleVipAgent,
   unwrapApiEnvelope,
   wrapHostContextForChannelMonitor,

@@ -34,6 +34,7 @@ CANONICAL_GROUP_KEYS: dict[str, str] = {
     "nexusmind_anthropic": "",
     "nexusmind_antigravity": "",
     "nexusmind_grok": "",
+    "nexusmind_gemini": "",
 }
 
 PLATFORM_BY_PROVIDER: dict[str, str] = {
@@ -41,6 +42,7 @@ PLATFORM_BY_PROVIDER: dict[str, str] = {
     "nexusmind_anthropic": "anthropic",
     "nexusmind_antigravity": "antigravity",
     "nexusmind_grok": "grok",
+    "nexusmind_gemini": "gemini",
 }
 
 UNSUPPORTED_SUBSTRINGS = (
@@ -152,8 +154,12 @@ def load_api_keys(buzz_dir: Path) -> dict[str, str]:
             try:
                 parsed = json.loads(ap.read_text(encoding="utf-8"))
                 if isinstance(parsed, dict):
-                    for pid in CANONICAL_GROUP_KEYS:
-                        k = (parsed.get(pid) or {}).get("key") if isinstance(parsed.get(pid), dict) else None
+                    for pid, entry in parsed.items():
+                        if not isinstance(pid, str) or not pid.startswith("nexusmind_"):
+                            continue
+                        if pid in ("nexusmind_responses", "nexusmind_router"):
+                            continue
+                        k = entry.get("key") if isinstance(entry, dict) else None
                         if isinstance(k, str) and k.strip():
                             keys[pid] = k.strip()
                 break
@@ -1473,10 +1479,24 @@ def reconcile_radar_loop_quarantines(
 
 
 def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = UPSTREAM_BASE) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    """Consulta GET /v1/models em paralelo nos 4 grupos e retorna (catalog_by_model, api_summary)."""
+    """Consulta GET /v1/models em paralelo nos grupos dinâmicos ativos e retorna (catalog_by_model, api_summary)."""
     ctx_ssl = _ssl_context() if upstream_base.startswith("https://") else None
     catalog: dict[str, dict[str, Any]] = {}
     api_summary: dict[str, dict[str, Any]] = {}
+
+    active_keys: dict[str, str] = {}
+    for gid, key in api_keys.items():
+        platform = PLATFORM_BY_PROVIDER.get(gid, gid.removeprefix("nexusmind_") or "openai")
+        if isinstance(key, str) and key.strip():
+            active_keys[gid] = key.strip()
+        else:
+            api_summary[gid] = {
+                "provider": gid,
+                "platform": platform,
+                "online": False,
+                "rawCount": 0,
+                "error": "missing_api_key",
+            }
 
     def _fetch_group(gid: str, key: str) -> tuple[str, list[dict[str, Any]], str | None]:
         req = urllib.request.Request(
@@ -1492,13 +1512,14 @@ def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = U
         except Exception as exc:
             return gid, [], str(exc)[:140]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        futs = [pool.submit(_fetch_group, gid, key) for gid, key in api_keys.items()]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(4, len(active_keys) or 1)) as pool:
+        futs = [pool.submit(_fetch_group, gid, key) for gid, key in active_keys.items()]
         for fut in concurrent.futures.as_completed(futs):
             gid, items, err = fut.result()
+            platform = PLATFORM_BY_PROVIDER.get(gid, gid.removeprefix("nexusmind_") or "openai")
             api_summary[gid] = {
                 "provider": gid,
-                "platform": PLATFORM_BY_PROVIDER.get(gid, "openai"),
+                "platform": platform,
                 "online": err is None,
                 "rawCount": len(items),
                 "error": err,
@@ -1528,12 +1549,16 @@ def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = U
         ml = mid.lower()
         if "nexusmind_grok" in provs and "grok" in ml:
             meta["provider"] = "nexusmind_grok"
+        elif "nexusmind_gemini" in provs and "gemini" in ml and "thinking" not in ml and "antigravity" not in ml:
+            meta["provider"] = "nexusmind_gemini"
         elif "nexusmind_antigravity" in provs and (
             "gemini" in ml or "antigravity" in ml or "thinking" in ml or "gpt-oss" in ml
         ):
             meta["provider"] = "nexusmind_antigravity"
         elif "nexusmind_anthropic" in provs and "claude" in ml:
             meta["provider"] = "nexusmind_anthropic"
+        elif "nexusmind_gemini" in provs:
+            meta["provider"] = "nexusmind_gemini"
         elif "nexusmind_anthropic" in provs:
             meta["provider"] = "nexusmind_anthropic"
         elif "nexusmind_grok" in provs:
@@ -2638,7 +2663,7 @@ def qualify_single_model(
         return {"ok": False, "error": "model_id vazio"}
 
     prov = (provider_id or "nexusmind_openai").strip()
-    if prov not in PLATFORM_BY_PROVIDER:
+    if prov not in PLATFORM_BY_PROVIDER and not prov.startswith("nexusmind_"):
         prov = "nexusmind_openai"
 
     bdir = buzz_dir or _resolve_buzz_dir()

@@ -188,7 +188,7 @@ async function pingModel(
   if (typeof host?.request !== "function") {
     return { online: false, latencyMs: null, error: "ctx.host.request indisponível" };
   }
-  const isAnthropic = group.id === "nexusmind_anthropic";
+  const isAnthropic = group.platformKey === "anthropic" || group.id === "nexusmind_anthropic";
   const url = isAnthropic
     ? "https://api.nexusmind.digital/v1/messages"
     : "https://api.nexusmind.digital/v1/chat/completions";
@@ -269,7 +269,9 @@ export async function selectBestModelByTier(
   const catalog = new Map<string, { id: string; group: CanonicalGroupDef }>();
   if (typeof host?.request === "function") {
     await Promise.all(
-      Object.values(groups).map(async (grp) => {
+      Object.values(groups)
+        .filter((grp) => Boolean(grp.defaultKey))
+        .map(async (grp) => {
         try {
           const res = await host.request({
             url: "https://api.nexusmind.digital/v1/models",
@@ -471,13 +473,28 @@ function resolveGroupForModel(
   fallbackGroup: CanonicalGroupDef
 ): CanonicalGroupDef {
   const m = String(modelId || "").toLowerCase();
-  if (m.includes("grok") && groups.nexusmind_grok) return groups.nexusmind_grok;
-  if (m.includes("claude") && groups.nexusmind_anthropic) return groups.nexusmind_anthropic;
-  if ((m.includes("gemini") || m.includes("antigravity")) && groups.nexusmind_antigravity) {
-    return groups.nexusmind_antigravity;
+  const values = Object.values(groups);
+  const findByPlatform = (platform: string) =>
+    values.find((g) => g.platformKey === platform && g.defaultKey) ||
+    values.find((g) => g.platformKey === platform);
+  if (m.includes("grok")) {
+    const g = groups.nexusmind_grok || findByPlatform("grok");
+    if (g) return g;
+  }
+  if (m.includes("claude")) {
+    const g = groups.nexusmind_anthropic || findByPlatform("anthropic");
+    if (g) return g;
+  }
+  if (m.includes("antigravity") || m.includes("thinking") || m.includes("-high") || m.includes("-medium") || m.includes("-low")) {
+    const g = groups.nexusmind_antigravity || findByPlatform("antigravity");
+    if (g) return g;
+  }
+  if (m.includes("gemini")) {
+    const g = groups.nexusmind_gemini || findByPlatform("gemini") || groups.nexusmind_antigravity || findByPlatform("antigravity");
+    if (g) return g;
   }
   if (groups.nexusmind_openai) return groups.nexusmind_openai;
-  return fallbackGroup;
+  return values.find((g) => Boolean(g.defaultKey)) || fallbackGroup;
 }
 
 function getKnownDecisionModels(groups: Record<string, CanonicalGroupDef>): string[] {
@@ -838,7 +855,7 @@ export function createNexusMindDecisionProvider(
         if (options?.signal?.aborted) {
           return { outcome: "failed" as const, reason: "timeout" as const };
         }
-        const isAnthropic = grp.id === "nexusmind_anthropic";
+        const isAnthropic = grp.platformKey === "anthropic" || grp.id === "nexusmind_anthropic";
         const url = isAnthropic
           ? "https://api.nexusmind.digital/v1/messages"
           : "https://api.nexusmind.digital/v1/chat/completions";

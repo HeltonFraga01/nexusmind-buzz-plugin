@@ -168,19 +168,43 @@ export function inferCanonicalGroupForModel(
   groups: Record<string, CanonicalGroupDef>
 ): CanonicalGroupDef {
   const m = String(modelId || "").toLowerCase();
-  if (m.includes("grok") && groups.nexusmind_grok) return groups.nexusmind_grok;
-  if ((m.includes("/") || m.includes(":free")) && groups.nexusmind_openai) {
-    return groups.nexusmind_openai;
+  const values = Object.values(groups);
+  const findByPlatform = (platform: string) =>
+    values.find((g) => g.platformKey === platform && g.defaultKey) ||
+    values.find((g) => g.platformKey === platform);
+
+  if (m.includes("grok")) {
+    const g = groups.nexusmind_grok || findByPlatform("grok");
+    if (g) return g;
+  }
+  if (m.includes("/") || m.includes(":free")) {
+    const g = groups.nexusmind_openai || findByPlatform("openai");
+    if (g) return g;
   }
   if (
-    (m.includes("gemini") || m.includes("antigravity") || m.includes("thinking") || m.includes("-high") || m.includes("-medium") || m.includes("-low")) &&
-    groups.nexusmind_antigravity
+    m.includes("antigravity") ||
+    m.includes("thinking") ||
+    m.includes("-high") ||
+    m.includes("-medium") ||
+    m.includes("-low")
   ) {
-    return groups.nexusmind_antigravity;
+    const g = groups.nexusmind_antigravity || findByPlatform("antigravity");
+    if (g) return g;
   }
-  if (m.includes("claude") && groups.nexusmind_anthropic) return groups.nexusmind_anthropic;
+  if (m.includes("gemini")) {
+    const g =
+      groups.nexusmind_gemini ||
+      findByPlatform("gemini") ||
+      groups.nexusmind_antigravity ||
+      findByPlatform("antigravity");
+    if (g) return g;
+  }
+  if (m.includes("claude")) {
+    const g = groups.nexusmind_anthropic || findByPlatform("anthropic");
+    if (g) return g;
+  }
   if (groups.nexusmind_openai) return groups.nexusmind_openai;
-  return Object.values(groups)[0];
+  return values.find((g) => Boolean(g.defaultKey)) || values[0];
 }
 
 /**
