@@ -20,8 +20,25 @@ import { createNexusMindAgentsTabComponent } from "./components/NexusMindAgentsT
 import { createAutopilotFailoverTabComponent } from "./components/AutopilotFailoverTab";
 import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
 import { createQualityTabComponent } from "./views/QualityTab";
-import { createOverviewTabComponent, renderOverviewStub } from "./views/OverviewTab";
 import { createRoutingTabComponent, renderRoutingSubnav, ROUTING_SUBSECTIONS, type RoutingSubsection } from "./views/RoutingTab";
+import { createOverviewTabComponent, OVERVIEW_TAB_CSS, OVERVIEW_SEMANTIC_COLORS } from "./views/OverviewTab";
+import {
+  loadOverviewData,
+  normalizeTrendPoints,
+  computeAverageDailySpend,
+  computeBalanceRunway,
+  computeTodayDeltaVsAverage,
+  aggregateMoneyDistribution,
+  buildGroupHealthRows,
+  wrapHostContextForChannelMonitor,
+  formatBlockErrorMessage,
+  formatCurrencyPtBr,
+  formatCompactTokensPtBr,
+  formatIntegerPtBr,
+  formatLatencyPtBr,
+  formatPercentPtBr,
+  formatDayMonthLongPtBr,
+} from "./services/overview-data";
 import {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
@@ -237,9 +254,25 @@ export {
   type AgentUsageSummary,
   type UsageByAgentTotals,
   type UsageByAgentReport,
-  createQualityTabComponent,
   createOverviewTabComponent,
-  renderOverviewStub,
+  OVERVIEW_TAB_CSS,
+  OVERVIEW_SEMANTIC_COLORS,
+  loadOverviewData,
+  normalizeTrendPoints,
+  computeAverageDailySpend,
+  computeBalanceRunway,
+  computeTodayDeltaVsAverage,
+  aggregateMoneyDistribution,
+  buildGroupHealthRows,
+  wrapHostContextForChannelMonitor,
+  formatBlockErrorMessage,
+  formatCurrencyPtBr,
+  formatCompactTokensPtBr,
+  formatIntegerPtBr,
+  formatLatencyPtBr,
+  formatPercentPtBr,
+  formatDayMonthLongPtBr,
+  createQualityTabComponent,
   createRoutingTabComponent,
   renderRoutingSubnav,
   ROUTING_SUBSECTIONS,
@@ -2739,8 +2772,8 @@ print("SYNC_SUCCESS")
               const sectionBody =
                 activeSection === "overview"
                   ? h(OverviewTab, {
-                      hostUI,
-                      onNavigate: (next: WorkspaceSection) => setActiveSection(next),
+                      token: mcpToken !== "connected" ? mcpToken : "",
+                      loadToken: () => loadPersistedAccountToken(ctx),
                     })
                   : activeSection === "usage"
                   ? renderEmptyState(React, {
