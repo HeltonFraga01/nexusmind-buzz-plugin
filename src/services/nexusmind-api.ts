@@ -324,6 +324,11 @@ export interface UsageErrorLogDto {
   category?: string;
   message?: string;
   duration_ms?: number | null;
+  platform?: string;
+  inbound_endpoint?: string;
+  key_name?: string;
+  key_deleted?: boolean;
+  group_name?: string;
   created_at: string;
 }
 

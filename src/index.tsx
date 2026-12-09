@@ -40,6 +40,24 @@ import {
   formatDayMonthLongPtBr,
 } from "./services/overview-data";
 import {
+  createUsageTabComponent,
+  USAGE_PERIOD_OPTIONS,
+  resolveLocalTimezone,
+  resolveUsagePeriodRange,
+  formatUsageNumber,
+  formatUsageTokens,
+  formatUsageCostUsd,
+  formatUsageDurationMs,
+  formatUsageDateTimeShort,
+  formatUsageErrorTag,
+  mapResourceStateToDataAge,
+  groupUsageErrorsByStatus,
+  mergeApiKeysWithUsage,
+  extractTrendPoints,
+  extractModelStats,
+  fetchUsageTabBundle,
+} from "./views/UsageTab";
+import {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_RANGES,
@@ -277,6 +295,22 @@ export {
   renderRoutingSubnav,
   ROUTING_SUBSECTIONS,
   type RoutingSubsection,
+  createUsageTabComponent,
+  USAGE_PERIOD_OPTIONS,
+  resolveLocalTimezone,
+  resolveUsagePeriodRange,
+  formatUsageNumber,
+  formatUsageTokens,
+  formatUsageCostUsd,
+  formatUsageDurationMs,
+  formatUsageDateTimeShort,
+  formatUsageErrorTag,
+  mapResourceStateToDataAge,
+  groupUsageErrorsByStatus,
+  mergeApiKeysWithUsage,
+  extractTrendPoints,
+  extractModelStats,
+  fetchUsageTabBundle,
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_RANGES,
@@ -1109,6 +1143,11 @@ export function apply(ctx: Context) {
 
     const QualityTab = React.useMemo(
       () => createQualityTabComponent(ctx),
+      []
+    );
+
+    const UsageTab = React.useMemo(
+      () => createUsageTabComponent(ctx),
       []
     );
 
@@ -2775,13 +2814,6 @@ print("SYNC_SUCCESS")
                       token: mcpToken !== "connected" ? mcpToken : "",
                       loadToken: () => loadPersistedAccountToken(ctx),
                     })
-                  : activeSection === "usage"
-                  ? renderEmptyState(React, {
-                      title: "Em construção",
-                      description:
-                        "O detalhamento de consumo por agente, modelo e período chega na próxima etapa.",
-                      hostUI,
-                    })
                   : activeSection === "showcase" && devShowcaseEnabled
                   ? h(DevShowcaseTab, { hostUI })
                   : activeSection === "routing"
@@ -2824,6 +2856,13 @@ print("SYNC_SUCCESS")
                         rankingSnapshot: liveRankingSnapshot,
                         onNotify: setStatusMessage,
                       }),
+                    })
+                  : activeSection === "usage"
+                  ? h(UsageTab, {
+                      token: mcpToken !== "connected" ? mcpToken : "",
+                      loadToken: () => loadPersistedAccountToken(ctx),
+                      hostUI,
+                      onNotify: (text: string) => setStatusMessage({ type: "info", text }),
                     })
                   : activeSection === "quality"
                   ? h(QualityTab, {

@@ -15,7 +15,6 @@ import {
   DEFAULT_WORKSPACE_SECTION,
   formatUsdPtBr,
   buildV3ShellTabs,
-  renderOverviewStub,
   renderRoutingSubnav,
   createRoutingTabComponent,
   ROUTING_SUBSECTIONS,
@@ -193,7 +192,7 @@ test("T160: AppShell exibe marca NexusMind + pilula de saude e NUNCA passa navig
     tabsStyle: "v3",
     actions: React.createElement("button", { type: "button" }, "Sincronizar modelos"),
     hostUI: { PanelHeader: MockPanelHeader, Tabs: MockTabs },
-    children: renderOverviewStub(React),
+    children: React.createElement("div", { "data-testid": "conteudo-visao-geral" }),
   });
 
   const panelHeaders = collectNodes(tree, (n) => n.type === MockPanelHeader);
@@ -248,7 +247,7 @@ test("T160: 6 abas curtas em linha unica sem quebra e Visao geral como aba inici
     onTabChange: () => {},
     tabVariant: "navigation",
     tabsStyle: "v3",
-    children: renderOverviewStub(React),
+    children: React.createElement("div", { "data-testid": "conteudo-visao-geral" }),
   });
 
   const navNodes = collectNodes(tree, (n) => n.type === "nav" && n.props?.className === "nm-tabs");
