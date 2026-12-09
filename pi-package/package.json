@@ -1,0 +1,13 @@
+{
+  "name": "@nexusmind/pi-provider",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Provedores NexusMind para Pi durable 1.8 (Buzz Desktop)",
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*"
+  },
+  "pi": {
+    "durable": ["./durable.mjs"]
+  }
+}
