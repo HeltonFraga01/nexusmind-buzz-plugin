@@ -21,6 +21,24 @@ import { createAutopilotFailoverTabComponent } from "./components/AutopilotFailo
 import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
 import { createQualityTabComponent } from "./views/QualityTab";
 import {
+  createUsageTabComponent,
+  USAGE_PERIOD_OPTIONS,
+  resolveLocalTimezone,
+  resolveUsagePeriodRange,
+  formatUsageNumber,
+  formatUsageTokens,
+  formatUsageCostUsd,
+  formatUsageDurationMs,
+  formatUsageDateTimeShort,
+  formatUsageErrorTag,
+  mapResourceStateToDataAge,
+  groupUsageErrorsByStatus,
+  mergeApiKeysWithUsage,
+  extractTrendPoints,
+  extractModelStats,
+  fetchUsageTabBundle,
+} from "./views/UsageTab";
+import {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_RANGES,
@@ -216,6 +234,22 @@ export {
   type UsageByAgentTotals,
   type UsageByAgentReport,
   createQualityTabComponent,
+  createUsageTabComponent,
+  USAGE_PERIOD_OPTIONS,
+  resolveLocalTimezone,
+  resolveUsagePeriodRange,
+  formatUsageNumber,
+  formatUsageTokens,
+  formatUsageCostUsd,
+  formatUsageDurationMs,
+  formatUsageDateTimeShort,
+  formatUsageErrorTag,
+  mapResourceStateToDataAge,
+  groupUsageErrorsByStatus,
+  mergeApiKeysWithUsage,
+  extractTrendPoints,
+  extractModelStats,
+  fetchUsageTabBundle,
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_RANGES,
@@ -1002,8 +1036,8 @@ export function apply(ctx: Context) {
       >
     >({});
 
-    // Primary Workspace Section (Modelos | Ranking & Roteamento | Roteador Local | Autopiloto & VIP | Agentes Buzz [+ Vitrine dev])
-    type WorkspaceSection = "catalog" | "ranking" | "router" | "autopilot" | "agents" | "quality" | "showcase";
+    // Primary Workspace Section (Modelos | Ranking & Roteamento | Uso | Qualidade | Roteador Local | Autopiloto & VIP | Agentes Buzz [+ Vitrine dev])
+    type WorkspaceSection = "catalog" | "ranking" | "usage" | "router" | "autopilot" | "agents" | "quality" | "showcase";
     const [activeSection, setActiveSection] = React.useState<WorkspaceSection>("catalog");
     const hostUI = React.useMemo(() => resolveHostUI(ctx), [ctx]);
     const devShowcaseEnabled = React.useMemo(() => isDevShowcaseEnabled(), []);
@@ -1040,6 +1074,11 @@ export function apply(ctx: Context) {
 
     const QualityTab = React.useMemo(
       () => createQualityTabComponent(ctx),
+      []
+    );
+
+    const UsageTab = React.useMemo(
+      () => createUsageTabComponent(ctx),
       []
     );
 
@@ -2582,6 +2621,7 @@ print("SYNC_SUCCESS")
               const shellTabs: AppShellTab<WorkspaceSection>[] = [
                 { id: "catalog", label: "Modelos" },
                 { id: "ranking", label: "Ranking & Roteamento" },
+                { id: "usage", label: "Uso" },
                 { id: "quality", label: "Qualidade" },
                 { id: "router", label: "Roteador Local" },
                 {
@@ -2730,6 +2770,13 @@ print("SYNC_SUCCESS")
                       qualityBench,
                       onUpdateQualityBench: setQualityBench,
                       quarantines,
+                    })
+                  : activeSection === "usage"
+                  ? h(UsageTab, {
+                      token: mcpToken !== "connected" ? mcpToken : "",
+                      loadToken: () => loadPersistedAccountToken(ctx),
+                      hostUI,
+                      onNotify: (text: string) => setStatusMessage({ type: "info", text }),
                     })
                   : activeSection === "quality"
                   ? h(QualityTab, {

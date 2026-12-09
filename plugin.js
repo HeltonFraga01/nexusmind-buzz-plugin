@@ -7791,6 +7791,2354 @@ function createQualityTabComponent(ctx) {
     );
   };
 }
+const NEXUSMIND_API_BASE_URL = "https://nexusmind.digital/api/v1";
+const NEXUSMIND_MCP_ENDPOINT = `${NEXUSMIND_API_BASE_URL}/mcp`;
+const NEXUSMIND_CACHE_PREFIX = "nm_api_cache_v2:";
+function isMcpToken(token) {
+  if (!token) return false;
+  const trimmed = token.trim();
+  return trimmed.startsWith("mcp_at_") || trimmed.startsWith("mcp_");
+}
+function buildQueryString(params) {
+  if (!params) return "";
+  const parts = [];
+  for (const [key, rawVal] of Object.entries(params)) {
+    if (rawVal === void 0 || rawVal === null || rawVal === "") continue;
+    if (Array.isArray(rawVal)) {
+      const cleaned = rawVal.filter((v) => v !== void 0 && v !== null && String(v) !== "");
+      if (cleaned.length === 0) continue;
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(cleaned.map(String).join(","))}`);
+    } else {
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(rawVal))}`);
+    }
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+function unwrapApiEnvelope(rawBody, httpStatus) {
+  let parsed;
+  try {
+    parsed = rawBody ? JSON.parse(rawBody) : null;
+  } catch {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: httpStatus >= 200 && httpStatus < 300 ? "Resposta JSON inválida da API" : `HTTP ${httpStatus}`
+      }
+    };
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    const msg = parsed && typeof parsed.message === "string" && parsed.message || (parsed == null ? void 0 : parsed.error) && typeof parsed.error.message === "string" && parsed.error.message || `HTTP ${httpStatus}`;
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: msg,
+        code: typeof (parsed == null ? void 0 : parsed.code) === "number" ? parsed.code : void 0
+      }
+    };
+  }
+  if (parsed && typeof parsed === "object" && "code" in parsed) {
+    const code = Number(parsed.code);
+    if (Number.isFinite(code) && code !== 0) {
+      return {
+        ok: false,
+        error: {
+          http_status: httpStatus,
+          code,
+          message: typeof parsed.message === "string" && parsed.message ? parsed.message : `Erro da API (code ${code})`
+        }
+      };
+    }
+    if ("data" in parsed) {
+      return { ok: true, data: parsed.data };
+    }
+  }
+  return { ok: true, data: parsed };
+}
+function parseMcpToolResponse(rawBody, httpStatus) {
+  var _a, _b, _c, _d, _e, _f, _g;
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: `MCP HTTP ${httpStatus}` }
+    };
+  }
+  let jsonPayloadText = rawBody.trim();
+  if (jsonPayloadText.startsWith("event:") || jsonPayloadText.startsWith("data:")) {
+    const dataLines = jsonPayloadText.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
+    if (dataLines.length > 0) {
+      jsonPayloadText = dataLines[dataLines.length - 1];
+    }
+  }
+  let rpc;
+  try {
+    rpc = JSON.parse(jsonPayloadText);
+  } catch {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: "Resposta MCP JSON inválida" }
+    };
+  }
+  if (rpc == null ? void 0 : rpc.error) {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        code: typeof rpc.error.code === "number" ? rpc.error.code : void 0,
+        message: rpc.error.message || "Erro JSON-RPC MCP"
+      }
+    };
+  }
+  if ((_a = rpc == null ? void 0 : rpc.result) == null ? void 0 : _a.isError) {
+    const errText = ((_d = (_c = (_b = rpc.result) == null ? void 0 : _b.content) == null ? void 0 : _c[0]) == null ? void 0 : _d.text) || "MCP tool retornou isError";
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: String(errText) }
+    };
+  }
+  const innerText = (_g = (_f = (_e = rpc == null ? void 0 : rpc.result) == null ? void 0 : _e.content) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
+  if (typeof innerText === "string" && innerText.trim()) {
+    try {
+      const inner = JSON.parse(innerText);
+      if (inner && typeof inner === "object") {
+        if ("result" in inner && inner.result && typeof inner.result === "object" && "data" in inner.result) {
+          return { ok: true, data: inner.result.data };
+        }
+        if ("code" in inner && Number(inner.code) !== 0) {
+          return {
+            ok: false,
+            error: {
+              http_status: httpStatus,
+              code: Number(inner.code),
+              message: inner.message || `MCP erro code ${inner.code}`
+            }
+          };
+        }
+        if ("data" in inner) {
+          return { ok: true, data: inner.data };
+        }
+        return { ok: true, data: inner };
+      }
+    } catch {
+      return {
+        ok: false,
+        error: { http_status: httpStatus, message: "Conteúdo interno MCP inválido" }
+      };
+    }
+  }
+  if ((rpc == null ? void 0 : rpc.result) && typeof rpc.result === "object" && "structuredContent" in rpc.result) {
+    const sc = rpc.result.structuredContent;
+    if (sc && typeof sc === "object" && "data" in sc) {
+      return { ok: true, data: sc.data };
+    }
+    return { ok: true, data: sc };
+  }
+  return {
+    ok: false,
+    error: { http_status: httpStatus, message: "Resposta MCP sem payload" }
+  };
+}
+function formatDataAge(fetchedAt, nowMs = Date.now()) {
+  if (!fetchedAt) return "sem data";
+  const parsed = Date.parse(fetchedAt);
+  if (!Number.isFinite(parsed)) return "sem data";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
+  if (diffSec < 45) return "agora";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `há ${diffHours} h`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `há ${diffDays} d`;
+}
+function formatResourceStatusLabel(state, nowMs = Date.now()) {
+  var _a, _b, _c;
+  if (state.status === "live") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const via = state.source === "mcp" ? "MCP" : "ao vivo";
+    return age === "agora" ? `${via} · agora` : `${via} · ${age}`;
+  }
+  if (state.status === "stale") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const httpHint = ((_a = state.error) == null ? void 0 : _a.http_status) ? ` · HTTP ${state.error.http_status}` : "";
+    return age === "agora" ? `desatualizado${httpHint}` : `desatualizado ${age}${httpHint}`;
+  }
+  if (state.status === "empty") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    return age === "agora" ? "sem registros · agora" : `sem registros · ${age}`;
+  }
+  if ((_b = state.error) == null ? void 0 : _b.http_status) {
+    return `erro HTTP ${state.error.http_status}`;
+  }
+  return ((_c = state.error) == null ? void 0 : _c.message) ? `erro: ${state.error.message}` : "indisponível";
+}
+function createInitialResourceState(route, cacheKey, storage) {
+  const store = resolveStorage(storage);
+  if (cacheKey && store) {
+    const cached = readCacheEntry(store, cacheKey);
+    if (cached) {
+      return {
+        status: "stale",
+        data: cached.data,
+        fetched_at: cached.fetched_at,
+        source: "cache",
+        route
+      };
+    }
+  }
+  return {
+    status: "empty",
+    data: null,
+    fetched_at: null,
+    source: "none",
+    route
+  };
+}
+function resolveStorage(explicit) {
+  if (explicit !== void 0) return explicit;
+  try {
+    if (typeof localStorage !== "undefined") return localStorage;
+  } catch {
+  }
+  return null;
+}
+function readCacheEntry(storage, cacheKey) {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+function writeCacheEntry(storage, cacheKey, entry) {
+  if (!storage) return;
+  try {
+    storage.setItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
+  } catch {
+  }
+}
+function createNexusMindApiClient(ctx, options) {
+  const baseUrl = (options.baseUrl || NEXUSMIND_API_BASE_URL).replace(/\/+$/, "");
+  const mcpUrl = options.mcpUrl || `${baseUrl}/mcp`;
+  const timeoutMs = options.timeoutMs ?? 1e4;
+  const nowFn = options.now || (() => /* @__PURE__ */ new Date());
+  const userAgent = options.userAgent || "BuzzDesktop/NexusMindPlugin-v2";
+  const storage = resolveStorage(options.storage);
+  async function requestResource(params) {
+    var _a;
+    const qs = buildQueryString(params.query);
+    const route = `${params.path}${qs}`;
+    const fullUrl = `${baseUrl}${route}`;
+    const cached = readCacheEntry(storage, params.cacheKey);
+    const buildFailureState = (error) => {
+      if (cached) {
+        return {
+          status: "stale",
+          data: cached.data,
+          fetched_at: cached.fetched_at,
+          source: "cache",
+          route,
+          error
+        };
+      }
+      return {
+        status: "error",
+        data: null,
+        fetched_at: null,
+        source: "none",
+        route,
+        error
+      };
+    };
+    const buildSuccessState = (data, source) => {
+      const fetched_at = nowFn().toISOString();
+      writeCacheEntry(storage, params.cacheKey, { data, fetched_at, source });
+      const empty = data === null || data === void 0 || (params.isEmpty ? params.isEmpty(data) : false);
+      return {
+        status: empty ? "empty" : "live",
+        data,
+        fetched_at,
+        source,
+        route
+      };
+    };
+    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
+      return buildFailureState({ http_status: null, message: "ctx.host.request indisponível" });
+    }
+    const rawToken = await options.getToken();
+    const token = typeof rawToken === "string" ? rawToken.trim() : "";
+    if (!token) {
+      return buildFailureState({ http_status: 401, message: "Token de autenticação ausente" });
+    }
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "User-Agent": userAgent
+    };
+    let serializedBody;
+    if (params.method === "POST" && params.body !== void 0) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(params.body);
+    }
+    let restError = null;
+    try {
+      const res = await ctx.host.request({
+        url: fullUrl,
+        method: params.method,
+        headers,
+        body: serializedBody,
+        timeoutMs
+      });
+      const unwrapped = unwrapApiEnvelope(res.body, res.status);
+      if (unwrapped.ok) {
+        return buildSuccessState(unwrapped.data, "rest");
+      }
+      restError = unwrapped.error;
+    } catch (err) {
+      restError = {
+        http_status: null,
+        message: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar NexusMind"
+      };
+    }
+    const shouldTryMcp = Boolean(params.mcpFallback) && (restError.http_status === 401 || restError.http_status === 403) && isMcpToken(token);
+    if (shouldTryMcp && params.mcpFallback) {
+      try {
+        const mcpArgs = params.mcpFallback.buildArguments ? params.mcpFallback.buildArguments() : {};
+        const mcpRes = await ctx.host.request({
+          url: mcpUrl,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "User-Agent": userAgent
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: params.mcpFallback.toolName,
+              arguments: mcpArgs
+            }
+          }),
+          timeoutMs
+        });
+        const parsedMcp = parseMcpToolResponse(mcpRes.body, mcpRes.status);
+        if (parsedMcp.ok) {
+          return buildSuccessState(parsedMcp.data, "mcp");
+        }
+        return buildFailureState(parsedMcp.error);
+      } catch (err) {
+        return buildFailureState({
+          http_status: restError.http_status,
+          message: (err == null ? void 0 : err.message) ? String(err.message) : restError.message
+        });
+      }
+    }
+    return buildFailureState(restError);
+  }
+  return {
+    getUserProfile() {
+      return requestResource({
+        method: "GET",
+        path: "/user/profile",
+        cacheKey: "user_profile",
+        mcpFallback: { toolName: "user_get_profile" }
+      });
+    },
+    getWalletBalance() {
+      return requestResource({
+        method: "GET",
+        path: "/wallet/balance",
+        cacheKey: "wallet_balance"
+      });
+    },
+    getPlatformQuotas() {
+      return requestResource({
+        method: "GET",
+        path: "/user/platform-quotas",
+        cacheKey: "user_platform_quotas",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.platform_quotas) || d.platform_quotas.length === 0
+      });
+    },
+    getDashboardSnapshotV2(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/snapshot-v2",
+        query: params,
+        cacheKey: `dashboard_snapshot_v2:${qs || "default"}`
+      });
+    },
+    getDashboardStats() {
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/stats",
+        cacheKey: "dashboard_stats",
+        mcpFallback: { toolName: "user_get_dashboard" }
+      });
+    },
+    getDashboardTrend(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/trend",
+        query: params,
+        cacheKey: `dashboard_trend:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.trend) || d.trend.length === 0
+      });
+    },
+    getDashboardModels(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/models",
+        query: params,
+        cacheKey: `dashboard_models:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0
+      });
+    },
+    getUsageStats(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/stats",
+        query: params,
+        cacheKey: `usage_stats:${qs || "default"}`,
+        mcpFallback: {
+          toolName: "user_get_usage_stats",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsage(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage",
+        query: params,
+        cacheKey: `usage_list:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0,
+        mcpFallback: {
+          toolName: "user_list_usage",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsageErrors(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/errors",
+        query: params,
+        cacheKey: `usage_errors:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    listApiKeys(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/keys",
+        query: params,
+        cacheKey: `api_keys:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    getApiKeysUsage(apiKeyIds) {
+      const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
+      return requestResource({
+        method: "POST",
+        path: "/usage/dashboard/api-keys-usage",
+        body: { api_key_ids: apiKeyIds },
+        cacheKey: `api_keys_usage:${sortedIds.join(",") || "empty"}`,
+        isEmpty: (d) => !(d == null ? void 0 : d.stats) || Object.keys(d.stats).length === 0
+      });
+    },
+    listAvailableChannels() {
+      return requestResource({
+        method: "GET",
+        path: "/channels/available",
+        cacheKey: "channels_available",
+        isEmpty: (d) => !Array.isArray(d) || d.length === 0
+      });
+    },
+    getSubscriptionsSummary() {
+      return requestResource({
+        method: "GET",
+        path: "/subscriptions/summary",
+        cacheKey: "subscriptions_summary",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.subscriptions) || d.subscriptions.length === 0
+      });
+    },
+    getChannelMonitorV2Snapshot(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/channel-monitor-v2/snapshot",
+        query: params,
+        cacheKey: `channel_monitor_v2_snapshot:${qs || "default"}`
+      });
+    }
+  };
+}
+const SESSION_ID_PREFIX = "buzz-agent:";
+const UNATTRIBUTED_AGENT = "não atribuído";
+function extractAgentFromSessionId(sessionId) {
+  if (typeof sessionId !== "string") return UNATTRIBUTED_AGENT;
+  const raw = sessionId.trim();
+  if (!raw || !raw.toLowerCase().startsWith(SESSION_ID_PREFIX)) {
+    return UNATTRIBUTED_AGENT;
+  }
+  const rest = raw.slice(SESSION_ID_PREFIX.length);
+  const colonIdx = rest.indexOf(":");
+  const slug = (colonIdx === -1 ? rest : rest.slice(0, colonIdx)).trim().toLowerCase();
+  return slug || UNATTRIBUTED_AGENT;
+}
+function computePercentile(values, p) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const ordered = [...values].sort((a, b) => a - b);
+  const n = ordered.length;
+  const idx = Math.max(0, Math.min(n - 1, Math.ceil(p / 100 * n) - 1));
+  const val = ordered[idx];
+  return Number.isInteger(val) ? val : Math.round(val * 1e3) / 1e3;
+}
+function toNonNegInt(value) {
+  if (typeof value === "boolean" || value == null) return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.trunc(num);
+}
+function toNonNegFloat(value) {
+  if (typeof value === "boolean" || value == null) return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return num;
+}
+function toOptionalMs(value) {
+  if (typeof value === "boolean" || value == null) return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
+}
+function round6(value) {
+  return Math.round(value * 1e6) / 1e6;
+}
+function isUsageLogError(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.is_error === true) return true;
+  if (typeof entry.error === "string" && entry.error.trim().length > 0) return true;
+  if (entry.error && typeof entry.error === "object" && Object.keys(entry.error).length > 0) {
+    return true;
+  }
+  const st = String(entry.status || "").trim().toLowerCase();
+  if (st === "error" || st === "failed" || st === "failure") return true;
+  for (const rawCode of [entry.status_code, entry.http_status]) {
+    if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode >= 400) {
+      return true;
+    }
+  }
+  return false;
+}
+function createBucket() {
+  return {
+    requests: 0,
+    errorCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    actualCost: 0,
+    totalCost: 0,
+    durations: [],
+    firstTokens: []
+  };
+}
+function accumulate(bucket, entry) {
+  bucket.requests += 1;
+  if (isUsageLogError(entry)) {
+    bucket.errorCount += 1;
+  }
+  bucket.inputTokens += toNonNegInt(entry.input_tokens);
+  bucket.outputTokens += toNonNegInt(entry.output_tokens);
+  bucket.cacheCreationTokens += toNonNegInt(entry.cache_creation_tokens);
+  bucket.cacheReadTokens += toNonNegInt(entry.cache_read_tokens);
+  bucket.actualCost += toNonNegFloat(entry.actual_cost);
+  bucket.totalCost += toNonNegFloat(entry.total_cost);
+  const dur = toOptionalMs(entry.duration_ms);
+  if (dur !== null) bucket.durations.push(dur);
+  const ft = toOptionalMs(entry.first_token_ms);
+  if (ft !== null) bucket.firstTokens.push(ft);
+}
+function finalizeBucket(bucket) {
+  const reqs = bucket.requests;
+  const errs = bucket.errorCount;
+  const cacheTotal = bucket.cacheCreationTokens + bucket.cacheReadTokens;
+  const totalTokens = bucket.inputTokens + bucket.outputTokens + cacheTotal;
+  return {
+    requests: reqs,
+    error_count: errs,
+    error_rate: reqs > 0 ? round6(errs / reqs) : 0,
+    tokens: {
+      input: bucket.inputTokens,
+      output: bucket.outputTokens,
+      cache_creation: bucket.cacheCreationTokens,
+      cache_read: bucket.cacheReadTokens,
+      cache: cacheTotal,
+      total: totalTokens
+    },
+    actual_cost: round6(bucket.actualCost),
+    total_cost: round6(bucket.totalCost),
+    duration_ms: {
+      p50: computePercentile(bucket.durations, 50),
+      p95: computePercentile(bucket.durations, 95)
+    },
+    first_token_ms: {
+      p50: computePercentile(bucket.firstTokens, 50),
+      p95: computePercentile(bucket.firstTokens, 95)
+    }
+  };
+}
+function aggregateUsageByAgent(logs) {
+  const buckets = /* @__PURE__ */ new Map();
+  const overall = createBucket();
+  let attributedRequests = 0;
+  let unattributedRequests = 0;
+  for (const entry of logs || []) {
+    if (!entry || typeof entry !== "object") continue;
+    const agent = extractAgentFromSessionId(entry.session_id);
+    if (agent === UNATTRIBUTED_AGENT) {
+      unattributedRequests += 1;
+    } else {
+      attributedRequests += 1;
+    }
+    let bucket = buckets.get(agent);
+    if (!bucket) {
+      bucket = createBucket();
+      buckets.set(agent, bucket);
+    }
+    accumulate(bucket, entry);
+    accumulate(overall, entry);
+  }
+  const agents = Array.from(buckets.entries()).map(([agent, bucket]) => ({
+    agent,
+    ...finalizeBucket(bucket)
+  }));
+  agents.sort((a, b) => {
+    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
+    if (b.requests !== a.requests) return b.requests - a.requests;
+    return a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0;
+  });
+  const overallSummary = finalizeBucket(overall);
+  return {
+    agents,
+    totals: {
+      ...overallSummary,
+      attributed_requests: attributedRequests,
+      unattributed_requests: unattributedRequests
+    }
+  };
+}
+const HOST_UI_AUDIT = Object.freeze({
+  packageVersion: "0.0.0-preview.1-89e2d15",
+  contextUiServiceDeclared: false,
+  existsInBuzzAuthorDesignSystem: [
+    "AlertDialog",
+    "Avatar",
+    "AvatarStack",
+    "Button",
+    "Checkbox",
+    "Dialog",
+    "EmptyState",
+    "Field",
+    "Header",
+    "IconButton",
+    "InlineChip",
+    "Input",
+    "Menu",
+    "ModalWindowDrag",
+    "NavigationItem",
+    "PanelHeader",
+    "PanelHeaderLabel",
+    "Popover",
+    "PreferenceRow",
+    "PreviewCard",
+    "RadioGroup",
+    "ScrollEdgeMaterial",
+    "Select",
+    "ShimmerText",
+    "TabDragFeedback",
+    "Tabs",
+    "Textarea",
+    "Toast",
+    "Tooltip",
+    "TypingDots",
+    "ThinkingBadge"
+  ],
+  missingFromBuzzAuthorTypes: [
+    "ctx.ui (Cordis Context service)",
+    "Accordion",
+    "SearchField",
+    "Switch",
+    "SwitchPreferenceRow",
+    "SplitButton",
+    "Badge",
+    "CountBadge",
+    "ValueChip",
+    "KeyboardShortcut",
+    "SettingsGroup",
+    "SettingsGroupExpand",
+    "LoadingRegion",
+    "MessageListRow",
+    "IdentityRow",
+    "RelativeTime (React component; only relativeTimestamp helper exists)"
+  ]
+});
+function resolveHostUI(ctx) {
+  var _a;
+  if (!ctx || typeof ctx !== "object") return null;
+  try {
+    const reflected = typeof ((_a = ctx.reflect) == null ? void 0 : _a.get) === "function" ? ctx.reflect.get("ui") : null;
+    if (reflected && typeof reflected === "object") {
+      return reflected;
+    }
+  } catch {
+  }
+  if (ctx.ui && typeof ctx.ui === "object") {
+    return ctx.ui;
+  }
+  return null;
+}
+function getAvailableHostUINames(hostUI) {
+  if (!hostUI) return [];
+  return Object.keys(hostUI).filter((k) => typeof hostUI[k] === "function");
+}
+function renderAppShell(React, props) {
+  var _a, _b;
+  const h = React.createElement;
+  const HostPanelHeader = (_a = props.hostUI) == null ? void 0 : _a.PanelHeader;
+  const HostTabs = (_b = props.hostUI) == null ? void 0 : _b.Tabs;
+  const tabVariant = props.tabVariant ?? "segmented";
+  const tabsItems = props.tabs.map((t) => ({
+    value: t.id,
+    label: t.label,
+    disabled: t.disabled
+  }));
+  const navigationNode = typeof HostTabs === "function" ? h(HostTabs, {
+    value: props.activeTab,
+    items: tabsItems,
+    label: props.navLabel ?? props.title,
+    onValueChange: props.onTabChange,
+    variant: tabVariant
+  }) : h(
+    "div",
+    {
+      className: "nm-segmented",
+      role: "tablist",
+      "aria-label": props.navLabel ?? props.title,
+      "data-variant": tabVariant
+    },
+    props.tabs.map((tab) => {
+      const active = props.activeTab === tab.id;
+      return h(
+        "button",
+        {
+          key: tab.id,
+          type: "button",
+          role: "tab",
+          "aria-selected": active ? "true" : "false",
+          className: "nm-seg-btn",
+          "data-active": active ? "true" : "false",
+          disabled: Boolean(tab.disabled),
+          onClick: () => props.onTabChange(tab.id)
+        },
+        tab.label
+      );
+    })
+  );
+  const titleNode = props.statusBadge ? h(
+    "span",
+    { className: "nm-shell-title-group" },
+    h("span", { className: "nm-shell-title" }, props.title),
+    props.statusBadge
+  ) : props.title;
+  const headerNode = typeof HostPanelHeader === "function" ? h(HostPanelHeader, {
+    title: titleNode,
+    icon: props.icon,
+    navigation: navigationNode,
+    actions: props.actions,
+    variant: props.headerVariant ?? "default"
+  }) : h(
+    "header",
+    { className: "nm-shell-header", "data-shell-mode": "fallback" },
+    h(
+      "div",
+      { className: "nm-shell-header-row" },
+      h(
+        "div",
+        { className: "nm-shell-title-group" },
+        props.icon ? h("span", { className: "nm-brand-icon" }, props.icon) : null,
+        h("h1", { className: "nm-shell-title" }, props.title),
+        props.statusBadge ?? null,
+        h("div", { className: "nm-shell-nav-wrap" }, navigationNode)
+      ),
+      props.actions ? h("div", { className: "nm-shell-actions" }, props.actions) : null
+    )
+  );
+  return h(
+    "div",
+    {
+      className: "nm-shell",
+      "data-host-ui-header": typeof HostPanelHeader === "function" ? "true" : "false",
+      "data-host-ui-tabs": typeof HostTabs === "function" ? "true" : "false"
+    },
+    headerNode,
+    props.banner ?? null,
+    h("div", { className: "nm-shell-body" }, props.children)
+  );
+}
+const STATE_LABELS = {
+  live: "ao vivo",
+  stale: "desatualizado",
+  error: "erro"
+};
+function toEpochMs(value) {
+  if (value === null || value === void 0) return null;
+  if (value instanceof Date) {
+    const t = value.getTime();
+    return Number.isFinite(t) ? t : null;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return value < 1e12 ? value * 1e3 : value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+function formatRelativeAge(updatedAt, nowMs = Date.now()) {
+  const ts = toEpochMs(updatedAt);
+  if (ts === null) return "sem leitura";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1e3));
+  if (diffSec < 5) return "agora";
+  if (diffSec < 60) return `há ${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `há ${diffHour}h`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `há ${diffDay}d`;
+}
+function renderDataAge(React, props) {
+  var _a;
+  const h = React.createElement;
+  const state = props.state ?? "live";
+  const tsMs = toEpochMs(props.updatedAt);
+  const HostRelativeTime = (_a = props.hostUI) == null ? void 0 : _a.RelativeTime;
+  let ageNode;
+  if (typeof HostRelativeTime === "function" && tsMs !== null) {
+    ageNode = h(HostRelativeTime, { timestamp: tsMs });
+  } else {
+    ageNode = props.label ?? formatRelativeAge(props.updatedAt, props.nowMs);
+  }
+  return h(
+    "span",
+    {
+      className: "nm-data-age",
+      "data-state": state,
+      "data-source": props.source,
+      title: `${props.source} · ${STATE_LABELS[state]}`
+    },
+    h("span", { className: "nm-data-age-dot", "aria-hidden": "true" }),
+    h("span", { className: "nm-data-age-state" }, STATE_LABELS[state]),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", null, props.source),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", { className: "nm-num" }, ageNode)
+  );
+}
+function renderStatusBorder(React, props) {
+  const h = React.createElement;
+  return h(
+    "div",
+    {
+      className: "nm-status-border",
+      "data-status": props.status,
+      "data-pulse": props.pulse ? "true" : "false",
+      role: props.ariaLabel ? "region" : void 0,
+      "aria-label": props.ariaLabel,
+      style: props.padding ? { padding: props.padding } : void 0
+    },
+    props.children
+  );
+}
+function renderMetricChip(React, props) {
+  const h = React.createElement;
+  const kind = props.kind ?? "custom";
+  const tone = props.tone ?? "neutral";
+  return h(
+    "span",
+    {
+      className: "nm-metric-chip",
+      "data-kind": kind,
+      "data-tone": tone,
+      title: props.title ?? `${props.label}: ${props.value}`
+    },
+    h("span", { className: "nm-metric-chip-label" }, props.label),
+    h("span", { className: "nm-metric-chip-val" }, props.value)
+  );
+}
+function toneToStrokeVar(tone = "accent") {
+  switch (tone) {
+    case "ok":
+      return "var(--nm-ok)";
+    case "warn":
+      return "var(--nm-warn)";
+    case "danger":
+      return "var(--nm-danger)";
+    case "info":
+      return "var(--nm-info)";
+    default:
+      return "var(--nm-primary)";
+  }
+}
+function renderSparkline(React, props) {
+  const h = React.createElement;
+  const width = Math.max(40, props.width ?? 112);
+  const height = Math.max(16, props.height ?? 28);
+  const pad = 2;
+  const clean = (props.values || []).filter((v) => typeof v === "number" && Number.isFinite(v));
+  const stroke = toneToStrokeVar(props.tone);
+  if (clean.length === 0) {
+    return h(
+      "svg",
+      {
+        className: "nm-sparkline",
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: "img",
+        "aria-label": props.ariaLabel ?? "Sem dados"
+      },
+      h("line", {
+        x1: pad,
+        y1: height / 2,
+        x2: width - pad,
+        y2: height / 2,
+        stroke: "var(--nm-border-strong)",
+        strokeWidth: 1.25,
+        strokeDasharray: "3 3"
+      })
+    );
+  }
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
+  const span = max - min || 1;
+  const innerW = width - pad * 2;
+  const innerH = height - pad * 2;
+  const coords = clean.map((v, i) => {
+    const x = clean.length === 1 ? width / 2 : pad + i / (clean.length - 1) * innerW;
+    const y = pad + (1 - (v - min) / span) * innerH;
+    return [Number(x.toFixed(2)), Number(y.toFixed(2))];
+  });
+  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  const last = coords[coords.length - 1];
+  const first = coords[0];
+  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - pad} L${first[0]} ${height - pad} Z` : "";
+  return h(
+    "svg",
+    {
+      className: "nm-sparkline",
+      viewBox: `0 0 ${width} ${height}`,
+      width,
+      height,
+      role: "img",
+      "aria-label": props.ariaLabel ?? "Tendência"
+    },
+    areaPath && h("path", {
+      d: areaPath,
+      fill: stroke,
+      fillOpacity: 0.14
+    }),
+    coords.length > 1 && h("path", {
+      d: linePath,
+      fill: "none",
+      stroke,
+      strokeWidth: 1.75,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }),
+    h("circle", {
+      cx: last[0],
+      cy: last[1],
+      r: 2.3,
+      fill: stroke
+    })
+  );
+}
+function renderAreaChart(React, props) {
+  const h = React.createElement;
+  const width = Math.max(120, props.width ?? 360);
+  const height = Math.max(64, props.height ?? 110);
+  const padX = 6;
+  const padY = 8;
+  const clean = (props.points || []).filter(
+    (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
+  );
+  const stroke = toneToStrokeVar(props.tone);
+  const fmt = props.formatValue ?? ((v) => String(v));
+  if (clean.length === 0) {
+    return h(
+      "div",
+      { className: "nm-area-chart", "data-empty": "true" },
+      h("div", { className: "nm-kpi-sub" }, "Sem pontos para exibir.")
+    );
+  }
+  const values = clean.map((p) => p.value);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+  const coords = clean.map((p, i) => {
+    const x = clean.length === 1 ? width / 2 : padX + i / (clean.length - 1) * innerW;
+    const y = padY + (1 - (p.value - min) / span) * innerH;
+    return [Number(x.toFixed(2)), Number(y.toFixed(2)), p];
+  });
+  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z` : "";
+  return h(
+    "div",
+    { className: "nm-area-chart" },
+    h(
+      "svg",
+      {
+        className: "nm-area-chart-svg",
+        viewBox: `0 0 ${width} ${height}`,
+        role: "img",
+        "aria-label": props.ariaLabel ?? "Gráfico de área"
+      },
+      // Linhas de grade sutis (topo, meio, base)
+      [0, 0.5, 1].map(
+        (ratio, idx) => h("line", {
+          key: idx,
+          x1: padX,
+          y1: Number((padY + ratio * innerH).toFixed(2)),
+          x2: width - padX,
+          y2: Number((padY + ratio * innerH).toFixed(2)),
+          stroke: "var(--nm-border)",
+          strokeWidth: 1
+        })
+      ),
+      areaPath && h("path", {
+        d: areaPath,
+        fill: stroke,
+        fillOpacity: 0.16
+      }),
+      coords.length > 1 && h("path", {
+        d: linePath,
+        fill: "none",
+        stroke,
+        strokeWidth: 2,
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      }),
+      coords.map(
+        ([x, y, pt], idx) => h("circle", {
+          key: `${pt.label}-${idx}`,
+          cx: x,
+          cy: y,
+          r: idx === coords.length - 1 ? 3 : 2,
+          fill: stroke
+        })
+      )
+    ),
+    h(
+      "div",
+      { className: "nm-area-chart-axis" },
+      h("span", null, clean[0].label),
+      h("span", null, `mín ${fmt(min)} · máx ${fmt(max)}`),
+      h("span", null, clean[clean.length - 1].label)
+    )
+  );
+}
+function renderBarList(React, props) {
+  const h = React.createElement;
+  const items = props.items || [];
+  if (items.length === 0) {
+    return h(
+      "div",
+      { className: "nm-bar-list", "data-empty": "true" },
+      h("div", { className: "nm-kpi-sub" }, "Sem itens para listar.")
+    );
+  }
+  const computedMax = Math.max(
+    props.maxValue ?? 0,
+    ...items.map((it) => Number.isFinite(it.value) ? it.value : 0),
+    1
+  );
+  return h(
+    "div",
+    {
+      className: "nm-bar-list",
+      role: "list",
+      "aria-label": props.ariaLabel ?? "Lista de barras"
+    },
+    items.map((item, idx) => {
+      const pct = Math.max(0, Math.min(100, Math.max(0, item.value) / computedMax * 100));
+      const fill = toneToStrokeVar(item.tone);
+      return h(
+        "div",
+        {
+          key: item.id ?? `${item.label}-${idx}`,
+          className: "nm-bar-list-item",
+          role: "listitem"
+        },
+        h(
+          "div",
+          { className: "nm-bar-list-head" },
+          h("span", { className: "nm-bar-list-label" }, item.label),
+          h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
+        ),
+        h(
+          "svg",
+          {
+            viewBox: "0 0 100 6",
+            width: "100%",
+            height: 6,
+            preserveAspectRatio: "none",
+            "aria-hidden": "true"
+          },
+          h("rect", {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 6,
+            rx: 3,
+            fill: "var(--nm-surface)"
+          }),
+          h("rect", {
+            x: 0,
+            y: 0,
+            width: Number(pct.toFixed(2)),
+            height: 6,
+            rx: 3,
+            fill
+          })
+        )
+      );
+    })
+  );
+}
+function renderKpiTile(React, props) {
+  const h = React.createElement;
+  const className = props.status ? "ui-card nm-kpi-tile nm-status-border" : "ui-card nm-kpi-tile";
+  return h(
+    "div",
+    {
+      className,
+      "data-status": props.status
+    },
+    h(
+      "div",
+      { className: "nm-kpi-head" },
+      h("span", { className: "nm-kpi-label" }, props.label),
+      props.delta && h(
+        "span",
+        {
+          className: "nm-kpi-delta",
+          "data-tone": props.deltaTone ?? "neutral"
+        },
+        props.delta
+      )
+    ),
+    h(
+      "div",
+      { className: "nm-kpi-val-row" },
+      h("div", { className: "nm-kpi-val" }, props.value),
+      props.sparkline ? renderSparkline(React, props.sparkline) : null
+    ),
+    props.subtitle ? h("div", { className: "nm-kpi-sub" }, props.subtitle) : null,
+    props.dataAge ? renderDataAge(React, { ...props.dataAge, hostUI: props.hostUI }) : null
+  );
+}
+function renderEmptyState(React, props) {
+  var _a;
+  const h = React.createElement;
+  const HostEmptyState = (_a = props.hostUI) == null ? void 0 : _a.EmptyState;
+  if (typeof HostEmptyState === "function") {
+    return h(HostEmptyState, {
+      icon: props.icon,
+      title: props.title,
+      description: props.description,
+      action: props.action,
+      level: props.level ?? 3
+    });
+  }
+  const HeadingTag = props.level === 4 ? "h4" : "h3";
+  return h(
+    "div",
+    { className: "nm-empty-state", role: "status" },
+    props.icon ? h("div", { className: "nm-empty-icon", "aria-hidden": "true" }, props.icon) : null,
+    h(HeadingTag, { className: "nm-empty-title" }, props.title),
+    props.description ? h("p", { className: "nm-empty-desc" }, props.description) : null,
+    props.action ? h("div", null, props.action) : null
+  );
+}
+function renderSkeleton(React, props = {}) {
+  const h = React.createElement;
+  const count = Math.max(1, Math.floor(props.count ?? 1));
+  const width = props.width ?? "100%";
+  const height = props.height ?? 14;
+  const borderRadius = props.radius ?? 8;
+  const makeLine = (idx) => h("span", {
+    key: idx,
+    className: "nm-skeleton",
+    "aria-hidden": "true",
+    style: {
+      width: typeof width === "number" ? `${width}px` : width,
+      height: typeof height === "number" ? `${height}px` : height,
+      borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
+    }
+  });
+  if (count === 1) {
+    return h(
+      "span",
+      {
+        className: "nm-skeleton",
+        role: "status",
+        "aria-label": props.ariaLabel ?? "Carregando",
+        style: {
+          width: typeof width === "number" ? `${width}px` : width,
+          height: typeof height === "number" ? `${height}px` : height,
+          borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
+        }
+      }
+    );
+  }
+  return h(
+    "div",
+    {
+      role: "status",
+      "aria-label": props.ariaLabel ?? "Carregando",
+      style: {
+        display: "flex",
+        flexDirection: "column",
+        gap: `${props.gap ?? 8}px`,
+        width: "100%"
+      }
+    },
+    Array.from({ length: count }, (_, idx) => makeLine(idx))
+  );
+}
+const DEV_SHOWCASE_STORAGE_KEY = "nexusmind_dev_showcase";
+function isDevShowcaseEnabled(win) {
+  var _a, _b, _c, _d;
+  const target = win ?? (typeof window !== "undefined" ? window : null);
+  if (!target) return false;
+  try {
+    const search = String(((_a = target.location) == null ? void 0 : _a.search) || "");
+    const hash = String(((_b = target.location) == null ? void 0 : _b.hash) || "");
+    if (/(?:^|[?&])dev(?:=1|=true|&|$)/i.test(search)) return true;
+    if (/(?:[?&]|#.*(?:[?&]|\/))dev(?:=1|=true|&|$)/i.test(hash)) return true;
+  } catch {
+  }
+  try {
+    if (((_d = (_c = target.localStorage) == null ? void 0 : _c.getItem) == null ? void 0 : _d.call(_c, DEV_SHOWCASE_STORAGE_KEY)) === "1") return true;
+  } catch {
+  }
+  return false;
+}
+const EXAMPLE_SPARKLINE_SERIES = Object.freeze([180, 210, 195, 160, 172, 154, 148]);
+const EXAMPLE_AREA_POINTS = Object.freeze([
+  { label: "Ex. T-5", value: 42 },
+  { label: "Ex. T-4", value: 58 },
+  { label: "Ex. T-3", value: 51 },
+  { label: "Ex. T-2", value: 74 },
+  { label: "Ex. T-1", value: 68 },
+  { label: "Ex. T0", value: 82 }
+]);
+const EXAMPLE_BAR_ITEMS = Object.freeze([
+  { id: "ex-1", label: "Modelo Exemplo A (ilustrativo)", value: 86, valueLabel: "86% (exemplo)", tone: "ok" },
+  { id: "ex-2", label: "Modelo Exemplo B (ilustrativo)", value: 64, valueLabel: "64% (exemplo)", tone: "accent" },
+  { id: "ex-3", label: "Modelo Exemplo C (ilustrativo)", value: 38, valueLabel: "38% (exemplo)", tone: "warn" }
+]);
+function createDevShowcaseTabComponent(React) {
+  const h = React.createElement;
+  return function DevShowcaseTab(props) {
+    const [demoAgeState, setDemoAgeState] = React.useState("live");
+    const [demoStatus, setDemoStatus] = React.useState("ok");
+    const [showSkeleton, setShowSkeleton] = React.useState(false);
+    const nowMs = props.nowMs ?? Date.now();
+    const ageOffsetMs = demoAgeState === "live" ? 12e3 : demoAgeState === "stale" ? 9 * 6e4 : 45 * 6e4;
+    const sampleTimestamp = nowMs - ageOffsetMs;
+    const hostNames = getAvailableHostUINames(props.hostUI ?? null);
+    return h(
+      "div",
+      { className: "nm-shell-body", "data-dev-showcase": "true" },
+      // Banner explícito de dados de exemplo
+      h(
+        "div",
+        { className: "nm-showcase-banner", role: "note" },
+        h(
+          "div",
+          null,
+          h("strong", null, "Vitrine Dev (Design System Nativo Buzz 1.0.14) — "),
+          h(
+            "span",
+            null,
+            "Todos os valores abaixo são dados de exemplo ilustrativos para validação visual; nenhuma métrica real de conta ou gateway é exibida aqui."
+          )
+        ),
+        h(
+          "div",
+          { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          ["live", "stale", "error"].map(
+            (st) => h(
+              "button",
+              {
+                key: st,
+                type: "button",
+                className: "nm-btn",
+                "data-variant": demoAgeState === st ? "primary" : void 0,
+                onClick: () => setDemoAgeState(st)
+              },
+              `DataAge: ${st}`
+            )
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              "data-variant": showSkeleton ? "soft" : void 0,
+              onClick: () => setShowSkeleton((v) => !v)
+            },
+            showSkeleton ? "Mostrar conteúdo" : "Simular Skeleton"
+          )
+        )
+      ),
+      // 1. KpiTiles + Sparkline + DataAge (Exemplo)
+      showSkeleton ? h(
+        "div",
+        { className: "nm-kpi-grid" },
+        [0, 1, 2].map(
+          (idx) => h(
+            "div",
+            { key: idx, className: "ui-card-pad" },
+            renderSkeleton(React, { count: 3, height: 14, gap: 10 })
+          )
+        )
+      ) : h(
+        "div",
+        { className: "nm-kpi-grid" },
+        renderKpiTile(React, {
+          label: "EXEMPLO · LATÊNCIA P50",
+          value: "148 ms",
+          delta: "-12% (ex.)",
+          deltaTone: "ok",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: EXAMPLE_SPARKLINE_SERIES, tone: "ok", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "ok",
+          hostUI: props.hostUI
+        }),
+        renderKpiTile(React, {
+          label: "EXEMPLO · TAXA DE SUCESSO",
+          value: "98.4%",
+          delta: "estável (ex.)",
+          deltaTone: "info",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: [96, 97, 98, 97.5, 98.4], tone: "info", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "degraded",
+          hostUI: props.hostUI
+        }),
+        renderKpiTile(React, {
+          label: "EXEMPLO · CUSTO ESTIMADO",
+          value: "$0.0042",
+          delta: "amostra",
+          deltaTone: "warn",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: [50, 48, 45, 44, 42], tone: "accent", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "failover",
+          hostUI: props.hostUI
+        })
+      ),
+      // 2. MetricChips + StatusBorder (Hermes LED)
+      h(
+        "div",
+        { className: "nm-showcase-grid" },
+        renderStatusBorder(React, {
+          status: demoStatus,
+          pulse: demoStatus === "failover",
+          padding: "14px 16px",
+          ariaLabel: "Exemplo StatusBorder",
+          children: h(
+            "div",
+            { style: { display: "flex", flexDirection: "column", gap: "10px" } },
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } },
+              h("span", { className: "nm-kpi-label" }, `EXEMPLO · STATUSBORDER (${demoStatus})`),
+              h(
+                "div",
+                { style: { display: "flex", gap: "4px", flexWrap: "wrap" } },
+                ["ok", "degraded", "failover", "idle"].map(
+                  (st) => h(
+                    "button",
+                    {
+                      key: st,
+                      type: "button",
+                      className: "nm-seg-btn",
+                      "data-active": demoStatus === st ? "true" : "false",
+                      onClick: () => setDemoStatus(st)
+                    },
+                    st
+                  )
+                )
+              )
+            ),
+            h(
+              "div",
+              { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+              renderMetricChip(React, { kind: "latency", label: "Latência (ex.)", value: "148ms", tone: "ok" }),
+              renderMetricChip(React, { kind: "success", label: "Sucesso (ex.)", value: "98.4%", tone: "info" }),
+              renderMetricChip(React, { kind: "cost", label: "Custo (ex.)", value: "$0.004", tone: "warn" }),
+              renderMetricChip(React, { kind: "custom", label: "Fallback (ex.)", value: "1 hop", tone: "danger" })
+            ),
+            renderDataAge(React, {
+              source: "vitrine-exemplo",
+              updatedAt: sampleTimestamp,
+              state: demoAgeState,
+              nowMs,
+              hostUI: props.hostUI
+            })
+          )
+        }),
+        // 3. AreaChart SVG puro
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+          h("span", { className: "nm-kpi-label" }, "EXEMPLO · AREACHART (SVG PURO)"),
+          renderAreaChart(React, {
+            points: EXAMPLE_AREA_POINTS,
+            tone: "accent",
+            formatValue: (v) => `${v} (ex.)`,
+            ariaLabel: "Gráfico de área de exemplo"
+          })
+        ),
+        // 4. BarList SVG puro
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+          h("span", { className: "nm-kpi-label" }, "EXEMPLO · BARLIST (SVG PURO)"),
+          renderBarList(React, {
+            items: EXAMPLE_BAR_ITEMS,
+            maxValue: 100,
+            ariaLabel: "Lista de barras de exemplo"
+          })
+        )
+      ),
+      // 5. EmptyState + Inventário real de ctx.ui
+      h(
+        "div",
+        { className: "nm-showcase-grid" },
+        renderEmptyState(React, {
+          title: "Exemplo de EmptyState",
+          description: "Quando ctx.ui.EmptyState existir no host, delega automaticamente; senão usa este fallback nativo.",
+          action: h(
+            "button",
+            { type: "button", className: "nm-btn", "data-variant": "soft", onClick: () => setDemoStatus("ok") },
+            "Ação de exemplo"
+          ),
+          hostUI: props.hostUI
+        }),
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" } },
+          h("span", { className: "nm-kpi-label" }, "AUDITORIA RUNTIME · CTX.UI"),
+          h(
+            "div",
+            { className: "nm-kpi-sub" },
+            `Pacote @buzz/author: ${HOST_UI_AUDIT.packageVersion} · ctx.ui em runtime: ${hostNames.length > 0 ? hostNames.join(", ") : "ausente (usando fallback nativo)"}`
+          ),
+          h(
+            "div",
+            { className: "nm-kpi-sub" },
+            `Design System no pacote (${HOST_UI_AUDIT.existsInBuzzAuthorDesignSystem.length}): PanelHeader, Tabs, EmptyState, Button, InlineChip, Tooltip...`
+          )
+        )
+      )
+    );
+  };
+}
+const USAGE_PERIOD_OPTIONS = [
+  { id: "today", label: "Hoje" },
+  { id: "7d", label: "7 d" },
+  { id: "30d", label: "30 d" }
+];
+function pad2(n) {
+  return n < 10 ? `0${n}` : String(n);
+}
+function formatYmdLocal(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function resolveLocalTimezone() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && typeof tz === "string") return tz;
+  } catch {
+  }
+  return "UTC";
+}
+function resolveUsagePeriodRange(period, now = /* @__PURE__ */ new Date(), timezone = resolveLocalTimezone()) {
+  const end = new Date(now.getTime());
+  const start = new Date(now.getTime());
+  let granularity = "day";
+  if (period === "today") {
+    granularity = "hour";
+  } else if (period === "7d") {
+    start.setDate(start.getDate() - 6);
+    granularity = "day";
+  } else {
+    start.setDate(start.getDate() - 29);
+    granularity = "day";
+  }
+  return {
+    period,
+    start_date: formatYmdLocal(start),
+    end_date: formatYmdLocal(end),
+    granularity,
+    timezone
+  };
+}
+function formatUsageNumber(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return Math.round(value).toLocaleString("pt-BR");
+}
+function formatUsageTokens(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
+  return String(Math.round(value));
+}
+function formatUsageCostUsd(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  if (value === 0) return "$0.00";
+  const abs = Math.abs(value);
+  if (abs < 0.01) return `$${value.toFixed(4)}`;
+  return `$${value.toFixed(2)}`;
+}
+function formatUsageDurationMs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "—";
+  if (value >= 1e3) return `${(value / 1e3).toFixed(2)} s`;
+  return `${Math.round(value)} ms`;
+}
+function formatUsageDateTimeShort(iso) {
+  if (!iso) return "—";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "—";
+  try {
+    return new Date(ms).toLocaleString("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    });
+  } catch {
+    return iso.slice(0, 16).replace("T", " ");
+  }
+}
+function formatUsageErrorTag(state) {
+  var _a, _b;
+  if (!state || state.status !== "error") return null;
+  if ((_a = state.error) == null ? void 0 : _a.http_status) {
+    return `erro: ${state.error.http_status}`;
+  }
+  return `erro: ${((_b = state.error) == null ? void 0 : _b.message) || "indisponível"}`;
+}
+function mapResourceStateToDataAge(state) {
+  if (!state) return "stale";
+  if (state.status === "live" || state.status === "empty") return "live";
+  if (state.status === "stale") return "stale";
+  return "error";
+}
+function groupUsageErrorsByStatus(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const map = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    const code = typeof (item == null ? void 0 : item.status_code) === "number" && Number.isFinite(item.status_code) ? item.status_code : 0;
+    let bucket = map.get(code);
+    if (!bucket) {
+      bucket = {
+        status_code: code,
+        count: 0,
+        categories: {},
+        latest_at: null,
+        sample_message: null
+      };
+      map.set(code, bucket);
+    }
+    bucket.count += 1;
+    const category = ((item == null ? void 0 : item.category) || (item == null ? void 0 : item.error_type) || (item == null ? void 0 : item.error_phase) || "outro").trim() || "outro";
+    bucket.categories[category] = (bucket.categories[category] || 0) + 1;
+    if ((item == null ? void 0 : item.created_at) && (!bucket.latest_at || item.created_at > bucket.latest_at)) {
+      bucket.latest_at = item.created_at;
+    }
+    if (!bucket.sample_message && (item == null ? void 0 : item.message) && item.message.trim()) {
+      bucket.sample_message = item.message.trim();
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.count - a.count || b.status_code - a.status_code);
+}
+function mergeApiKeysWithUsage(keys, usageStats) {
+  if (!Array.isArray(keys) || keys.length === 0) return [];
+  const statsMap = usageStats && typeof usageStats === "object" ? usageStats : null;
+  return keys.map((key) => {
+    var _a;
+    const stat = statsMap ? statsMap[String(key.id)] : void 0;
+    const todayCost = stat && typeof stat.today_actual_cost === "number" && Number.isFinite(stat.today_actual_cost) ? stat.today_actual_cost : null;
+    const totalCost = stat && typeof stat.total_actual_cost === "number" && Number.isFinite(stat.total_actual_cost) ? stat.total_actual_cost : null;
+    const quota = typeof key.quota === "number" && Number.isFinite(key.quota) ? key.quota : null;
+    const quotaUsed = typeof key.quota_used === "number" && Number.isFinite(key.quota_used) ? key.quota_used : null;
+    return {
+      id: key.id,
+      name: key.name || `Chave #${key.id}`,
+      status: key.status || "unknown",
+      group_name: ((_a = key.group) == null ? void 0 : _a.name) || null,
+      today_cost: todayCost,
+      total_cost: totalCost,
+      quota,
+      quota_used: quotaUsed,
+      last_used_at: key.last_used_at || null
+    };
+  }).sort((a, b) => {
+    const costA = a.total_cost ?? -1;
+    const costB = b.total_cost ?? -1;
+    if (costB !== costA) return costB - costA;
+    const todayA = a.today_cost ?? -1;
+    const todayB = b.today_cost ?? -1;
+    if (todayB !== todayA) return todayB - todayA;
+    return a.name.localeCompare(b.name);
+  });
+}
+function extractTrendPoints(bundle) {
+  var _a, _b, _c;
+  if (!bundle) return [];
+  const fromSnapshot = (_a = bundle.snapshot.data) == null ? void 0 : _a.trend;
+  if (Array.isArray(fromSnapshot) && fromSnapshot.length > 0) return fromSnapshot;
+  const fromFallback = (_c = (_b = bundle.trendFallback) == null ? void 0 : _b.data) == null ? void 0 : _c.trend;
+  if (Array.isArray(fromFallback) && fromFallback.length > 0) return fromFallback;
+  return [];
+}
+function extractModelStats(bundle) {
+  var _a;
+  const models = (_a = bundle == null ? void 0 : bundle.snapshot.data) == null ? void 0 : _a.models;
+  if (!Array.isArray(models) || models.length === 0) return [];
+  return [...models].sort((a, b) => (b.actual_cost || 0) - (a.actual_cost || 0) || (b.requests || 0) - (a.requests || 0));
+}
+function formatTrendAxisLabel(rawDate, granularity) {
+  if (!rawDate) return "";
+  if (granularity === "hour") {
+    const match = rawDate.match(/(\d{2}:\d{2})/);
+    if (match) return match[1];
+    return rawDate.slice(-5);
+  }
+  const dayMatch = rawDate.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (dayMatch) return `${dayMatch[3]}/${dayMatch[2]}`;
+  return rawDate;
+}
+function toneForHttpStatus(code) {
+  if (code >= 500) return "danger";
+  if (code === 429) return "warn";
+  if (code >= 400) return "warn";
+  return "info";
+}
+function toneForKeyStatus(status) {
+  const norm = status.toLowerCase();
+  if (norm === "active") return "ok";
+  if (norm === "inactive" || norm === "disabled") return "warn";
+  if (norm === "revoked" || norm === "expired") return "danger";
+  return "neutral";
+}
+async function fetchUsageTabBundle(client, period, options) {
+  var _a, _b;
+  const range = resolveUsagePeriodRange(period, options == null ? void 0 : options.now, options == null ? void 0 : options.timezone);
+  const granularity = (options == null ? void 0 : options.granularity) || range.granularity;
+  const filterParams = {
+    start_date: range.start_date,
+    end_date: range.end_date,
+    timezone: range.timezone
+  };
+  const [stats, snapshot, apiKeys, errors, logs] = await Promise.all([
+    client.getUsageStats(filterParams),
+    client.getDashboardSnapshotV2({
+      ...filterParams,
+      granularity,
+      include_trend: true,
+      include_model_stats: true,
+      include_group_stats: false
+    }),
+    client.listApiKeys({ page: 1, page_size: 100 }),
+    client.listUsageErrors({ ...filterParams, page: 1, page_size: 100 }),
+    client.listUsage({ ...filterParams, page: 1, page_size: 100 })
+  ]);
+  let trendFallback = null;
+  if (snapshot.status !== "error" && (!Array.isArray((_a = snapshot.data) == null ? void 0 : _a.trend) || snapshot.data.trend.length === 0)) {
+    trendFallback = await client.getDashboardTrend({
+      ...filterParams,
+      granularity
+    });
+  }
+  let apiKeysUsage;
+  const keyIds = Array.isArray((_b = apiKeys.data) == null ? void 0 : _b.items) ? apiKeys.data.items.map((k) => k.id).filter((id) => typeof id === "number" && Number.isFinite(id)) : [];
+  if (keyIds.length > 0) {
+    apiKeysUsage = await client.getApiKeysUsage(keyIds);
+  } else {
+    apiKeysUsage = {
+      status: apiKeys.status === "error" ? "error" : "empty",
+      data: apiKeys.status === "error" ? null : { stats: {} },
+      fetched_at: apiKeys.fetched_at,
+      source: apiKeys.source,
+      route: "/usage/dashboard/api-keys-usage",
+      error: apiKeys.error
+    };
+  }
+  return {
+    period,
+    granularity,
+    range,
+    stats,
+    snapshot,
+    trendFallback,
+    apiKeys,
+    apiKeysUsage,
+    errors,
+    logs
+  };
+}
+function createUsageTabComponent(ctx) {
+  const React = ctx == null ? void 0 : ctx.react;
+  return function UsageTab(props) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+    const { token, loadToken, hostUI = null, apiClient, onNotify } = props;
+    const [period, setPeriod] = React.useState("7d");
+    const [granularityOverride, setGranularityOverride] = React.useState(null);
+    const [trendMetric, setTrendMetric] = React.useState("actual_cost");
+    const [bundle, setBundle] = React.useState(null);
+    const [loading, setLoading] = React.useState(false);
+    const effectiveGranularity = granularityOverride || (period === "today" ? "hour" : "day");
+    const clientRef = React.useRef(null);
+    if (!clientRef.current) {
+      clientRef.current = apiClient || createNexusMindApiClient(ctx, {
+        getToken: async () => {
+          if (token && token.trim()) return token.trim();
+          if (loadToken) return loadToken();
+          return null;
+        }
+      });
+    } else if (apiClient && clientRef.current !== apiClient) {
+      clientRef.current = apiClient;
+    }
+    const loadBundle = React.useCallback(
+      async (targetPeriod, targetGranularity) => {
+        if (!clientRef.current) return;
+        setLoading(true);
+        try {
+          const next = await fetchUsageTabBundle(clientRef.current, targetPeriod, {
+            granularity: targetGranularity
+          });
+          setBundle(next);
+          if (next.stats.status === "error" && onNotify) {
+            const errTag = formatUsageErrorTag(next.stats);
+            if (errTag) onNotify(`Uso: ${errTag}`);
+          }
+        } finally {
+          setLoading(false);
+        }
+      },
+      [onNotify]
+    );
+    React.useEffect(() => {
+      loadBundle(period, effectiveGranularity);
+    }, [period, effectiveGranularity, loadBundle]);
+    const handlePeriodChange = (nextPeriod) => {
+      const valid = nextPeriod === "today" || nextPeriod === "30d" ? nextPeriod : "7d";
+      setPeriod(valid);
+      setGranularityOverride(null);
+    };
+    const statsState = (bundle == null ? void 0 : bundle.stats) || null;
+    const snapshotState = (bundle == null ? void 0 : bundle.snapshot) || null;
+    const statsData = (statsState == null ? void 0 : statsState.data) || null;
+    const trendPoints = extractTrendPoints(bundle);
+    const modelStats = extractModelStats(bundle);
+    const keyRows = mergeApiKeysWithUsage((_a = bundle == null ? void 0 : bundle.apiKeys.data) == null ? void 0 : _a.items, (_b = bundle == null ? void 0 : bundle.apiKeysUsage.data) == null ? void 0 : _b.stats);
+    const errorGroups = groupUsageErrorsByStatus((_c = bundle == null ? void 0 : bundle.errors.data) == null ? void 0 : _c.items);
+    const agentReport = React.useMemo(
+      () => {
+        var _a2;
+        return aggregateUsageByAgent(((_a2 = bundle == null ? void 0 : bundle.logs.data) == null ? void 0 : _a2.items) || []);
+      },
+      [(_d = bundle == null ? void 0 : bundle.logs.data) == null ? void 0 : _d.items]
+    );
+    const primaryErrorTag = formatUsageErrorTag(statsState) || formatUsageErrorTag(snapshotState);
+    const headerState = primaryErrorTag ? "error" : mapResourceStateToDataAge(statsState || snapshotState);
+    const headerUpdatedAt = (statsState == null ? void 0 : statsState.fetched_at) || (snapshotState == null ? void 0 : snapshotState.fetched_at) || null;
+    const periodControl = (hostUI == null ? void 0 : hostUI.Tabs) ? React.createElement(hostUI.Tabs, {
+      items: USAGE_PERIOD_OPTIONS.map((o) => ({ id: o.id, label: o.label })),
+      value: period,
+      onChange: handlePeriodChange,
+      variant: "segmented"
+    }) : React.createElement(
+      "div",
+      { className: "nm-segmented", role: "tablist", "aria-label": "Período de uso" },
+      ...USAGE_PERIOD_OPTIONS.map(
+        (opt) => React.createElement(
+          "button",
+          {
+            key: opt.id,
+            type: "button",
+            role: "tab",
+            "aria-selected": period === opt.id,
+            className: "nm-seg-btn",
+            "data-active": period === opt.id ? "true" : "false",
+            onClick: () => handlePeriodChange(opt.id)
+          },
+          opt.label
+        )
+      )
+    );
+    const headerBar = React.createElement(
+      "div",
+      {
+        className: "nm-shell-header-row",
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: "12px"
+        }
+      },
+      React.createElement(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 } },
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          React.createElement("h3", { className: "nm-shell-title" }, "Uso"),
+          primaryErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, primaryErrorTag) : null
+        ),
+        renderDataAge(React, {
+          source: "Sub2API",
+          updatedAt: headerUpdatedAt,
+          state: headerState,
+          label: primaryErrorTag || void 0,
+          hostUI
+        })
+      ),
+      React.createElement(
+        "div",
+        { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+        periodControl,
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            className: "nm-btn",
+            disabled: loading,
+            onClick: () => loadBundle(period, effectiveGranularity)
+          },
+          loading ? "Atualizando…" : "Atualizar"
+        )
+      )
+    );
+    const cacheTokensTotal = statsData && typeof statsData.total_cache_tokens === "number" ? statsData.total_cache_tokens : statsData && (typeof statsData.total_cache_creation_tokens === "number" || typeof statsData.total_cache_read_tokens === "number") ? (statsData.total_cache_creation_tokens || 0) + (statsData.total_cache_read_tokens || 0) : null;
+    const reqSparklineValues = trendPoints.map((p) => p.requests);
+    const costSparklineValues = trendPoints.map((p) => p.actual_cost);
+    const kpiSection = loading && !bundle ? renderSkeleton(React, { count: 4, height: 76 }) : React.createElement(
+      "div",
+      { className: "nm-kpi-grid", "data-section": "usage-kpis" },
+      renderKpiTile(React, {
+        label: "Requisições",
+        value: formatUsageNumber(statsData == null ? void 0 : statsData.total_requests),
+        subtitle: bundle ? `${bundle.range.start_date} → ${bundle.range.end_date}` : void 0,
+        sparkline: reqSparklineValues.length >= 2 ? { values: reqSparklineValues, tone: "accent", ariaLabel: "Tendência de requisições" } : void 0,
+        hostUI
+      }),
+      renderKpiTile(React, {
+        label: "Tokens",
+        value: formatUsageTokens(statsData == null ? void 0 : statsData.total_tokens),
+        subtitle: statsData ? `In ${formatUsageTokens(statsData.total_input_tokens)} · Out ${formatUsageTokens(statsData.total_output_tokens)} · Cache ${formatUsageTokens(cacheTokensTotal)}` : "Entrada · Saída · Cache",
+        hostUI
+      }),
+      renderKpiTile(React, {
+        label: "Custo cobrado",
+        value: formatUsageCostUsd(statsData == null ? void 0 : statsData.total_actual_cost),
+        subtitle: statsData && typeof statsData.total_cost === "number" ? `Tabela: ${formatUsageCostUsd(statsData.total_cost)}` : void 0,
+        sparkline: costSparklineValues.length >= 2 ? { values: costSparklineValues, tone: "info", ariaLabel: "Tendência de custo cobrado" } : void 0,
+        hostUI
+      }),
+      renderKpiTile(React, {
+        label: "Duração média",
+        value: formatUsageDurationMs(statsData == null ? void 0 : statsData.average_duration_ms),
+        subtitle: (statsState == null ? void 0 : statsState.status) === "stale" ? "cache local" : void 0,
+        hostUI
+      })
+    );
+    const trendErrorTag = formatUsageErrorTag(snapshotState) || formatUsageErrorTag(bundle == null ? void 0 : bundle.trendFallback);
+    const areaPoints = trendPoints.map((pt) => ({
+      label: formatTrendAxisLabel(pt.date, effectiveGranularity),
+      value: trendMetric === "requests" ? pt.requests : trendMetric === "total_tokens" ? pt.total_tokens : pt.actual_cost
+    }));
+    const formatTrendVal = (v) => {
+      if (trendMetric === "requests") return formatUsageNumber(v);
+      if (trendMetric === "total_tokens") return formatUsageTokens(v);
+      return formatUsageCostUsd(v);
+    };
+    const trendCard = React.createElement(
+      "section",
+      { className: "ui-card-pad", "data-section": "usage-trend" },
+      React.createElement(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+            marginBottom: "12px"
+          }
+        },
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          React.createElement("strong", { style: { fontSize: "13px" } }, "Tendência"),
+          React.createElement(
+            "span",
+            { className: "nm-pill" },
+            effectiveGranularity === "hour" ? "por hora" : "por dia"
+          ),
+          trendErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, trendErrorTag) : null
+        ),
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
+          React.createElement(
+            "div",
+            { className: "nm-segmented" },
+            ...[
+              { id: "actual_cost", label: "Custo" },
+              { id: "requests", label: "Reqs" },
+              { id: "total_tokens", label: "Tokens" }
+            ].map(
+              (m) => React.createElement(
+                "button",
+                {
+                  key: m.id,
+                  type: "button",
+                  className: "nm-seg-btn",
+                  "data-active": trendMetric === m.id ? "true" : "false",
+                  onClick: () => setTrendMetric(m.id)
+                },
+                m.label
+              )
+            )
+          ),
+          React.createElement(
+            "div",
+            { className: "nm-segmented" },
+            ...[
+              { id: "hour", label: "Hora" },
+              { id: "day", label: "Dia" }
+            ].map(
+              (g) => React.createElement(
+                "button",
+                {
+                  key: g.id,
+                  type: "button",
+                  className: "nm-seg-btn",
+                  "data-active": effectiveGranularity === g.id ? "true" : "false",
+                  onClick: () => setGranularityOverride(g.id)
+                },
+                g.label
+              )
+            )
+          )
+        )
+      ),
+      trendErrorTag ? renderEmptyState(React, {
+        title: `Falha ao carregar tendência (${trendErrorTag})`,
+        description: ((_e = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _e.message) || "A API não respondeu para o período selecionado.",
+        hostUI
+      }) : areaPoints.length > 0 ? renderAreaChart(React, {
+        points: areaPoints,
+        tone: trendMetric === "actual_cost" ? "accent" : trendMetric === "requests" ? "info" : "ok",
+        formatValue: formatTrendVal,
+        ariaLabel: "Gráfico de tendência de uso"
+      }) : renderEmptyState(React, {
+        title: "Sem série temporal no período",
+        description: "Nenhum ponto de consumo retornado pelo gateway para esta janela.",
+        hostUI
+      })
+    );
+    const modelsCard = React.createElement(
+      "section",
+      { className: "ui-card-pad", "data-section": "usage-models" },
+      React.createElement(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+            marginBottom: "12px"
+          }
+        },
+        React.createElement("strong", { style: { fontSize: "13px" } }, "Ranking de modelos"),
+        renderDataAge(React, {
+          source: "snapshot-v2",
+          updatedAt: (snapshotState == null ? void 0 : snapshotState.fetched_at) || null,
+          state: mapResourceStateToDataAge(snapshotState),
+          label: formatUsageErrorTag(snapshotState) || void 0,
+          hostUI
+        })
+      ),
+      formatUsageErrorTag(snapshotState) ? renderEmptyState(React, {
+        title: `Ranking indisponível (${formatUsageErrorTag(snapshotState)})`,
+        description: (_f = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _f.message,
+        hostUI
+      }) : modelStats.length === 0 ? renderEmptyState(React, {
+        title: "Sem consumo por modelo",
+        description: "Nenhuma requisição registrada no período selecionado.",
+        hostUI
+      }) : React.createElement(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "12px" } },
+        renderBarList(React, {
+          items: modelStats.slice(0, 12).map((m) => ({
+            id: m.model,
+            label: m.model,
+            value: m.actual_cost > 0 ? m.actual_cost : m.requests,
+            valueLabel: `${formatUsageCostUsd(m.actual_cost)} · ${formatUsageNumber(m.requests)} reqs`,
+            tone: "accent"
+          })),
+          ariaLabel: "Ranking de modelos por custo cobrado"
+        }),
+        React.createElement(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: "6px" } },
+          ...modelStats.slice(0, 6).map(
+            (m) => renderMetricChip(React, {
+              kind: "cost",
+              label: m.model,
+              value: `${formatUsageTokens(m.total_tokens)} tok`,
+              tone: "info"
+            })
+          )
+        )
+      )
+    );
+    const keysErrorTag = formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeys) || formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeysUsage);
+    const apiKeysCard = React.createElement(
+      "section",
+      { className: "ui-card", "data-section": "usage-api-keys" },
+      React.createElement(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+            padding: "14px 16px 10px"
+          }
+        },
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          React.createElement("strong", { style: { fontSize: "13px" } }, "Chaves de API"),
+          keysErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, keysErrorTag) : null
+        ),
+        renderDataAge(React, {
+          source: "api-keys-usage",
+          updatedAt: (bundle == null ? void 0 : bundle.apiKeysUsage.fetched_at) || (bundle == null ? void 0 : bundle.apiKeys.fetched_at) || null,
+          state: keysErrorTag ? "error" : mapResourceStateToDataAge(bundle == null ? void 0 : bundle.apiKeys),
+          label: keysErrorTag || void 0,
+          hostUI
+        })
+      ),
+      formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeys) ? React.createElement(
+        "div",
+        { style: { padding: "0 16px 16px" } },
+        renderEmptyState(React, {
+          title: `Chaves indisponíveis (${formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeys)})`,
+          description: (_g = bundle == null ? void 0 : bundle.apiKeys.error) == null ? void 0 : _g.message,
+          hostUI
+        })
+      ) : keyRows.length === 0 ? React.createElement(
+        "div",
+        { style: { padding: "0 16px 16px" } },
+        renderEmptyState(React, {
+          title: "Nenhuma chave de API encontrada",
+          description: "Crie ou vincule uma chave na conta NexusMind para acompanhar o consumo por chave.",
+          hostUI
+        })
+      ) : React.createElement(
+        "div",
+        { style: { width: "100%", overflowX: "auto" } },
+        React.createElement(
+          "table",
+          { className: "nm-table" },
+          React.createElement(
+            "thead",
+            null,
+            React.createElement(
+              "tr",
+              null,
+              React.createElement("th", null, "Chave"),
+              React.createElement("th", null, "Status"),
+              React.createElement("th", null, "Hoje"),
+              React.createElement("th", null, "Acumulado"),
+              React.createElement("th", null, "Cota"),
+              React.createElement("th", null, "Último uso")
+            )
+          ),
+          React.createElement(
+            "tbody",
+            null,
+            ...keyRows.map((row) => {
+              const quotaLabel = row.quota !== null && row.quota > 0 ? `${formatUsageCostUsd(row.quota_used)} / ${formatUsageCostUsd(row.quota)}` : row.quota === 0 ? "ilimitada" : "—";
+              return React.createElement(
+                "tr",
+                { key: row.id },
+                React.createElement(
+                  "td",
+                  null,
+                  React.createElement("div", { style: { fontWeight: 600 } }, row.name),
+                  row.group_name ? React.createElement(
+                    "div",
+                    { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                    row.group_name
+                  ) : null
+                ),
+                React.createElement(
+                  "td",
+                  null,
+                  React.createElement(
+                    "span",
+                    { className: "nm-pill", "data-tone": toneForKeyStatus(row.status) },
+                    row.status
+                  )
+                ),
+                React.createElement("td", { className: "nm-mono nm-num" }, formatUsageCostUsd(row.today_cost)),
+                React.createElement("td", { className: "nm-mono nm-num" }, formatUsageCostUsd(row.total_cost)),
+                React.createElement("td", { className: "nm-mono nm-num" }, quotaLabel),
+                React.createElement("td", { className: "nm-num" }, formatUsageDateTimeShort(row.last_used_at))
+              );
+            })
+          )
+        )
+      )
+    );
+    const errorsErrorTag = formatUsageErrorTag(bundle == null ? void 0 : bundle.errors);
+    const errorsCard = React.createElement(
+      "section",
+      { className: "ui-card-pad", "data-section": "usage-errors" },
+      React.createElement(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+            marginBottom: "12px"
+          }
+        },
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          React.createElement("strong", { style: { fontSize: "13px" } }, "Erros por status HTTP"),
+          errorsErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, errorsErrorTag) : null
+        ),
+        renderDataAge(React, {
+          source: "/usage/errors",
+          updatedAt: (bundle == null ? void 0 : bundle.errors.fetched_at) || null,
+          state: mapResourceStateToDataAge(bundle == null ? void 0 : bundle.errors),
+          label: errorsErrorTag || void 0,
+          hostUI
+        })
+      ),
+      errorsErrorTag ? renderEmptyState(React, {
+        title: `Falha ao consultar erros (${errorsErrorTag})`,
+        description: ((_h = bundle == null ? void 0 : bundle.errors.error) == null ? void 0 : _h.http_status) === 403 ? "Visualização de erros por usuário desabilitada no servidor ou sem permissão." : (_i = bundle == null ? void 0 : bundle.errors.error) == null ? void 0 : _i.message,
+        hostUI
+      }) : errorGroups.length === 0 ? renderEmptyState(React, {
+        title: "Nenhum erro no período",
+        description: "Nenhuma requisição com falha retornada por /usage/errors nesta janela.",
+        hostUI
+      }) : React.createElement(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+        ...errorGroups.map((grp) => {
+          const catSummary = Object.entries(grp.categories).sort((a, b) => b[1] - a[1]).map(([cat, count]) => `${cat} (${count})`).join(" · ");
+          return React.createElement(
+            "div",
+            {
+              key: grp.status_code,
+              className: "nm-list-row",
+              style: { padding: "8px 0" }
+            },
+            React.createElement(
+              "div",
+              { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
+              React.createElement(
+                "div",
+                { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                React.createElement(
+                  "span",
+                  { className: "nm-pill", "data-tone": toneForHttpStatus(grp.status_code) },
+                  `HTTP ${grp.status_code}`
+                ),
+                React.createElement(
+                  "span",
+                  { style: { fontSize: "12px", color: "var(--nm-fg-secondary)" } },
+                  catSummary
+                )
+              ),
+              grp.sample_message ? React.createElement(
+                "span",
+                {
+                  style: {
+                    fontSize: "11px",
+                    color: "var(--nm-muted)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap"
+                  }
+                },
+                grp.sample_message
+              ) : null
+            ),
+            renderMetricChip(React, {
+              kind: "custom",
+              label: "ocorrências",
+              value: formatUsageNumber(grp.count),
+              tone: toneForHttpStatus(grp.status_code)
+            })
+          );
+        })
+      )
+    );
+    const logsErrorTag = formatUsageErrorTag(bundle == null ? void 0 : bundle.logs);
+    const hasAttributedAgents = agentReport.totals.attributed_requests > 0;
+    const byAgentCard = React.createElement(
+      "section",
+      { className: "ui-card-pad", "data-section": "usage-by-agent" },
+      React.createElement(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+            marginBottom: "12px"
+          }
+        },
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          React.createElement("strong", { style: { fontSize: "13px" } }, "Por agente"),
+          React.createElement("span", { className: "nm-pill" }, `${SESSION_ID_PREFIX}<slug>`),
+          logsErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, logsErrorTag) : null
+        ),
+        renderDataAge(React, {
+          source: "/usage",
+          updatedAt: (bundle == null ? void 0 : bundle.logs.fetched_at) || null,
+          state: mapResourceStateToDataAge(bundle == null ? void 0 : bundle.logs),
+          label: logsErrorTag || void 0,
+          hostUI
+        })
+      ),
+      logsErrorTag ? renderEmptyState(React, {
+        title: `Logs de uso indisponíveis (${logsErrorTag})`,
+        description: (_j = bundle == null ? void 0 : bundle.logs.error) == null ? void 0 : _j.message,
+        hostUI
+      }) : !hasAttributedAgents ? renderEmptyState(React, {
+        title: "Agentes ainda não se identificam nas requisições",
+        description: agentReport.totals.unattributed_requests > 0 ? `${formatUsageNumber(agentReport.totals.unattributed_requests)} requisições no período chegaram sem session_id "${SESSION_ID_PREFIX}<slug>". Assim que os agentes enviarem o cabeçalho de sessão, o custo por agente aparece aqui.` : `Nenhuma requisição identificada com session_id "${SESSION_ID_PREFIX}<slug>" neste período.`,
+        hostUI
+      }) : React.createElement(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "12px" } },
+        renderBarList(React, {
+          items: agentReport.agents.map((ag) => {
+            const isAttributed = ag.agent !== UNATTRIBUTED_AGENT;
+            return {
+              id: ag.agent,
+              label: ag.agent,
+              value: ag.actual_cost > 0 ? ag.actual_cost : ag.requests,
+              valueLabel: `${formatUsageCostUsd(ag.actual_cost)} · ${formatUsageNumber(ag.requests)} reqs`,
+              tone: isAttributed ? "accent" : "info"
+            };
+          }),
+          ariaLabel: "Consumo agrupado por agente"
+        }),
+        React.createElement(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: "6px" } },
+          ...agentReport.agents.map((ag) => {
+            const isAttributed = ag.agent !== UNATTRIBUTED_AGENT;
+            return renderMetricChip(React, {
+              kind: "cost",
+              label: ag.agent,
+              value: `${formatUsageTokens(ag.tokens.total)} tok · p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
+              tone: isAttributed ? "ok" : "neutral"
+            });
+          })
+        )
+      )
+    );
+    return React.createElement(
+      "div",
+      {
+        className: "nm-shell-body",
+        "data-usage-tab": "true",
+        "data-usage-period": period
+      },
+      headerBar,
+      kpiSection,
+      trendCard,
+      modelsCard,
+      apiKeysCard,
+      errorsCard,
+      byAgentCard
+    );
+  };
+}
 const SEMANTIC_HEX_ALLOWLIST = Object.freeze({
   ok: "#3dd68c",
   warn: "#fbbf24",
@@ -8721,1500 +11069,6 @@ const NEXUSMIND_THEME_CSS = `
   }
 }
 `;
-const HOST_UI_AUDIT = Object.freeze({
-  packageVersion: "0.0.0-preview.1-89e2d15",
-  contextUiServiceDeclared: false,
-  existsInBuzzAuthorDesignSystem: [
-    "AlertDialog",
-    "Avatar",
-    "AvatarStack",
-    "Button",
-    "Checkbox",
-    "Dialog",
-    "EmptyState",
-    "Field",
-    "Header",
-    "IconButton",
-    "InlineChip",
-    "Input",
-    "Menu",
-    "ModalWindowDrag",
-    "NavigationItem",
-    "PanelHeader",
-    "PanelHeaderLabel",
-    "Popover",
-    "PreferenceRow",
-    "PreviewCard",
-    "RadioGroup",
-    "ScrollEdgeMaterial",
-    "Select",
-    "ShimmerText",
-    "TabDragFeedback",
-    "Tabs",
-    "Textarea",
-    "Toast",
-    "Tooltip",
-    "TypingDots",
-    "ThinkingBadge"
-  ],
-  missingFromBuzzAuthorTypes: [
-    "ctx.ui (Cordis Context service)",
-    "Accordion",
-    "SearchField",
-    "Switch",
-    "SwitchPreferenceRow",
-    "SplitButton",
-    "Badge",
-    "CountBadge",
-    "ValueChip",
-    "KeyboardShortcut",
-    "SettingsGroup",
-    "SettingsGroupExpand",
-    "LoadingRegion",
-    "MessageListRow",
-    "IdentityRow",
-    "RelativeTime (React component; only relativeTimestamp helper exists)"
-  ]
-});
-function resolveHostUI(ctx) {
-  var _a;
-  if (!ctx || typeof ctx !== "object") return null;
-  try {
-    const reflected = typeof ((_a = ctx.reflect) == null ? void 0 : _a.get) === "function" ? ctx.reflect.get("ui") : null;
-    if (reflected && typeof reflected === "object") {
-      return reflected;
-    }
-  } catch {
-  }
-  if (ctx.ui && typeof ctx.ui === "object") {
-    return ctx.ui;
-  }
-  return null;
-}
-function getAvailableHostUINames(hostUI) {
-  if (!hostUI) return [];
-  return Object.keys(hostUI).filter((k) => typeof hostUI[k] === "function");
-}
-function renderAppShell(React, props) {
-  var _a, _b;
-  const h = React.createElement;
-  const HostPanelHeader = (_a = props.hostUI) == null ? void 0 : _a.PanelHeader;
-  const HostTabs = (_b = props.hostUI) == null ? void 0 : _b.Tabs;
-  const tabVariant = props.tabVariant ?? "segmented";
-  const tabsItems = props.tabs.map((t) => ({
-    value: t.id,
-    label: t.label,
-    disabled: t.disabled
-  }));
-  const navigationNode = typeof HostTabs === "function" ? h(HostTabs, {
-    value: props.activeTab,
-    items: tabsItems,
-    label: props.navLabel ?? props.title,
-    onValueChange: props.onTabChange,
-    variant: tabVariant
-  }) : h(
-    "div",
-    {
-      className: "nm-segmented",
-      role: "tablist",
-      "aria-label": props.navLabel ?? props.title,
-      "data-variant": tabVariant
-    },
-    props.tabs.map((tab) => {
-      const active = props.activeTab === tab.id;
-      return h(
-        "button",
-        {
-          key: tab.id,
-          type: "button",
-          role: "tab",
-          "aria-selected": active ? "true" : "false",
-          className: "nm-seg-btn",
-          "data-active": active ? "true" : "false",
-          disabled: Boolean(tab.disabled),
-          onClick: () => props.onTabChange(tab.id)
-        },
-        tab.label
-      );
-    })
-  );
-  const titleNode = props.statusBadge ? h(
-    "span",
-    { className: "nm-shell-title-group" },
-    h("span", { className: "nm-shell-title" }, props.title),
-    props.statusBadge
-  ) : props.title;
-  const headerNode = typeof HostPanelHeader === "function" ? h(HostPanelHeader, {
-    title: titleNode,
-    icon: props.icon,
-    navigation: navigationNode,
-    actions: props.actions,
-    variant: props.headerVariant ?? "default"
-  }) : h(
-    "header",
-    { className: "nm-shell-header", "data-shell-mode": "fallback" },
-    h(
-      "div",
-      { className: "nm-shell-header-row" },
-      h(
-        "div",
-        { className: "nm-shell-title-group" },
-        props.icon ? h("span", { className: "nm-brand-icon" }, props.icon) : null,
-        h("h1", { className: "nm-shell-title" }, props.title),
-        props.statusBadge ?? null,
-        h("div", { className: "nm-shell-nav-wrap" }, navigationNode)
-      ),
-      props.actions ? h("div", { className: "nm-shell-actions" }, props.actions) : null
-    )
-  );
-  return h(
-    "div",
-    {
-      className: "nm-shell",
-      "data-host-ui-header": typeof HostPanelHeader === "function" ? "true" : "false",
-      "data-host-ui-tabs": typeof HostTabs === "function" ? "true" : "false"
-    },
-    headerNode,
-    props.banner ?? null,
-    h("div", { className: "nm-shell-body" }, props.children)
-  );
-}
-const STATE_LABELS = {
-  live: "ao vivo",
-  stale: "desatualizado",
-  error: "erro"
-};
-function toEpochMs(value) {
-  if (value === null || value === void 0) return null;
-  if (value instanceof Date) {
-    const t = value.getTime();
-    return Number.isFinite(t) ? t : null;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return null;
-    return value < 1e12 ? value * 1e3 : value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-function formatRelativeAge(updatedAt, nowMs = Date.now()) {
-  const ts = toEpochMs(updatedAt);
-  if (ts === null) return "sem leitura";
-  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1e3));
-  if (diffSec < 5) return "agora";
-  if (diffSec < 60) return `há ${diffSec}s`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `há ${diffMin}m`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `há ${diffHour}h`;
-  const diffDay = Math.floor(diffHour / 24);
-  return `há ${diffDay}d`;
-}
-function renderDataAge(React, props) {
-  var _a;
-  const h = React.createElement;
-  const state = props.state ?? "live";
-  const tsMs = toEpochMs(props.updatedAt);
-  const HostRelativeTime = (_a = props.hostUI) == null ? void 0 : _a.RelativeTime;
-  let ageNode;
-  if (typeof HostRelativeTime === "function" && tsMs !== null) {
-    ageNode = h(HostRelativeTime, { timestamp: tsMs });
-  } else {
-    ageNode = props.label ?? formatRelativeAge(props.updatedAt, props.nowMs);
-  }
-  return h(
-    "span",
-    {
-      className: "nm-data-age",
-      "data-state": state,
-      "data-source": props.source,
-      title: `${props.source} · ${STATE_LABELS[state]}`
-    },
-    h("span", { className: "nm-data-age-dot", "aria-hidden": "true" }),
-    h("span", { className: "nm-data-age-state" }, STATE_LABELS[state]),
-    h("span", { "aria-hidden": "true" }, "·"),
-    h("span", null, props.source),
-    h("span", { "aria-hidden": "true" }, "·"),
-    h("span", { className: "nm-num" }, ageNode)
-  );
-}
-function renderStatusBorder(React, props) {
-  const h = React.createElement;
-  return h(
-    "div",
-    {
-      className: "nm-status-border",
-      "data-status": props.status,
-      "data-pulse": props.pulse ? "true" : "false",
-      role: props.ariaLabel ? "region" : void 0,
-      "aria-label": props.ariaLabel,
-      style: props.padding ? { padding: props.padding } : void 0
-    },
-    props.children
-  );
-}
-function renderMetricChip(React, props) {
-  const h = React.createElement;
-  const kind = props.kind ?? "custom";
-  const tone = props.tone ?? "neutral";
-  return h(
-    "span",
-    {
-      className: "nm-metric-chip",
-      "data-kind": kind,
-      "data-tone": tone,
-      title: props.title ?? `${props.label}: ${props.value}`
-    },
-    h("span", { className: "nm-metric-chip-label" }, props.label),
-    h("span", { className: "nm-metric-chip-val" }, props.value)
-  );
-}
-function toneToStrokeVar(tone = "accent") {
-  switch (tone) {
-    case "ok":
-      return "var(--nm-ok)";
-    case "warn":
-      return "var(--nm-warn)";
-    case "danger":
-      return "var(--nm-danger)";
-    case "info":
-      return "var(--nm-info)";
-    default:
-      return "var(--nm-primary)";
-  }
-}
-function renderSparkline(React, props) {
-  const h = React.createElement;
-  const width = Math.max(40, props.width ?? 112);
-  const height = Math.max(16, props.height ?? 28);
-  const pad = 2;
-  const clean = (props.values || []).filter((v) => typeof v === "number" && Number.isFinite(v));
-  const stroke = toneToStrokeVar(props.tone);
-  if (clean.length === 0) {
-    return h(
-      "svg",
-      {
-        className: "nm-sparkline",
-        viewBox: `0 0 ${width} ${height}`,
-        width,
-        height,
-        role: "img",
-        "aria-label": props.ariaLabel ?? "Sem dados"
-      },
-      h("line", {
-        x1: pad,
-        y1: height / 2,
-        x2: width - pad,
-        y2: height / 2,
-        stroke: "var(--nm-border-strong)",
-        strokeWidth: 1.25,
-        strokeDasharray: "3 3"
-      })
-    );
-  }
-  const min = Math.min(...clean);
-  const max = Math.max(...clean);
-  const span = max - min || 1;
-  const innerW = width - pad * 2;
-  const innerH = height - pad * 2;
-  const coords = clean.map((v, i) => {
-    const x = clean.length === 1 ? width / 2 : pad + i / (clean.length - 1) * innerW;
-    const y = pad + (1 - (v - min) / span) * innerH;
-    return [Number(x.toFixed(2)), Number(y.toFixed(2))];
-  });
-  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
-  const last = coords[coords.length - 1];
-  const first = coords[0];
-  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - pad} L${first[0]} ${height - pad} Z` : "";
-  return h(
-    "svg",
-    {
-      className: "nm-sparkline",
-      viewBox: `0 0 ${width} ${height}`,
-      width,
-      height,
-      role: "img",
-      "aria-label": props.ariaLabel ?? "Tendência"
-    },
-    areaPath && h("path", {
-      d: areaPath,
-      fill: stroke,
-      fillOpacity: 0.14
-    }),
-    coords.length > 1 && h("path", {
-      d: linePath,
-      fill: "none",
-      stroke,
-      strokeWidth: 1.75,
-      strokeLinecap: "round",
-      strokeLinejoin: "round"
-    }),
-    h("circle", {
-      cx: last[0],
-      cy: last[1],
-      r: 2.3,
-      fill: stroke
-    })
-  );
-}
-function renderAreaChart(React, props) {
-  const h = React.createElement;
-  const width = Math.max(120, props.width ?? 360);
-  const height = Math.max(64, props.height ?? 110);
-  const padX = 6;
-  const padY = 8;
-  const clean = (props.points || []).filter(
-    (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
-  );
-  const stroke = toneToStrokeVar(props.tone);
-  const fmt = props.formatValue ?? ((v) => String(v));
-  if (clean.length === 0) {
-    return h(
-      "div",
-      { className: "nm-area-chart", "data-empty": "true" },
-      h("div", { className: "nm-kpi-sub" }, "Sem pontos para exibir.")
-    );
-  }
-  const values = clean.map((p) => p.value);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const innerW = width - padX * 2;
-  const innerH = height - padY * 2;
-  const coords = clean.map((p, i) => {
-    const x = clean.length === 1 ? width / 2 : padX + i / (clean.length - 1) * innerW;
-    const y = padY + (1 - (p.value - min) / span) * innerH;
-    return [Number(x.toFixed(2)), Number(y.toFixed(2)), p];
-  });
-  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
-  const first = coords[0];
-  const last = coords[coords.length - 1];
-  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z` : "";
-  return h(
-    "div",
-    { className: "nm-area-chart" },
-    h(
-      "svg",
-      {
-        className: "nm-area-chart-svg",
-        viewBox: `0 0 ${width} ${height}`,
-        role: "img",
-        "aria-label": props.ariaLabel ?? "Gráfico de área"
-      },
-      // Linhas de grade sutis (topo, meio, base)
-      [0, 0.5, 1].map(
-        (ratio, idx) => h("line", {
-          key: idx,
-          x1: padX,
-          y1: Number((padY + ratio * innerH).toFixed(2)),
-          x2: width - padX,
-          y2: Number((padY + ratio * innerH).toFixed(2)),
-          stroke: "var(--nm-border)",
-          strokeWidth: 1
-        })
-      ),
-      areaPath && h("path", {
-        d: areaPath,
-        fill: stroke,
-        fillOpacity: 0.16
-      }),
-      coords.length > 1 && h("path", {
-        d: linePath,
-        fill: "none",
-        stroke,
-        strokeWidth: 2,
-        strokeLinecap: "round",
-        strokeLinejoin: "round"
-      }),
-      coords.map(
-        ([x, y, pt], idx) => h("circle", {
-          key: `${pt.label}-${idx}`,
-          cx: x,
-          cy: y,
-          r: idx === coords.length - 1 ? 3 : 2,
-          fill: stroke
-        })
-      )
-    ),
-    h(
-      "div",
-      { className: "nm-area-chart-axis" },
-      h("span", null, clean[0].label),
-      h("span", null, `mín ${fmt(min)} · máx ${fmt(max)}`),
-      h("span", null, clean[clean.length - 1].label)
-    )
-  );
-}
-function renderBarList(React, props) {
-  const h = React.createElement;
-  const items = props.items || [];
-  if (items.length === 0) {
-    return h(
-      "div",
-      { className: "nm-bar-list", "data-empty": "true" },
-      h("div", { className: "nm-kpi-sub" }, "Sem itens para listar.")
-    );
-  }
-  const computedMax = Math.max(
-    props.maxValue ?? 0,
-    ...items.map((it) => Number.isFinite(it.value) ? it.value : 0),
-    1
-  );
-  return h(
-    "div",
-    {
-      className: "nm-bar-list",
-      role: "list",
-      "aria-label": props.ariaLabel ?? "Lista de barras"
-    },
-    items.map((item, idx) => {
-      const pct = Math.max(0, Math.min(100, Math.max(0, item.value) / computedMax * 100));
-      const fill = toneToStrokeVar(item.tone);
-      return h(
-        "div",
-        {
-          key: item.id ?? `${item.label}-${idx}`,
-          className: "nm-bar-list-item",
-          role: "listitem"
-        },
-        h(
-          "div",
-          { className: "nm-bar-list-head" },
-          h("span", { className: "nm-bar-list-label" }, item.label),
-          h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
-        ),
-        h(
-          "svg",
-          {
-            viewBox: "0 0 100 6",
-            width: "100%",
-            height: 6,
-            preserveAspectRatio: "none",
-            "aria-hidden": "true"
-          },
-          h("rect", {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 6,
-            rx: 3,
-            fill: "var(--nm-surface)"
-          }),
-          h("rect", {
-            x: 0,
-            y: 0,
-            width: Number(pct.toFixed(2)),
-            height: 6,
-            rx: 3,
-            fill
-          })
-        )
-      );
-    })
-  );
-}
-function renderKpiTile(React, props) {
-  const h = React.createElement;
-  const className = props.status ? "ui-card nm-kpi-tile nm-status-border" : "ui-card nm-kpi-tile";
-  return h(
-    "div",
-    {
-      className,
-      "data-status": props.status
-    },
-    h(
-      "div",
-      { className: "nm-kpi-head" },
-      h("span", { className: "nm-kpi-label" }, props.label),
-      props.delta && h(
-        "span",
-        {
-          className: "nm-kpi-delta",
-          "data-tone": props.deltaTone ?? "neutral"
-        },
-        props.delta
-      )
-    ),
-    h(
-      "div",
-      { className: "nm-kpi-val-row" },
-      h("div", { className: "nm-kpi-val" }, props.value),
-      props.sparkline ? renderSparkline(React, props.sparkline) : null
-    ),
-    props.subtitle ? h("div", { className: "nm-kpi-sub" }, props.subtitle) : null,
-    props.dataAge ? renderDataAge(React, { ...props.dataAge, hostUI: props.hostUI }) : null
-  );
-}
-function renderEmptyState(React, props) {
-  var _a;
-  const h = React.createElement;
-  const HostEmptyState = (_a = props.hostUI) == null ? void 0 : _a.EmptyState;
-  if (typeof HostEmptyState === "function") {
-    return h(HostEmptyState, {
-      icon: props.icon,
-      title: props.title,
-      description: props.description,
-      action: props.action,
-      level: props.level ?? 3
-    });
-  }
-  const HeadingTag = props.level === 4 ? "h4" : "h3";
-  return h(
-    "div",
-    { className: "nm-empty-state", role: "status" },
-    props.icon ? h("div", { className: "nm-empty-icon", "aria-hidden": "true" }, props.icon) : null,
-    h(HeadingTag, { className: "nm-empty-title" }, props.title),
-    props.description ? h("p", { className: "nm-empty-desc" }, props.description) : null,
-    props.action ? h("div", null, props.action) : null
-  );
-}
-function renderSkeleton(React, props = {}) {
-  const h = React.createElement;
-  const count = Math.max(1, Math.floor(props.count ?? 1));
-  const width = props.width ?? "100%";
-  const height = props.height ?? 14;
-  const borderRadius = props.radius ?? 8;
-  const makeLine = (idx) => h("span", {
-    key: idx,
-    className: "nm-skeleton",
-    "aria-hidden": "true",
-    style: {
-      width: typeof width === "number" ? `${width}px` : width,
-      height: typeof height === "number" ? `${height}px` : height,
-      borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
-    }
-  });
-  if (count === 1) {
-    return h(
-      "span",
-      {
-        className: "nm-skeleton",
-        role: "status",
-        "aria-label": props.ariaLabel ?? "Carregando",
-        style: {
-          width: typeof width === "number" ? `${width}px` : width,
-          height: typeof height === "number" ? `${height}px` : height,
-          borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
-        }
-      }
-    );
-  }
-  return h(
-    "div",
-    {
-      role: "status",
-      "aria-label": props.ariaLabel ?? "Carregando",
-      style: {
-        display: "flex",
-        flexDirection: "column",
-        gap: `${props.gap ?? 8}px`,
-        width: "100%"
-      }
-    },
-    Array.from({ length: count }, (_, idx) => makeLine(idx))
-  );
-}
-const DEV_SHOWCASE_STORAGE_KEY = "nexusmind_dev_showcase";
-function isDevShowcaseEnabled(win) {
-  var _a, _b, _c, _d;
-  const target = win ?? (typeof window !== "undefined" ? window : null);
-  if (!target) return false;
-  try {
-    const search = String(((_a = target.location) == null ? void 0 : _a.search) || "");
-    const hash = String(((_b = target.location) == null ? void 0 : _b.hash) || "");
-    if (/(?:^|[?&])dev(?:=1|=true|&|$)/i.test(search)) return true;
-    if (/(?:[?&]|#.*(?:[?&]|\/))dev(?:=1|=true|&|$)/i.test(hash)) return true;
-  } catch {
-  }
-  try {
-    if (((_d = (_c = target.localStorage) == null ? void 0 : _c.getItem) == null ? void 0 : _d.call(_c, DEV_SHOWCASE_STORAGE_KEY)) === "1") return true;
-  } catch {
-  }
-  return false;
-}
-const EXAMPLE_SPARKLINE_SERIES = Object.freeze([180, 210, 195, 160, 172, 154, 148]);
-const EXAMPLE_AREA_POINTS = Object.freeze([
-  { label: "Ex. T-5", value: 42 },
-  { label: "Ex. T-4", value: 58 },
-  { label: "Ex. T-3", value: 51 },
-  { label: "Ex. T-2", value: 74 },
-  { label: "Ex. T-1", value: 68 },
-  { label: "Ex. T0", value: 82 }
-]);
-const EXAMPLE_BAR_ITEMS = Object.freeze([
-  { id: "ex-1", label: "Modelo Exemplo A (ilustrativo)", value: 86, valueLabel: "86% (exemplo)", tone: "ok" },
-  { id: "ex-2", label: "Modelo Exemplo B (ilustrativo)", value: 64, valueLabel: "64% (exemplo)", tone: "accent" },
-  { id: "ex-3", label: "Modelo Exemplo C (ilustrativo)", value: 38, valueLabel: "38% (exemplo)", tone: "warn" }
-]);
-function createDevShowcaseTabComponent(React) {
-  const h = React.createElement;
-  return function DevShowcaseTab(props) {
-    const [demoAgeState, setDemoAgeState] = React.useState("live");
-    const [demoStatus, setDemoStatus] = React.useState("ok");
-    const [showSkeleton, setShowSkeleton] = React.useState(false);
-    const nowMs = props.nowMs ?? Date.now();
-    const ageOffsetMs = demoAgeState === "live" ? 12e3 : demoAgeState === "stale" ? 9 * 6e4 : 45 * 6e4;
-    const sampleTimestamp = nowMs - ageOffsetMs;
-    const hostNames = getAvailableHostUINames(props.hostUI ?? null);
-    return h(
-      "div",
-      { className: "nm-shell-body", "data-dev-showcase": "true" },
-      // Banner explícito de dados de exemplo
-      h(
-        "div",
-        { className: "nm-showcase-banner", role: "note" },
-        h(
-          "div",
-          null,
-          h("strong", null, "Vitrine Dev (Design System Nativo Buzz 1.0.14) — "),
-          h(
-            "span",
-            null,
-            "Todos os valores abaixo são dados de exemplo ilustrativos para validação visual; nenhuma métrica real de conta ou gateway é exibida aqui."
-          )
-        ),
-        h(
-          "div",
-          { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-          ["live", "stale", "error"].map(
-            (st) => h(
-              "button",
-              {
-                key: st,
-                type: "button",
-                className: "nm-btn",
-                "data-variant": demoAgeState === st ? "primary" : void 0,
-                onClick: () => setDemoAgeState(st)
-              },
-              `DataAge: ${st}`
-            )
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              className: "nm-btn",
-              "data-variant": showSkeleton ? "soft" : void 0,
-              onClick: () => setShowSkeleton((v) => !v)
-            },
-            showSkeleton ? "Mostrar conteúdo" : "Simular Skeleton"
-          )
-        )
-      ),
-      // 1. KpiTiles + Sparkline + DataAge (Exemplo)
-      showSkeleton ? h(
-        "div",
-        { className: "nm-kpi-grid" },
-        [0, 1, 2].map(
-          (idx) => h(
-            "div",
-            { key: idx, className: "ui-card-pad" },
-            renderSkeleton(React, { count: 3, height: 14, gap: 10 })
-          )
-        )
-      ) : h(
-        "div",
-        { className: "nm-kpi-grid" },
-        renderKpiTile(React, {
-          label: "EXEMPLO · LATÊNCIA P50",
-          value: "148 ms",
-          delta: "-12% (ex.)",
-          deltaTone: "ok",
-          subtitle: "Dado ilustrativo de demonstração",
-          sparkline: { values: EXAMPLE_SPARKLINE_SERIES, tone: "ok", ariaLabel: "Sparkline de exemplo" },
-          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
-          status: "ok",
-          hostUI: props.hostUI
-        }),
-        renderKpiTile(React, {
-          label: "EXEMPLO · TAXA DE SUCESSO",
-          value: "98.4%",
-          delta: "estável (ex.)",
-          deltaTone: "info",
-          subtitle: "Dado ilustrativo de demonstração",
-          sparkline: { values: [96, 97, 98, 97.5, 98.4], tone: "info", ariaLabel: "Sparkline de exemplo" },
-          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
-          status: "degraded",
-          hostUI: props.hostUI
-        }),
-        renderKpiTile(React, {
-          label: "EXEMPLO · CUSTO ESTIMADO",
-          value: "$0.0042",
-          delta: "amostra",
-          deltaTone: "warn",
-          subtitle: "Dado ilustrativo de demonstração",
-          sparkline: { values: [50, 48, 45, 44, 42], tone: "accent", ariaLabel: "Sparkline de exemplo" },
-          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
-          status: "failover",
-          hostUI: props.hostUI
-        })
-      ),
-      // 2. MetricChips + StatusBorder (Hermes LED)
-      h(
-        "div",
-        { className: "nm-showcase-grid" },
-        renderStatusBorder(React, {
-          status: demoStatus,
-          pulse: demoStatus === "failover",
-          padding: "14px 16px",
-          ariaLabel: "Exemplo StatusBorder",
-          children: h(
-            "div",
-            { style: { display: "flex", flexDirection: "column", gap: "10px" } },
-            h(
-              "div",
-              { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } },
-              h("span", { className: "nm-kpi-label" }, `EXEMPLO · STATUSBORDER (${demoStatus})`),
-              h(
-                "div",
-                { style: { display: "flex", gap: "4px", flexWrap: "wrap" } },
-                ["ok", "degraded", "failover", "idle"].map(
-                  (st) => h(
-                    "button",
-                    {
-                      key: st,
-                      type: "button",
-                      className: "nm-seg-btn",
-                      "data-active": demoStatus === st ? "true" : "false",
-                      onClick: () => setDemoStatus(st)
-                    },
-                    st
-                  )
-                )
-              )
-            ),
-            h(
-              "div",
-              { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-              renderMetricChip(React, { kind: "latency", label: "Latência (ex.)", value: "148ms", tone: "ok" }),
-              renderMetricChip(React, { kind: "success", label: "Sucesso (ex.)", value: "98.4%", tone: "info" }),
-              renderMetricChip(React, { kind: "cost", label: "Custo (ex.)", value: "$0.004", tone: "warn" }),
-              renderMetricChip(React, { kind: "custom", label: "Fallback (ex.)", value: "1 hop", tone: "danger" })
-            ),
-            renderDataAge(React, {
-              source: "vitrine-exemplo",
-              updatedAt: sampleTimestamp,
-              state: demoAgeState,
-              nowMs,
-              hostUI: props.hostUI
-            })
-          )
-        }),
-        // 3. AreaChart SVG puro
-        h(
-          "div",
-          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
-          h("span", { className: "nm-kpi-label" }, "EXEMPLO · AREACHART (SVG PURO)"),
-          renderAreaChart(React, {
-            points: EXAMPLE_AREA_POINTS,
-            tone: "accent",
-            formatValue: (v) => `${v} (ex.)`,
-            ariaLabel: "Gráfico de área de exemplo"
-          })
-        ),
-        // 4. BarList SVG puro
-        h(
-          "div",
-          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
-          h("span", { className: "nm-kpi-label" }, "EXEMPLO · BARLIST (SVG PURO)"),
-          renderBarList(React, {
-            items: EXAMPLE_BAR_ITEMS,
-            maxValue: 100,
-            ariaLabel: "Lista de barras de exemplo"
-          })
-        )
-      ),
-      // 5. EmptyState + Inventário real de ctx.ui
-      h(
-        "div",
-        { className: "nm-showcase-grid" },
-        renderEmptyState(React, {
-          title: "Exemplo de EmptyState",
-          description: "Quando ctx.ui.EmptyState existir no host, delega automaticamente; senão usa este fallback nativo.",
-          action: h(
-            "button",
-            { type: "button", className: "nm-btn", "data-variant": "soft", onClick: () => setDemoStatus("ok") },
-            "Ação de exemplo"
-          ),
-          hostUI: props.hostUI
-        }),
-        h(
-          "div",
-          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" } },
-          h("span", { className: "nm-kpi-label" }, "AUDITORIA RUNTIME · CTX.UI"),
-          h(
-            "div",
-            { className: "nm-kpi-sub" },
-            `Pacote @buzz/author: ${HOST_UI_AUDIT.packageVersion} · ctx.ui em runtime: ${hostNames.length > 0 ? hostNames.join(", ") : "ausente (usando fallback nativo)"}`
-          ),
-          h(
-            "div",
-            { className: "nm-kpi-sub" },
-            `Design System no pacote (${HOST_UI_AUDIT.existsInBuzzAuthorDesignSystem.length}): PanelHeader, Tabs, EmptyState, Button, InlineChip, Tooltip...`
-          )
-        )
-      )
-    );
-  };
-}
-const NEXUSMIND_API_BASE_URL = "https://nexusmind.digital/api/v1";
-const NEXUSMIND_MCP_ENDPOINT = `${NEXUSMIND_API_BASE_URL}/mcp`;
-const NEXUSMIND_CACHE_PREFIX = "nm_api_cache_v2:";
-function isMcpToken(token) {
-  if (!token) return false;
-  const trimmed = token.trim();
-  return trimmed.startsWith("mcp_at_") || trimmed.startsWith("mcp_");
-}
-function buildQueryString(params) {
-  if (!params) return "";
-  const parts = [];
-  for (const [key, rawVal] of Object.entries(params)) {
-    if (rawVal === void 0 || rawVal === null || rawVal === "") continue;
-    if (Array.isArray(rawVal)) {
-      const cleaned = rawVal.filter((v) => v !== void 0 && v !== null && String(v) !== "");
-      if (cleaned.length === 0) continue;
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(cleaned.map(String).join(","))}`);
-    } else {
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(rawVal))}`);
-    }
-  }
-  return parts.length > 0 ? `?${parts.join("&")}` : "";
-}
-function unwrapApiEnvelope(rawBody, httpStatus) {
-  let parsed;
-  try {
-    parsed = rawBody ? JSON.parse(rawBody) : null;
-  } catch {
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        message: httpStatus >= 200 && httpStatus < 300 ? "Resposta JSON inválida da API" : `HTTP ${httpStatus}`
-      }
-    };
-  }
-  if (httpStatus < 200 || httpStatus >= 300) {
-    const msg = parsed && typeof parsed.message === "string" && parsed.message || (parsed == null ? void 0 : parsed.error) && typeof parsed.error.message === "string" && parsed.error.message || `HTTP ${httpStatus}`;
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        message: msg,
-        code: typeof (parsed == null ? void 0 : parsed.code) === "number" ? parsed.code : void 0
-      }
-    };
-  }
-  if (parsed && typeof parsed === "object" && "code" in parsed) {
-    const code = Number(parsed.code);
-    if (Number.isFinite(code) && code !== 0) {
-      return {
-        ok: false,
-        error: {
-          http_status: httpStatus,
-          code,
-          message: typeof parsed.message === "string" && parsed.message ? parsed.message : `Erro da API (code ${code})`
-        }
-      };
-    }
-    if ("data" in parsed) {
-      return { ok: true, data: parsed.data };
-    }
-  }
-  return { ok: true, data: parsed };
-}
-function parseMcpToolResponse(rawBody, httpStatus) {
-  var _a, _b, _c, _d, _e, _f, _g;
-  if (httpStatus < 200 || httpStatus >= 300) {
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: `MCP HTTP ${httpStatus}` }
-    };
-  }
-  let jsonPayloadText = rawBody.trim();
-  if (jsonPayloadText.startsWith("event:") || jsonPayloadText.startsWith("data:")) {
-    const dataLines = jsonPayloadText.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
-    if (dataLines.length > 0) {
-      jsonPayloadText = dataLines[dataLines.length - 1];
-    }
-  }
-  let rpc;
-  try {
-    rpc = JSON.parse(jsonPayloadText);
-  } catch {
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: "Resposta MCP JSON inválida" }
-    };
-  }
-  if (rpc == null ? void 0 : rpc.error) {
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        code: typeof rpc.error.code === "number" ? rpc.error.code : void 0,
-        message: rpc.error.message || "Erro JSON-RPC MCP"
-      }
-    };
-  }
-  if ((_a = rpc == null ? void 0 : rpc.result) == null ? void 0 : _a.isError) {
-    const errText = ((_d = (_c = (_b = rpc.result) == null ? void 0 : _b.content) == null ? void 0 : _c[0]) == null ? void 0 : _d.text) || "MCP tool retornou isError";
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: String(errText) }
-    };
-  }
-  const innerText = (_g = (_f = (_e = rpc == null ? void 0 : rpc.result) == null ? void 0 : _e.content) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
-  if (typeof innerText === "string" && innerText.trim()) {
-    try {
-      const inner = JSON.parse(innerText);
-      if (inner && typeof inner === "object") {
-        if ("result" in inner && inner.result && typeof inner.result === "object" && "data" in inner.result) {
-          return { ok: true, data: inner.result.data };
-        }
-        if ("code" in inner && Number(inner.code) !== 0) {
-          return {
-            ok: false,
-            error: {
-              http_status: httpStatus,
-              code: Number(inner.code),
-              message: inner.message || `MCP erro code ${inner.code}`
-            }
-          };
-        }
-        if ("data" in inner) {
-          return { ok: true, data: inner.data };
-        }
-        return { ok: true, data: inner };
-      }
-    } catch {
-      return {
-        ok: false,
-        error: { http_status: httpStatus, message: "Conteúdo interno MCP inválido" }
-      };
-    }
-  }
-  if ((rpc == null ? void 0 : rpc.result) && typeof rpc.result === "object" && "structuredContent" in rpc.result) {
-    const sc = rpc.result.structuredContent;
-    if (sc && typeof sc === "object" && "data" in sc) {
-      return { ok: true, data: sc.data };
-    }
-    return { ok: true, data: sc };
-  }
-  return {
-    ok: false,
-    error: { http_status: httpStatus, message: "Resposta MCP sem payload" }
-  };
-}
-function formatDataAge(fetchedAt, nowMs = Date.now()) {
-  if (!fetchedAt) return "sem data";
-  const parsed = Date.parse(fetchedAt);
-  if (!Number.isFinite(parsed)) return "sem data";
-  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
-  if (diffSec < 45) return "agora";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `há ${diffMin} min`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `há ${diffHours} h`;
-  const diffDays = Math.floor(diffHours / 24);
-  return `há ${diffDays} d`;
-}
-function formatResourceStatusLabel(state, nowMs = Date.now()) {
-  var _a, _b, _c;
-  if (state.status === "live") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    const via = state.source === "mcp" ? "MCP" : "ao vivo";
-    return age === "agora" ? `${via} · agora` : `${via} · ${age}`;
-  }
-  if (state.status === "stale") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    const httpHint = ((_a = state.error) == null ? void 0 : _a.http_status) ? ` · HTTP ${state.error.http_status}` : "";
-    return age === "agora" ? `desatualizado${httpHint}` : `desatualizado ${age}${httpHint}`;
-  }
-  if (state.status === "empty") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    return age === "agora" ? "sem registros · agora" : `sem registros · ${age}`;
-  }
-  if ((_b = state.error) == null ? void 0 : _b.http_status) {
-    return `erro HTTP ${state.error.http_status}`;
-  }
-  return ((_c = state.error) == null ? void 0 : _c.message) ? `erro: ${state.error.message}` : "indisponível";
-}
-function createInitialResourceState(route, cacheKey, storage) {
-  const store = resolveStorage(storage);
-  if (cacheKey && store) {
-    const cached = readCacheEntry(store, cacheKey);
-    if (cached) {
-      return {
-        status: "stale",
-        data: cached.data,
-        fetched_at: cached.fetched_at,
-        source: "cache",
-        route
-      };
-    }
-  }
-  return {
-    status: "empty",
-    data: null,
-    fetched_at: null,
-    source: "none",
-    route
-  };
-}
-function resolveStorage(explicit) {
-  if (explicit !== void 0) return explicit;
-  try {
-    if (typeof localStorage !== "undefined") return localStorage;
-  } catch {
-  }
-  return null;
-}
-function readCacheEntry(storage, cacheKey) {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
-      return parsed;
-    }
-  } catch {
-  }
-  return null;
-}
-function writeCacheEntry(storage, cacheKey, entry) {
-  if (!storage) return;
-  try {
-    storage.setItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
-  } catch {
-  }
-}
-function createNexusMindApiClient(ctx, options) {
-  const baseUrl = (options.baseUrl || NEXUSMIND_API_BASE_URL).replace(/\/+$/, "");
-  const mcpUrl = options.mcpUrl || `${baseUrl}/mcp`;
-  const timeoutMs = options.timeoutMs ?? 1e4;
-  const nowFn = options.now || (() => /* @__PURE__ */ new Date());
-  const userAgent = options.userAgent || "BuzzDesktop/NexusMindPlugin-v2";
-  const storage = resolveStorage(options.storage);
-  async function requestResource(params) {
-    var _a;
-    const qs = buildQueryString(params.query);
-    const route = `${params.path}${qs}`;
-    const fullUrl = `${baseUrl}${route}`;
-    const cached = readCacheEntry(storage, params.cacheKey);
-    const buildFailureState = (error) => {
-      if (cached) {
-        return {
-          status: "stale",
-          data: cached.data,
-          fetched_at: cached.fetched_at,
-          source: "cache",
-          route,
-          error
-        };
-      }
-      return {
-        status: "error",
-        data: null,
-        fetched_at: null,
-        source: "none",
-        route,
-        error
-      };
-    };
-    const buildSuccessState = (data, source) => {
-      const fetched_at = nowFn().toISOString();
-      writeCacheEntry(storage, params.cacheKey, { data, fetched_at, source });
-      const empty = data === null || data === void 0 || (params.isEmpty ? params.isEmpty(data) : false);
-      return {
-        status: empty ? "empty" : "live",
-        data,
-        fetched_at,
-        source,
-        route
-      };
-    };
-    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
-      return buildFailureState({ http_status: null, message: "ctx.host.request indisponível" });
-    }
-    const rawToken = await options.getToken();
-    const token = typeof rawToken === "string" ? rawToken.trim() : "";
-    if (!token) {
-      return buildFailureState({ http_status: 401, message: "Token de autenticação ausente" });
-    }
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-      "User-Agent": userAgent
-    };
-    let serializedBody;
-    if (params.method === "POST" && params.body !== void 0) {
-      headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(params.body);
-    }
-    let restError = null;
-    try {
-      const res = await ctx.host.request({
-        url: fullUrl,
-        method: params.method,
-        headers,
-        body: serializedBody,
-        timeoutMs
-      });
-      const unwrapped = unwrapApiEnvelope(res.body, res.status);
-      if (unwrapped.ok) {
-        return buildSuccessState(unwrapped.data, "rest");
-      }
-      restError = unwrapped.error;
-    } catch (err) {
-      restError = {
-        http_status: null,
-        message: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar NexusMind"
-      };
-    }
-    const shouldTryMcp = Boolean(params.mcpFallback) && (restError.http_status === 401 || restError.http_status === 403) && isMcpToken(token);
-    if (shouldTryMcp && params.mcpFallback) {
-      try {
-        const mcpArgs = params.mcpFallback.buildArguments ? params.mcpFallback.buildArguments() : {};
-        const mcpRes = await ctx.host.request({
-          url: mcpUrl,
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-            "User-Agent": userAgent
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: {
-              name: params.mcpFallback.toolName,
-              arguments: mcpArgs
-            }
-          }),
-          timeoutMs
-        });
-        const parsedMcp = parseMcpToolResponse(mcpRes.body, mcpRes.status);
-        if (parsedMcp.ok) {
-          return buildSuccessState(parsedMcp.data, "mcp");
-        }
-        return buildFailureState(parsedMcp.error);
-      } catch (err) {
-        return buildFailureState({
-          http_status: restError.http_status,
-          message: (err == null ? void 0 : err.message) ? String(err.message) : restError.message
-        });
-      }
-    }
-    return buildFailureState(restError);
-  }
-  return {
-    getUserProfile() {
-      return requestResource({
-        method: "GET",
-        path: "/user/profile",
-        cacheKey: "user_profile",
-        mcpFallback: { toolName: "user_get_profile" }
-      });
-    },
-    getWalletBalance() {
-      return requestResource({
-        method: "GET",
-        path: "/wallet/balance",
-        cacheKey: "wallet_balance"
-      });
-    },
-    getPlatformQuotas() {
-      return requestResource({
-        method: "GET",
-        path: "/user/platform-quotas",
-        cacheKey: "user_platform_quotas",
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.platform_quotas) || d.platform_quotas.length === 0
-      });
-    },
-    getDashboardSnapshotV2(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/snapshot-v2",
-        query: params,
-        cacheKey: `dashboard_snapshot_v2:${qs || "default"}`
-      });
-    },
-    getDashboardStats() {
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/stats",
-        cacheKey: "dashboard_stats",
-        mcpFallback: { toolName: "user_get_dashboard" }
-      });
-    },
-    getDashboardTrend(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/trend",
-        query: params,
-        cacheKey: `dashboard_trend:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.trend) || d.trend.length === 0
-      });
-    },
-    getDashboardModels(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/models",
-        query: params,
-        cacheKey: `dashboard_models:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0
-      });
-    },
-    getUsageStats(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/stats",
-        query: params,
-        cacheKey: `usage_stats:${qs || "default"}`,
-        mcpFallback: {
-          toolName: "user_get_usage_stats",
-          buildArguments: () => params ? { query: params } : {}
-        }
-      });
-    },
-    listUsage(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage",
-        query: params,
-        cacheKey: `usage_list:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0,
-        mcpFallback: {
-          toolName: "user_list_usage",
-          buildArguments: () => params ? { query: params } : {}
-        }
-      });
-    },
-    listUsageErrors(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/errors",
-        query: params,
-        cacheKey: `usage_errors:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
-      });
-    },
-    listApiKeys(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/keys",
-        query: params,
-        cacheKey: `api_keys:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
-      });
-    },
-    getApiKeysUsage(apiKeyIds) {
-      const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
-      return requestResource({
-        method: "POST",
-        path: "/usage/dashboard/api-keys-usage",
-        body: { api_key_ids: apiKeyIds },
-        cacheKey: `api_keys_usage:${sortedIds.join(",") || "empty"}`,
-        isEmpty: (d) => !(d == null ? void 0 : d.stats) || Object.keys(d.stats).length === 0
-      });
-    },
-    listAvailableChannels() {
-      return requestResource({
-        method: "GET",
-        path: "/channels/available",
-        cacheKey: "channels_available",
-        isEmpty: (d) => !Array.isArray(d) || d.length === 0
-      });
-    },
-    getSubscriptionsSummary() {
-      return requestResource({
-        method: "GET",
-        path: "/subscriptions/summary",
-        cacheKey: "subscriptions_summary",
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.subscriptions) || d.subscriptions.length === 0
-      });
-    },
-    getChannelMonitorV2Snapshot(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/channel-monitor-v2/snapshot",
-        query: params,
-        cacheKey: `channel_monitor_v2_snapshot:${qs || "default"}`
-      });
-    }
-  };
-}
-const SESSION_ID_PREFIX = "buzz-agent:";
-const UNATTRIBUTED_AGENT = "não atribuído";
-function extractAgentFromSessionId(sessionId) {
-  if (typeof sessionId !== "string") return UNATTRIBUTED_AGENT;
-  const raw = sessionId.trim();
-  if (!raw || !raw.toLowerCase().startsWith(SESSION_ID_PREFIX)) {
-    return UNATTRIBUTED_AGENT;
-  }
-  const rest = raw.slice(SESSION_ID_PREFIX.length);
-  const colonIdx = rest.indexOf(":");
-  const slug = (colonIdx === -1 ? rest : rest.slice(0, colonIdx)).trim().toLowerCase();
-  return slug || UNATTRIBUTED_AGENT;
-}
-function computePercentile(values, p) {
-  if (!Array.isArray(values) || values.length === 0) return null;
-  const ordered = [...values].sort((a, b) => a - b);
-  const n = ordered.length;
-  const idx = Math.max(0, Math.min(n - 1, Math.ceil(p / 100 * n) - 1));
-  const val = ordered[idx];
-  return Number.isInteger(val) ? val : Math.round(val * 1e3) / 1e3;
-}
-function toNonNegInt(value) {
-  if (typeof value === "boolean" || value == null) return 0;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.trunc(num);
-}
-function toNonNegFloat(value) {
-  if (typeof value === "boolean" || value == null) return 0;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return num;
-}
-function toOptionalMs(value) {
-  if (typeof value === "boolean" || value == null) return null;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num < 0) return null;
-  return num;
-}
-function round6(value) {
-  return Math.round(value * 1e6) / 1e6;
-}
-function isUsageLogError(entry) {
-  if (!entry || typeof entry !== "object") return false;
-  if (entry.is_error === true) return true;
-  if (typeof entry.error === "string" && entry.error.trim().length > 0) return true;
-  if (entry.error && typeof entry.error === "object" && Object.keys(entry.error).length > 0) {
-    return true;
-  }
-  const st = String(entry.status || "").trim().toLowerCase();
-  if (st === "error" || st === "failed" || st === "failure") return true;
-  for (const rawCode of [entry.status_code, entry.http_status]) {
-    if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode >= 400) {
-      return true;
-    }
-  }
-  return false;
-}
-function createBucket() {
-  return {
-    requests: 0,
-    errorCount: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheCreationTokens: 0,
-    cacheReadTokens: 0,
-    actualCost: 0,
-    totalCost: 0,
-    durations: [],
-    firstTokens: []
-  };
-}
-function accumulate(bucket, entry) {
-  bucket.requests += 1;
-  if (isUsageLogError(entry)) {
-    bucket.errorCount += 1;
-  }
-  bucket.inputTokens += toNonNegInt(entry.input_tokens);
-  bucket.outputTokens += toNonNegInt(entry.output_tokens);
-  bucket.cacheCreationTokens += toNonNegInt(entry.cache_creation_tokens);
-  bucket.cacheReadTokens += toNonNegInt(entry.cache_read_tokens);
-  bucket.actualCost += toNonNegFloat(entry.actual_cost);
-  bucket.totalCost += toNonNegFloat(entry.total_cost);
-  const dur = toOptionalMs(entry.duration_ms);
-  if (dur !== null) bucket.durations.push(dur);
-  const ft = toOptionalMs(entry.first_token_ms);
-  if (ft !== null) bucket.firstTokens.push(ft);
-}
-function finalizeBucket(bucket) {
-  const reqs = bucket.requests;
-  const errs = bucket.errorCount;
-  const cacheTotal = bucket.cacheCreationTokens + bucket.cacheReadTokens;
-  const totalTokens = bucket.inputTokens + bucket.outputTokens + cacheTotal;
-  return {
-    requests: reqs,
-    error_count: errs,
-    error_rate: reqs > 0 ? round6(errs / reqs) : 0,
-    tokens: {
-      input: bucket.inputTokens,
-      output: bucket.outputTokens,
-      cache_creation: bucket.cacheCreationTokens,
-      cache_read: bucket.cacheReadTokens,
-      cache: cacheTotal,
-      total: totalTokens
-    },
-    actual_cost: round6(bucket.actualCost),
-    total_cost: round6(bucket.totalCost),
-    duration_ms: {
-      p50: computePercentile(bucket.durations, 50),
-      p95: computePercentile(bucket.durations, 95)
-    },
-    first_token_ms: {
-      p50: computePercentile(bucket.firstTokens, 50),
-      p95: computePercentile(bucket.firstTokens, 95)
-    }
-  };
-}
-function aggregateUsageByAgent(logs) {
-  const buckets = /* @__PURE__ */ new Map();
-  const overall = createBucket();
-  let attributedRequests = 0;
-  let unattributedRequests = 0;
-  for (const entry of logs || []) {
-    if (!entry || typeof entry !== "object") continue;
-    const agent = extractAgentFromSessionId(entry.session_id);
-    if (agent === UNATTRIBUTED_AGENT) {
-      unattributedRequests += 1;
-    } else {
-      attributedRequests += 1;
-    }
-    let bucket = buckets.get(agent);
-    if (!bucket) {
-      bucket = createBucket();
-      buckets.set(agent, bucket);
-    }
-    accumulate(bucket, entry);
-    accumulate(overall, entry);
-  }
-  const agents = Array.from(buckets.entries()).map(([agent, bucket]) => ({
-    agent,
-    ...finalizeBucket(bucket)
-  }));
-  agents.sort((a, b) => {
-    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
-    if (b.requests !== a.requests) return b.requests - a.requests;
-    return a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0;
-  });
-  const overallSummary = finalizeBucket(overall);
-  return {
-    agents,
-    totals: {
-      ...overallSummary,
-      attributed_requests: attributedRequests,
-      unattributed_requests: unattributedRequests
-    }
-  };
-}
 const GOOSE_MAX_MODELS_PER_GROUP = 40;
 function selectTopGooseModelsByGroup(params) {
   var _a;
@@ -10889,6 +11743,10 @@ function apply(ctx) {
     );
     const QualityTab = React.useMemo(
       () => createQualityTabComponent(ctx),
+      []
+    );
+    const UsageTab = React.useMemo(
+      () => createUsageTabComponent(ctx),
       []
     );
     React.useEffect(() => {
@@ -12277,6 +13135,7 @@ print("SYNC_SUCCESS")
           const shellTabs = [
             { id: "catalog", label: "Modelos" },
             { id: "ranking", label: "Ranking & Roteamento" },
+            { id: "usage", label: "Uso" },
             { id: "quality", label: "Qualidade" },
             { id: "router", label: "Roteador Local" },
             {
@@ -12400,6 +13259,11 @@ print("SYNC_SUCCESS")
             qualityBench,
             onUpdateQualityBench: setQualityBench,
             quarantines
+          }) : activeSection === "usage" ? h(UsageTab, {
+            token: mcpToken !== "connected" ? mcpToken : "",
+            loadToken: () => loadPersistedAccountToken(ctx),
+            hostUI,
+            onNotify: (text) => setStatusMessage({ type: "info", text })
           }) : activeSection === "quality" ? h(QualityTab, {
             token: mcpToken !== "connected" ? mcpToken : "",
             loadToken: () => loadPersistedAccountToken(ctx),
@@ -14132,6 +14996,7 @@ export {
   SESSION_FILE_PATHS,
   SESSION_ID_PREFIX,
   UNATTRIBUTED_AGENT,
+  USAGE_PERIOD_OPTIONS,
   VIP_TIER_GROUP_MAP,
   aggregateUsageByAgent,
   apply,
@@ -14148,9 +15013,12 @@ export {
   createNexusMindApiClient,
   createNexusMindDecisionProvider,
   createQualityTabComponent,
+  createUsageTabComponent,
   executeAgentFailover,
   extractAgentFromSessionId,
   extractHttpStatusFromText,
+  extractModelStats,
+  extractTrendPoints,
   extractVipLaddersFromControlPlane,
   fetchChannelMonitorBundle,
   fetchChannelMonitorDimensions,
@@ -14158,6 +15026,7 @@ export {
   fetchChannelMonitorMatrix,
   fetchChannelMonitorModels,
   fetchChannelMonitorSnapshot,
+  fetchUsageTabBundle,
   formatAvailabilityPct,
   formatDataAge,
   formatErrorRatePct,
@@ -14167,8 +15036,15 @@ export {
   formatRelativeAge$1 as formatRelativeAge,
   formatResourceStatusLabel,
   formatTelemetryErrorCause,
+  formatUsageCostUsd,
+  formatUsageDateTimeShort,
+  formatUsageDurationMs,
+  formatUsageErrorTag,
+  formatUsageNumber,
+  formatUsageTokens,
   getModelAccessMode,
   getModelGroups,
+  groupUsageErrorsByStatus,
   hydrateCanonicalGroupKeys,
   inject,
   isDevShowcaseEnabled,
@@ -14181,6 +15057,8 @@ export {
   loadQuarantines,
   loadVipLaddersFromControlPlane,
   loadVipPolicy,
+  mapResourceStateToDataAge,
+  mergeApiKeysWithUsage,
   mergeModelsWithQualityBench,
   parseVipLadderInput,
   persistModelRankingSnapshot,
@@ -14201,7 +15079,9 @@ export {
   renderStatusBorder,
   resolveGroupKey,
   resolveHostUI,
+  resolveLocalTimezone,
   resolveQualityProbeEndpoint,
+  resolveUsagePeriodRange,
   runBatchQualityBench,
   runModelQualityProbe,
   saveVipLadderToControlPlane,
