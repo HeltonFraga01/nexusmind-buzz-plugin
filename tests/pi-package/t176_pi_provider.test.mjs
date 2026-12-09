@@ -146,16 +146,20 @@ test("T176.1: catálogo realista com todas as famílias carrega no runtime real 
     assert.deepEqual(getSupportedThinkingLevels(sonnet), ["off", "low", "medium", "high"]);
     assert.equal(sonnet.compat?.supportsMessageThreads, false);
 
-    const gpt5 = collection.getModel("nexusmind_openai", "gpt-5");
-    assert.ok(gpt5);
-    assert.deepEqual(getSupportedThinkingLevels(gpt5), ["off", "low", "medium", "high", "xhigh"]);
-    assert.equal(gpt5.compat?.supportsStore, false);
-    assert.equal(gpt5.compat?.supportsDeveloperRole, false);
+    const gpt54 = collection.getModel("nexusmind_openai", "gpt-5.4");
+    assert.ok(gpt54);
+    assert.deepEqual(getSupportedThinkingLevels(gpt54), ["off", "low", "medium", "high", "xhigh"]);
+    assert.equal(gpt54.compat?.supportsStore, false);
+    assert.equal(gpt54.compat?.supportsDeveloperRole, false);
 
-    const responsesModel = collection.getModel("nexusmind_responses", "gpt-5");
+    const responsesModel = collection.getModel("nexusmind_responses", "gpt-5.4");
     assert.ok(responsesModel);
     assert.equal(responsesModel.api, "openai-responses");
     assert.equal(responsesModel.compat?.supportsLongCacheRetention, false);
+
+    const opus = collection.getModel("nexusmind_anthropic", "claude-opus-4-6");
+    assert.ok(opus);
+    assert.deepEqual(getSupportedThinkingLevels(opus), ["off", "low", "medium", "high", "max"]);
 
     const haiku = collection.getModel("nexusmind_anthropic", "claude-haiku-4-5-20251001");
     assert.ok(haiku);
