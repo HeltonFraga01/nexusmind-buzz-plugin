@@ -53,6 +53,12 @@ export {
   type TrendAreaChartProps,
   type TrendAreaPoint,
 } from "./TrendAreaChart";
+export {
+  createTrendMultiplesChartComponent,
+  type TrendMultiplesChartProps,
+  type TrendMultipleSeries,
+  type TrendMultipleDatum,
+} from "./TrendMultiplesChart";
 export { renderKpiTile, type KpiTileProps, type KpiDeltaTone } from "./KpiTile";
 export { renderEmptyState, type EmptyStateProps } from "./EmptyState";
 export { renderSkeleton, type SkeletonProps } from "./Skeleton";

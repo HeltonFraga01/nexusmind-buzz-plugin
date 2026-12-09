@@ -244,6 +244,7 @@ export interface BarListItem {
   value: number;
   valueLabel?: string;
   tone?: ChartTone;
+  leading?: any;
 }
 
 export interface BarListProps {
@@ -289,7 +290,17 @@ export function renderBarList(React: any, props: BarListProps) {
         h(
           "div",
           { className: "nm-bar-list-head" },
-          h("span", { className: "nm-bar-list-label" }, item.label),
+          h(
+            "span",
+            {
+              className: "nm-bar-list-label",
+              style: item.leading
+                ? { display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }
+                : undefined,
+            },
+            item.leading || null,
+            h("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, item.label)
+          ),
           h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
         ),
         h(
