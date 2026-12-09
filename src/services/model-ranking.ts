@@ -31,6 +31,7 @@ import {
   modelsByGroup,
   type ModelCatalogSnapshot,
 } from "./model-catalog";
+import { readCachedOverviewSnapshot } from "./overview-data";
 
 export type RankingTier = "geral" | NexusTier;
 export type RoutingStrategy = "balanced" | "speed" | "quality" | "cost";
@@ -70,6 +71,7 @@ export interface LiveProbeState {
 export interface RankedGatewayModel {
   rank: number;
   model: string;
+  canonicalKey?: string;
   group: string;
   platform: string;
   isFree: boolean;
@@ -90,6 +92,7 @@ export interface RankedGatewayModel {
   adoptionScore: number;
   speedScore: number;
   online: boolean | null;
+  probeStatus?: "testing" | "ok" | "error" | null;
   pingLatencyMs: number | null;
   pingError?: string;
   calls: number;
@@ -169,6 +172,51 @@ function decodeFileContent(raw: unknown): string {
   return String(raw ?? "");
 }
 
+/**
+ * Normaliza um ID de modelo removendo prefixos de organização repetidos consecutivamente
+ * (ex.: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" -> "nvidia/nemotron-3.5-super-vl-120b-a12b").
+ */
+export function canonicalizeModelId(rawId: string): string {
+  const raw = String(rawId || "").trim();
+  if (!raw) return "";
+  const parts = raw.split("/").filter((seg) => seg.length > 0);
+  if (parts.length <= 1) return raw;
+  const deduped: string[] = [];
+  for (const seg of parts) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.toLowerCase() === seg.toLowerCase()) continue;
+    deduped.push(seg);
+  }
+  return deduped.join("/");
+}
+
+/**
+ * Extrai o slug canônico em minúsculas (sem prefixos de vendor/namespace), para
+ * unificar variantes como "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+ * "nvidia/nemotron-3.5-super-vl-120b-a12b" e "nemotron-3.5-super-vl-120b-a12b".
+ */
+export function extractNormalizedModelSlug(rawId: string): string {
+  const clean = canonicalizeModelId(rawId).toLowerCase();
+  if (!clean) return "";
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length <= 1) return clean;
+  if (parts[0] === "tier" || parts[0] === "vip" || parts[0] === "group") {
+    return parts.join("/");
+  }
+  return parts[parts.length - 1] || clean;
+}
+
+/**
+ * Chave canônica única por modelo (provedor + id normalizado) para evitar duplicatas
+ * na tabela de Ranking, nos gráficos e na consolidação de telemetria/quarentena.
+ */
+export function buildCanonicalModelKey(rawId: string, providerId?: string | null): string {
+  const slug = extractNormalizedModelSlug(rawId);
+  if (!slug) return "";
+  const normProv = String(providerId || "").trim().toLowerCase();
+  return normProv ? `${normProv}::${slug}` : slug;
+}
+
 export function inferCanonicalGroupForModel(
   modelId: string,
   groups: Record<string, CanonicalGroupDef>
@@ -214,19 +262,58 @@ export function inferCanonicalGroupForModel(
 }
 
 /**
- * Lê telemetria real de uso do Gateway NexusMind:
- * 1. Prioriza ~/.buzz/.scratch/nm_usage_summary.json (~42 KB, instantâneo na WebView)
- * 2. Fallback para ~/.buzz/.scratch/nm_usage.json (para execução em Node/testes)
+ * Lê telemetria real de uso do Gateway NexusMind (T206: coerência com a aba Visão geral):
+ * 1. Prioriza o snapshot de 30 dias da Visão geral (overview_snapshot_v1) quando disponível
+ * 2. Fallback para ~/.buzz/.scratch/nm_usage_summary.json (~42 KB, instantâneo na WebView)
+ * 3. Fallback para ~/.buzz/.scratch/nm_usage.json (para execução em Node/testes)
  */
 export async function loadGatewayUsageByModel(
   ctx: Context
-): Promise<{ sampleSize: number; byModel: Record<string, GatewayUsageMetrics> }> {
+): Promise<{ sampleSize: number; byModel: Record<string, GatewayUsageMetrics>; source?: "overview_30d" | "summary" | "raw" }> {
+  // 1. Snapshot de 30 dias da aba Visão geral (mesma fonte/janela de "Chamadas" da Visão geral)
+  try {
+    const overviewCached = readCachedOverviewSnapshot();
+    const overviewModels = overviewCached?.snapshot?.money?.data?.models;
+    if (Array.isArray(overviewModels) && overviewModels.length > 0) {
+      const byModel: Record<string, GatewayUsageMetrics> = {};
+      let totalReqs = 0;
+      for (const m of overviewModels) {
+        const mid = String(m?.id || m?.name || "").trim();
+        const reqs = Number(m?.requests || 0);
+        const costUsd = Number(m?.costUsd || 0);
+        if (!mid || reqs <= 0) continue;
+        totalReqs += reqs;
+        const existing = byModel[mid];
+        if (existing) {
+          const nextCalls = existing.calls + reqs;
+          const nextCost = existing.totalCostUsd + costUsd;
+          existing.calls = nextCalls;
+          existing.totalCostUsd = Number(nextCost.toFixed(4));
+          existing.avgCostUsd = nextCalls > 0 ? Number((nextCost / nextCalls).toFixed(6)) : 0;
+        } else {
+          byModel[mid] = {
+            calls: reqs,
+            avgDurationMs: null,
+            avgFirstTokenMs: null,
+            totalCostUsd: Number(costUsd.toFixed(4)),
+            avgCostUsd: reqs > 0 ? Number((costUsd / reqs).toFixed(6)) : 0,
+            cacheHitPct: null,
+            lastSeenAt: overviewCached?.fetched_at || null,
+          };
+        }
+      }
+      if (totalReqs > 0) {
+        return { sampleSize: totalReqs, byModel, source: "overview_30d" };
+      }
+    }
+  } catch {}
+
   const host = (ctx as any)?.host;
   if (typeof host?.readFile !== "function") {
     return { sampleSize: 0, byModel: {} };
   }
 
-  // 1. Leitura ultrarrápida do resumo pré-agregado (~42 KB)
+  // 2. Leitura ultrarrápida do resumo pré-agregado (~42 KB)
   for (const path of SHARED_USAGE_SUMMARY_PATHS) {
     try {
       const raw = await host.readFile(path);
@@ -236,6 +323,7 @@ export async function loadGatewayUsageByModel(
         return {
           sampleSize: Number(parsed.sampleSize || 0),
           byModel: parsed.byModel as Record<string, GatewayUsageMetrics>,
+          source: "summary",
         };
       }
     } catch {}
@@ -541,24 +629,114 @@ export function buildModelRankingSnapshot(params: {
   };
 
   const disabledSet = new Set(params.disabledModels || []);
+  const disabledSlugSet = new Set(
+    (params.disabledModels || []).map((m) => extractNormalizedModelSlug(m)).filter(Boolean)
+  );
   const blockedSet = new Set(policy.autoAssignBlocked.map((m) => m.toLowerCase()));
+  const blockedSlugSet = new Set(
+    policy.autoAssignBlocked.map((m) => extractNormalizedModelSlug(m)).filter(Boolean)
+  );
   const liveProbes = params.liveProbes || {};
   const qualityBench = params.qualityBench || {};
   const quarantines = params.quarantines || {};
-  const cpByModel = new Map<string, NonNullable<typeof params.controlPlaneModels>[number]>();
-  for (const cm of params.controlPlaneModels || []) {
-    const mid = String(cm?.model || "").trim();
-    if (mid) cpByModel.set(mid.toLowerCase(), cm);
-  }
 
-  const pool = new Map<string, { id: string; group: CanonicalGroupDef }>();
+  // Índices por slug normalizado para consolidar aliases (ex.: nvidia/nvidia/x, nvidia/x, x)
+  const mergeControlPlaneRow = (
+    prev: ControlPlaneModelRow | undefined,
+    next: ControlPlaneModelRow
+  ): ControlPlaneModelRow => {
+    if (!prev) return { ...next };
+    const quarantined = Boolean(prev.quarantined || next.quarantined || prev.quarantineReason || next.quarantineReason);
+    const quarantineReason = prev.quarantineReason || next.quarantineReason;
+    const policyState =
+      prev.policyState === "blocked" || next.policyState === "blocked"
+        ? "blocked"
+        : prev.policyState === "vip" || next.policyState === "vip"
+        ? "vip"
+        : prev.policyState || next.policyState;
+    const online = quarantined
+      ? false
+      : prev.online === true || next.online === true
+      ? true
+      : prev.online ?? next.online;
+    const evalApproved = quarantined
+      ? false
+      : prev.evalApproved === true || next.evalApproved === true
+      ? true
+      : prev.evalApproved ?? next.evalApproved;
+    const toolCallOk =
+      prev.toolCallOk === true || next.toolCallOk === true
+        ? true
+        : prev.toolCallOk === false || next.toolCallOk === false
+        ? false
+        : prev.toolCallOk ?? next.toolCallOk;
+    const evalScore =
+      typeof prev.evalScore === "number" && typeof next.evalScore === "number"
+        ? Math.max(prev.evalScore, next.evalScore)
+        : prev.evalScore ?? next.evalScore;
+    const qualityScore =
+      typeof prev.qualityScore === "number" && typeof next.qualityScore === "number"
+        ? Math.max(prev.qualityScore, next.qualityScore)
+        : prev.qualityScore ?? next.qualityScore;
+    const latencyMs =
+      typeof prev.latencyMs === "number" && typeof next.latencyMs === "number"
+        ? Math.min(prev.latencyMs, next.latencyMs)
+        : prev.latencyMs ?? next.latencyMs;
+    const calls = Math.max(Number(prev.calls || 0), Number(next.calls || 0));
+    const avgCostUsd =
+      typeof prev.avgCostUsd === "number" && prev.avgCostUsd > 0
+        ? prev.avgCostUsd
+        : next.avgCostUsd;
+    return {
+      ...prev,
+      ...next,
+      model: prev.model || next.model,
+      provider: prev.provider || next.provider,
+      online,
+      evalApproved,
+      evalScore,
+      qualityScore,
+      toolCallOk,
+      latencyMs,
+      calls,
+      avgCostUsd,
+      policyState,
+      quarantined,
+      quarantineReason,
+      tierScores: { ...(prev.tierScores || {}), ...(next.tierScores || {}) },
+    };
+  };
+
+  const cpByKey = new Map<string, ControlPlaneModelRow>();
+  const cpBySlug = new Map<string, ControlPlaneModelRow>();
+  const pool = new Map<string, { id: string; canonicalKey: string; slug: string; aliases: Set<string>; group: CanonicalGroupDef }>();
+
+  const registerPoolItem = (mid: string, grp: CanonicalGroupDef) => {
+    if (!mid || isUnsupportedAgentModel(mid)) return;
+    const slug = extractNormalizedModelSlug(mid);
+    if (!slug) return;
+    const key = buildCanonicalModelKey(mid, grp?.id);
+    const existing = pool.get(key);
+    if (existing) {
+      existing.aliases.add(mid);
+      existing.aliases.add(canonicalizeModelId(mid));
+      return;
+    }
+    const aliases = new Set<string>([mid, canonicalizeModelId(mid)]);
+    pool.set(key, { id: mid, canonicalKey: key, slug, aliases, group: grp });
+  };
+
   for (const cm of params.controlPlaneModels || []) {
     const mid = String(cm?.model || "").trim();
     if (!mid || isUnsupportedAgentModel(mid)) continue;
     const grp =
       (cm.provider && params.groups[cm.provider]) ||
       inferCanonicalGroupForModel(mid, params.groups);
-    pool.set(mid, { id: mid, group: grp });
+    const key = buildCanonicalModelKey(mid, grp?.id);
+    const slug = extractNormalizedModelSlug(mid);
+    cpByKey.set(key, mergeControlPlaneRow(cpByKey.get(key), cm));
+    if (slug) cpBySlug.set(slug, mergeControlPlaneRow(cpBySlug.get(slug), cm));
+    registerPoolItem(mid, grp);
   }
   if (params.catalogSnapshot) {
     const catGroups = groupsWithModels(params.catalogSnapshot);
@@ -577,51 +755,107 @@ export function buildModelRankingSnapshot(params: {
         };
       for (const cm of modelsByGroup(g.provider_id, params.catalogSnapshot)) {
         const mid = String(cm?.id || "").trim();
-        if (!mid || isUnsupportedAgentModel(mid) || pool.has(mid)) continue;
-        pool.set(mid, { id: mid, group: grpDef });
+        registerPoolItem(mid, grpDef);
       }
     }
   }
   for (const m of params.catalogModels || []) {
     const mid = String(m?.id || "").trim();
-    if (!mid || isUnsupportedAgentModel(mid) || pool.has(mid)) continue;
+    if (!mid || isUnsupportedAgentModel(mid)) continue;
     const grp =
       (m.primaryGroup && params.groups[m.primaryGroup]) ||
       (Array.isArray(m.groups) && m.groups[0] && params.groups[m.groups[0]]) ||
       inferCanonicalGroupForModel(mid, params.groups);
-    pool.set(mid, { id: mid, group: grp });
+    registerPoolItem(mid, grp);
   }
   for (const mid of Object.keys(params.usageByModel || {})) {
-    if (!isUnsupportedAgentModel(mid) && !pool.has(mid)) {
-      pool.set(mid, { id: mid, group: inferCanonicalGroupForModel(mid, params.groups) });
+    if (!isUnsupportedAgentModel(mid)) {
+      registerPoolItem(mid, inferCanonicalGroupForModel(mid, params.groups));
     }
   }
   for (const grp of Object.values(params.groups)) {
-    if (grp.defaultModel && !isUnsupportedAgentModel(grp.defaultModel) && !pool.has(grp.defaultModel)) {
-      pool.set(grp.defaultModel, { id: grp.defaultModel, group: grp });
+    if (grp.defaultModel && !isUnsupportedAgentModel(grp.defaultModel)) {
+      registerPoolItem(grp.defaultModel, grp);
     }
   }
 
+  // Consolida mapas auxiliares por slug normalizado para que todos os aliases de um modelo
+  // compartilhem uso, probe ao vivo, benchmark de qualidade e quarentena.
+  const usageBySlug = new Map<string, GatewayUsageMetrics>();
+  for (const [rawMid, u] of Object.entries(params.usageByModel || {})) {
+    if (!u) continue;
+    const slug = extractNormalizedModelSlug(rawMid);
+    if (!slug) continue;
+    const prev = usageBySlug.get(slug);
+    if (!prev) {
+      usageBySlug.set(slug, { ...u });
+    } else {
+      const nextCalls = (prev.calls || 0) + (u.calls || 0);
+      const nextTotalCost = Number(((prev.totalCostUsd || 0) + (u.totalCostUsd || 0)).toFixed(4));
+      usageBySlug.set(slug, {
+        calls: nextCalls,
+        avgDurationMs: prev.avgDurationMs ?? u.avgDurationMs ?? null,
+        avgFirstTokenMs: prev.avgFirstTokenMs ?? u.avgFirstTokenMs ?? null,
+        totalCostUsd: nextTotalCost,
+        avgCostUsd: nextCalls > 0 ? Number((nextTotalCost / nextCalls).toFixed(6)) : (prev.avgCostUsd || u.avgCostUsd || 0),
+        cacheHitPct: prev.cacheHitPct ?? u.cacheHitPct ?? null,
+        lastSeenAt: prev.lastSeenAt && u.lastSeenAt
+          ? (prev.lastSeenAt > u.lastSeenAt ? prev.lastSeenAt : u.lastSeenAt)
+          : (prev.lastSeenAt ?? u.lastSeenAt ?? null),
+      });
+    }
+  }
+
+  const probeBySlug = new Map<string, LiveProbeState>();
+  for (const [rawMid, p] of Object.entries(liveProbes)) {
+    if (!p) continue;
+    const slug = extractNormalizedModelSlug(rawMid);
+    if (!slug) continue;
+    const prev = probeBySlug.get(slug);
+    if (!prev || p.status === "testing" || prev.status !== "ok") {
+      probeBySlug.set(slug, p);
+    }
+  }
+
+  const qBenchBySlug = new Map<string, QualityProbeResult>();
+  for (const [rawMid, q] of Object.entries(qualityBench)) {
+    if (!q) continue;
+    const slug = extractNormalizedModelSlug(rawMid);
+    if (!slug) continue;
+    if (!qBenchBySlug.has(slug)) qBenchBySlug.set(slug, q);
+  }
+
+  const quarantineBySlug = new Map<string, QuarantineEntry>();
+  for (const [rawMid, qe] of Object.entries(quarantines)) {
+    if (!qe) continue;
+    const slug = extractNormalizedModelSlug(rawMid);
+    if (!slug) continue;
+    if (!quarantineBySlug.has(slug)) quarantineBySlug.set(slug, qe);
+  }
+
   const rankForTier = (targetTier: RankingTier): RankedGatewayModel[] => {
+    const pinnedModel = policy.tierPins[targetTier];
+    const pinnedSlug = pinnedModel ? extractNormalizedModelSlug(pinnedModel) : "";
     const rows: RankedGatewayModel[] = [];
     for (const item of pool.values()) {
-      const usage = params.usageByModel[item.id];
-      const probe = liveProbes[item.id];
-      const qBench = qualityBench[item.id];
-      const cpRow = cpByModel.get(item.id.toLowerCase());
-      const qEntry = quarantines[item.id];
-      const isDisabled = disabledSet.has(item.id);
+      const usage = params.usageByModel?.[item.id] ?? usageBySlug.get(item.slug);
+      const probe = liveProbes[item.id] ?? probeBySlug.get(item.slug);
+      const qBench = qualityBench[item.id] ?? qBenchBySlug.get(item.slug);
+      const cpRow = cpByKey.get(item.canonicalKey) ?? cpBySlug.get(item.slug);
+      const qEntry = quarantines[item.id] ?? quarantineBySlug.get(item.slug);
+      const isDisabled = disabledSet.has(item.id) || disabledSlugSet.has(item.slug);
       const unsupported = isUnsupportedAgentModel(item.id);
       if (unsupported) continue;
       const cpPolicyBlocked = cpRow?.policyState === "blocked";
+      const isPolicyBlocked = blockedSet.has(item.id.toLowerCase()) || blockedSlugSet.has(item.slug);
       const accessMode: ModelAccessMode = params.vipPolicy
         ? getModelAccessMode(item.id, item.group.id, params.vipPolicy, params.disabledModels)
-        : isDisabled || cpPolicyBlocked || blockedSet.has(item.id.toLowerCase())
+        : isDisabled || cpPolicyBlocked || isPolicyBlocked
         ? "blocked"
         : cpRow?.policyState === "vip"
         ? "vip"
         : "auto";
-      const isBlocked = unsupported || cpPolicyBlocked || blockedSet.has(item.id.toLowerCase()) || accessMode !== "auto";
+      const isBlocked = unsupported || cpPolicyBlocked || isPolicyBlocked || accessMode !== "auto";
       const cpQuarantined = Boolean(cpRow?.quarantined) || Boolean(cpRow?.quarantineReason);
       const quarantined = Boolean(qEntry) || cpQuarantined;
       const quarantineReason = cpRow?.quarantineReason || qEntry?.reason;
@@ -686,6 +920,7 @@ export function buildModelRankingSnapshot(params: {
       rows.push({
         rank: 0,
         model: item.id,
+        canonicalKey: item.canonicalKey,
         group: item.group.id,
         platform: item.group.platformKey,
         isFree: free,
@@ -706,6 +941,7 @@ export function buildModelRankingSnapshot(params: {
         adoptionScore: scored.adoptionScore,
         speedScore: scored.speedScore,
         online: effectiveOnline,
+        probeStatus: probe?.status ?? null,
         pingLatencyMs: typeof probe?.latency === "number" ? probe.latency : (cpRow?.latencyMs ?? qBench?.latencyMs ?? null),
         pingError: probe?.errorMsg || (!qBench?.online ? qBench?.errorMsg : undefined),
         calls: usage?.calls ?? cpRow?.calls ?? 0,
@@ -717,12 +953,26 @@ export function buildModelRankingSnapshot(params: {
       });
     }
 
+    const rowPriorityBand = (r: RankedGatewayModel): number => {
+      if (r.isDisabled) return 6;
+      if (r.accessMode === "blocked") return 5;
+      const isPinnedEligible =
+        Boolean(pinnedSlug) &&
+        extractNormalizedModelSlug(r.model) === pinnedSlug &&
+        !r.autoAssignBlocked &&
+        r.online !== false &&
+        !r.quarantined;
+      if (isPinnedEligible) return 0;
+      if (r.eligibleForAuto) return 1;
+      if (r.accessMode === "vip" && !r.quarantined && r.online !== false) return 2;
+      if (!r.quarantined && r.online !== false) return 3;
+      return 4;
+    };
+
     rows.sort((a, b) => {
-      if (a.isDisabled !== b.isDisabled) return a.isDisabled ? 1 : -1;
-      const aBlocked = a.accessMode === "blocked";
-      const bBlocked = b.accessMode === "blocked";
-      if (aBlocked !== bBlocked) return aBlocked ? 1 : -1;
-      if ((a.online === false) !== (b.online === false)) return a.online === false ? 1 : -1;
+      const bandA = rowPriorityBand(a);
+      const bandB = rowPriorityBand(b);
+      if (bandA !== bandB) return bandA - bandB;
       const aEvaluated = a.toolCallOk === true;
       const bEvaluated = b.toolCallOk === true;
       if (aEvaluated !== bEvaluated) return aEvaluated ? -1 : 1;
@@ -746,10 +996,22 @@ export function buildModelRankingSnapshot(params: {
     if (t === tier) selectedRows = ranked;
 
     const pinnedModel = policy.tierPins[t];
-    const pinnedRow = pinnedModel
-      ? ranked.find((r) => r.model === pinnedModel && !r.isDisabled && !r.autoAssignBlocked && r.online !== false)
+    const pinnedSlug = pinnedModel ? extractNormalizedModelSlug(pinnedModel) : "";
+    const pinnedRow = pinnedSlug
+      ? ranked.find(
+          (r) =>
+            extractNormalizedModelSlug(r.model) === pinnedSlug &&
+            !r.isDisabled &&
+            !r.autoAssignBlocked &&
+            !r.quarantined &&
+            r.online !== false
+        )
       : undefined;
-    const winner = pinnedRow || ranked.find((r) => r.eligibleForAuto) || ranked.find((r) => !r.isDisabled && !r.autoAssignBlocked && r.online !== false) || null;
+    const winner =
+      pinnedRow ||
+      ranked.find((r) => r.eligibleForAuto) ||
+      ranked.find((r) => !r.isDisabled && !r.autoAssignBlocked && !r.quarantined && r.online !== false) ||
+      null;
 
     bestByTier[t] = winner
       ? {

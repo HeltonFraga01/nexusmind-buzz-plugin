@@ -9,7 +9,10 @@ import {
   isUnsupportedAgentModel,
 } from "./services/smart-router";
 import {
+  buildCanonicalModelKey,
   buildModelRankingSnapshot,
+  canonicalizeModelId,
+  extractNormalizedModelSlug,
   loadGatewayUsageByModel,
   loadSavedRoutingPolicy,
   persistModelRankingSnapshot,
@@ -401,7 +404,10 @@ export {
   applyBestModelToAgent,
   createNexusMindDecisionProvider,
   scoreModelForTier,
+  buildCanonicalModelKey,
   buildModelRankingSnapshot,
+  canonicalizeModelId,
+  extractNormalizedModelSlug,
   loadGatewayUsageByModel,
   persistModelRankingSnapshot,
   NEXUSMIND_THEME_CSS,

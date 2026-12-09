@@ -22,6 +22,7 @@ import {
   type RoutingPolicy,
   type RoutingStrategy,
   buildModelRankingSnapshot,
+  extractNormalizedModelSlug,
   inferCanonicalGroupForModel,
   loadGatewayUsageByModel,
   loadSavedRoutingPolicy,
@@ -845,15 +846,18 @@ ${ICON_ACTION_CSS}
   min-width: 0;
 }
 
+.rt-winner-agent-label {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  white-space: nowrap;
+}
+
 .rt-winner-agent-brand {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  border: 1px solid var(--nm-border);
-  background: var(--nm-inset);
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
 }
 
@@ -879,14 +883,19 @@ ${ICON_ACTION_CSS}
   font-variant-numeric: tabular-nums;
 }
 
-.rt-table col.rt-col-rank { width: 30px; }
+.rt-table col.rt-col-rank { width: 32px; }
 .rt-table col.rt-col-model { width: auto; }
-.rt-table col.rt-col-score { width: 52px; }
+.rt-table col.rt-col-score { width: 56px; }
 .rt-table col.rt-col-lat { width: 96px; }
-.rt-table col.rt-col-calls { width: 72px; }
-.rt-table col.rt-col-cost { width: 76px; }
-.rt-table col.rt-col-mode { width: 100px; }
-.rt-table col.rt-col-actions { width: 96px; }
+.rt-table col.rt-col-calls { width: 78px; }
+.rt-table col.rt-col-cost { width: 102px; }
+.rt-table col.rt-col-mode { width: 112px; }
+.rt-table col.rt-col-actions { width: 114px; }
+
+.rt-table td[data-col="mode"],
+.rt-table td[data-col="actions"] {
+  overflow: visible;
+}
 
 .rt-table thead tr {
   border-bottom: 1px solid var(--nm-border);
@@ -1056,6 +1065,38 @@ ${ICON_ACTION_CSS}
 }
 
 .rt-mini-tag[data-tone="accent"] {
+  border-color: var(--nm-primary-border);
+  background: var(--nm-primary-soft);
+  color: var(--nm-primary-text);
+}
+
+.rt-test-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-surface);
+  color: var(--nm-fg-secondary);
+  white-space: nowrap;
+}
+
+.rt-test-badge[data-tone="ok"] {
+  border-color: var(--nm-ok-border);
+  background: var(--nm-ok-soft);
+  color: var(--nm-ok);
+}
+
+.rt-test-badge[data-tone="danger"] {
+  border-color: var(--nm-danger-border);
+  background: var(--nm-danger-soft);
+  color: var(--nm-danger);
+}
+
+.rt-test-badge[data-tone="info"] {
   border-color: var(--nm-primary-border);
   background: var(--nm-primary-soft);
   color: var(--nm-primary-text);
@@ -1478,25 +1519,56 @@ export function createModelRankingTabComponent(
       };
     }, [snapshot.models, groups]);
 
+    // T206: âncora de ordem e retenção de linhas testadas na sessão para evitar desaparecimento ao testar
+    const [sessionTestedSlugs, setSessionTestedSlugs] = React.useState<Record<string, true>>({});
+    const anchoredOrderRef = React.useRef<string[] | null>(null);
+
+    React.useEffect(() => {
+      anchoredOrderRef.current = null;
+    }, [selectedTier, selectedProvider, sortKey, sortDir, searchFilter, onlyAutoEligible, policy.forceFree]);
+
     const filteredRows: RankedGatewayModel[] = React.useMemo(() => {
       const q = searchFilter.trim().toLowerCase();
       return snapshot.models.filter((r) => {
         if (r.isDisabled) return false;
         if (selectedProvider !== "all" && r.group !== selectedProvider) return false;
         if (policy.forceFree && !r.isFree) return false;
-        if (onlyAutoEligible && !r.eligibleForAuto) return false;
+        const slug = extractNormalizedModelSlug(r.model);
+        const keepTested = Boolean(sessionTestedSlugs[slug]);
+        if (onlyAutoEligible && !r.eligibleForAuto && !keepTested) return false;
         if (q) {
           const clean = sanitizeDisplayModelName(r.model).toLowerCase();
           if (!r.model.toLowerCase().includes(q) && !clean.includes(q)) return false;
         }
         return true;
       });
-    }, [snapshot.models, selectedProvider, policy.forceFree, onlyAutoEligible, searchFilter]);
+    }, [snapshot.models, selectedProvider, policy.forceFree, onlyAutoEligible, searchFilter, sessionTestedSlugs]);
 
-    const sortedRows = React.useMemo(
-      () => sortRankedModels(filteredRows, sortKey, sortDir),
-      [filteredRows, sortKey, sortDir]
-    );
+    const sortedRows = React.useMemo(() => {
+      const base = sortRankedModels(filteredRows, sortKey, sortDir);
+      if (sortKey === "rank" && Array.isArray(anchoredOrderRef.current) && anchoredOrderRef.current.length > 0) {
+        const idxMap = new Map<string, number>();
+        anchoredOrderRef.current.forEach((k, i) => idxMap.set(k, i));
+        return [...base].sort((a, b) => {
+          const ka = a.canonicalKey || extractNormalizedModelSlug(a.model);
+          const kb = b.canonicalKey || extractNormalizedModelSlug(b.model);
+          const ia = idxMap.has(ka) ? idxMap.get(ka)! : Number.MAX_SAFE_INTEGER;
+          const ib = idxMap.has(kb) ? idxMap.get(kb)! : Number.MAX_SAFE_INTEGER;
+          if (ia !== ib) return ia - ib;
+          return (a.rank ?? 0) - (b.rank ?? 0);
+        });
+      }
+      return base;
+    }, [filteredRows, sortKey, sortDir]);
+
+    const handleTestRow = async (row: RankedGatewayModel) => {
+      if (sortKey === "rank" && !anchoredOrderRef.current) {
+        anchoredOrderRef.current = sortedRows.map((r) => r.canonicalKey || extractNormalizedModelSlug(r.model));
+      }
+      const slug = extractNormalizedModelSlug(row.model);
+      setSessionTestedSlugs((prev: Record<string, true>) => (prev[slug] ? prev : { ...prev, [slug]: true }));
+      await onTestSingleModel(row.model);
+    };
 
     const paged = React.useMemo(
       () => paginateRankedModels(sortedRows, currentPage, pageSize),
@@ -1510,6 +1582,7 @@ export function createModelRankingTabComponent(
     }, [currentPage, paged.totalPages]);
 
     const handleSortColumn = (key: RankingSortKey) => {
+      anchoredOrderRef.current = null;
       if (sortKey === key) {
         setSortDir((prev: RankingSortDir) => (prev === "asc" ? "desc" : "asc"));
       } else {
@@ -1629,7 +1702,16 @@ export function createModelRankingTabComponent(
     // Fallback imediato dos gráficos a partir do ranking em memória quando ainda não há controlPlane
     const topChartModels = React.useMemo(() => {
       if (cpModels.length > 0) {
-        return cpModels.slice(0, 8).map((m) => ({
+        const dedupedCp: any[] = [];
+        const seenSlugs = new Set<string>();
+        for (const m of cpModels) {
+          const slug = extractNormalizedModelSlug(String(m?.model || ""));
+          if (!slug || seenSlugs.has(slug)) continue;
+          seenSlugs.add(slug);
+          dedupedCp.push(m);
+          if (dedupedCp.length >= 8) break;
+        }
+        return dedupedCp.map((m) => ({
           model: String(m.model || ""),
           displayName: sanitizeDisplayModelName(String(m.model || "")),
           provider: String(m.provider || ""),
@@ -1710,7 +1792,7 @@ export function createModelRankingTabComponent(
       cpStatus === "live" ? "Ao vivo" : cpStatus === "stale" ? "Em cache" : "Atualizando";
     const ageTone = cpStatus === "live" ? "ok" : cpStatus === "stale" ? "warn" : "neutral";
 
-    const renderSortHeader = (label: string, key: RankingSortKey, align?: "right") => {
+    const renderSortHeader = (label: string, key: RankingSortKey, align?: "right", tooltip?: string) => {
       const active = sortKey === key;
       const ariaSort = active ? (sortDir === "asc" ? "ascending" : "descending") : "none";
       const arrow = active ? (sortDir === "asc" ? "↑" : "↓") : "";
@@ -1729,7 +1811,7 @@ export function createModelRankingTabComponent(
             className: "rt-sort-btn",
             "data-active": active ? "true" : "false",
             onClick: () => handleSortColumn(key),
-            title: `Ordenar por ${label}`,
+            title: tooltip || `Ordenar por ${label}`,
           },
           h("span", null, label),
           arrow ? h("span", { "aria-hidden": "true" }, arrow) : null
@@ -1802,7 +1884,7 @@ export function createModelRankingTabComponent(
                 val: hasDecisionApi ? "Decision API" : "Eval-First",
                 sub: policy.forceFree
                   ? "Modo :free ativo"
-                  : `Auto #1: ${controlPlane?.bestByTier?.geral ? sanitizeDisplayModelName(String(controlPlane.bestByTier.geral)) : "—"}`,
+                  : `Auto #1: ${activeWinner ? sanitizeDisplayModelName(activeWinner.model) : (controlPlane?.bestByTier?.geral ? sanitizeDisplayModelName(String(controlPlane.bestByTier.geral)) : "—")}`,
                 tone: "neutral",
               },
             ].map((k) =>
@@ -2314,19 +2396,20 @@ export function createModelRankingTabComponent(
               h(
                 "div",
                 { className: "rt-winner-agent-wrap" },
+                h("span", { className: "rt-winner-agent-label" }, "Agente:"),
                 h(
                   "span",
                   {
                     className: "rt-winner-agent-brand",
                     "data-selected-agent-model-icon": "true",
                     title: selectedAgentModel
-                      ? `Modelo atual: ${selectedAgentModel}`
-                      : "Modelo padrão",
+                      ? `Modelo atual do agente: ${selectedAgentModel}`
+                      : "Modelo padrão do agente",
                   },
                   renderBrandIcon(React, {
                     model: selectedAgentModel || undefined,
                     groupId: selectedAgentProvider || undefined,
-                    size: 16,
+                    size: 15,
                     hostIcons,
                   })
                 ),
@@ -2389,7 +2472,7 @@ export function createModelRankingTabComponent(
               renderSortHeader("Modelo", "model"),
               renderSortHeader("Nota", "score", "right"),
               renderSortHeader("Latência p50", "latency", "right"),
-              renderSortHeader("Chamadas", "calls", "right"),
+              renderSortHeader("Chamadas", "calls", "right", "Chamadas nos últimos 30 dias (alinhado à Visão geral)"),
               renderSortHeader("Custo", "cost", "right"),
               h("th", { key: "mode" }, "Modo"),
               h("th", { key: "actions", "data-align": "right" }, "Ações")
@@ -2435,6 +2518,11 @@ export function createModelRankingTabComponent(
                     : "Sem teste";
                   const groupShort = formatProviderDisplayName(row.group);
                   const latMs = resolveRowLatencyMs(row);
+                  const rowSlug = extractNormalizedModelSlug(row.model);
+                  const rowProbe =
+                    modelTests[row.model] ||
+                    Object.entries(modelTests || {}).find(([k]) => extractNormalizedModelSlug(k) === rowSlug)?.[1] ||
+                    null;
                   const costLabel = fmtCost(row.avgCostUsd, {
                     isFree: row.isFree,
                     estimatedProbeUsd: qualityBench?.[row.model]?.estimatedCostUsd ?? null,
@@ -2551,7 +2639,30 @@ export function createModelRankingTabComponent(
                               },
                               h("span", { className: "nm-led", "data-tone": ledTone === "idle" ? undefined : ledTone }),
                               healthLabel
-                            )
+                            ),
+                            rowProbe?.status === "testing" &&
+                              h(
+                                "span",
+                                { className: "rt-test-badge", "data-tone": "info", "data-row-test-status": "testing" },
+                                "Testando..."
+                              ),
+                            rowProbe?.status === "ok" &&
+                              h(
+                                "span",
+                                { className: "rt-test-badge", "data-tone": "ok", "data-row-test-status": "ok" },
+                                typeof rowProbe.latency === "number" ? `Teste OK (${fmtMs(rowProbe.latency)})` : "Teste OK"
+                              ),
+                            rowProbe?.status === "error" &&
+                              h(
+                                "span",
+                                {
+                                  className: "rt-test-badge",
+                                  "data-tone": "danger",
+                                  "data-row-test-status": "error",
+                                  title: rowProbe.errorMsg || "Falha no teste de saúde",
+                                },
+                                "Falha no teste"
+                              )
                           )
                         )
                       )
@@ -2599,8 +2710,9 @@ export function createModelRankingTabComponent(
                           kind: "test",
                           "aria-label": `Testar ${cleanName}`,
                           title: "Testar latência e resposta HTTP 200",
+                          busy: rowProbe?.status === "testing",
                           hostUI,
-                          onClick: () => void onTestSingleModel(row.model),
+                          onClick: () => void handleTestRow(row),
                           dataAttrs: { "data-row-action": "test", "data-model": row.model },
                         }),
                         renderIconAction(React, {
