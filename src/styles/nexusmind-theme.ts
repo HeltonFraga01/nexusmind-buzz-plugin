@@ -113,50 +113,91 @@ export const NEXUSMIND_THEME_CSS = `
   gap: var(--nm-gutter);
 }
 
-.nm-shell-header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--nm-space-2);
-  padding-bottom: var(--nm-gutter);
-  border-bottom: 1px solid var(--nm-border);
-}
-
-.nm-shell-header-row {
+.nm-shell-header,
+.nm-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: var(--nm-gutter);
+  flex-wrap: wrap;
   min-width: 0;
 }
 
+.nm-brand,
 .nm-shell-title-group {
   display: flex;
   align-items: center;
-  gap: var(--nm-space-2);
+  gap: 10px;
+  margin-right: auto;
   min-width: 0;
   flex-wrap: wrap;
 }
 
-.nm-shell-title {
-  font-size: 15px;
+.nm-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--nm-primary);
+  color: var(--nm-primary-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-weight: 700;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.nm-shell-title {
+  font-size: 17px;
+  font-weight: 600;
   margin: 0;
   color: var(--nm-fg);
-  letter-spacing: -0.015em;
+  letter-spacing: -0.01em;
   line-height: 1.25;
+  white-space: nowrap;
 }
 
-.nm-shell-nav-wrap {
-  display: flex;
+.nm-health-pill {
+  display: inline-flex;
   align-items: center;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--nm-fg-secondary);
+  padding: 3px 9px 3px 7px;
+  border-radius: var(--nm-radius-pill);
+  background: var(--nm-surface);
+  white-space: nowrap;
 }
 
-.nm-shell-nav-wrap::-webkit-scrollbar {
-  display: none;
+.nm-led {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--nm-radius-pill);
+  background: var(--nm-muted);
+  flex-shrink: 0;
+}
+
+.nm-led[data-tone="ok"] {
+  background: var(--nm-ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nm-ok) 22%, transparent);
+}
+
+.nm-led[data-tone="warn"] {
+  background: var(--nm-warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nm-warn) 22%, transparent);
+}
+
+.nm-led[data-tone="danger"] {
+  background: var(--nm-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nm-danger) 22%, transparent);
+}
+
+.nm-account {
+  font-size: 13px;
+  color: var(--nm-fg-secondary);
+  white-space: nowrap;
 }
 
 .nm-shell-actions {
@@ -165,6 +206,116 @@ export const NEXUSMIND_THEME_CSS = `
   gap: var(--nm-space-2);
   flex-wrap: wrap;
   min-width: 0;
+}
+
+/* Navegação v3: 6 abas curtas numa linha, rolagem horizontal se faltar espaço */
+.nm-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--nm-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+}
+
+.nm-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.nm-tab {
+  border: 0;
+  background: none;
+  padding: 9px 12px 11px;
+  color: var(--nm-fg-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: color 0.12s ease;
+}
+
+.nm-tab:hover {
+  color: var(--nm-fg);
+}
+
+.nm-tab[aria-selected="true"] {
+  color: var(--nm-fg);
+  font-weight: 600;
+}
+
+.nm-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--nm-primary);
+}
+
+.nm-tab:focus-visible {
+  outline: 2px solid var(--nm-primary);
+  outline-offset: 2px;
+}
+
+.nm-tab-count {
+  color: var(--nm-muted);
+  font-weight: 400;
+  margin-left: 2px;
+  font-size: 12.5px;
+}
+
+.nm-shell-nav-wrap {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nm-border);
+}
+
+.nm-shell-nav-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.nm-status-banner {
+  padding: 8px 12px;
+  border-radius: var(--nm-radius-control);
+  border: 1px solid var(--nm-border);
+  background: var(--nm-surface);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--nm-fg-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nm-space-2);
+}
+
+.nm-status-banner[data-tone="ok"] {
+  border-color: var(--nm-ok-border);
+  color: var(--nm-ok);
+}
+
+.nm-status-banner[data-tone="danger"] {
+  border-color: var(--nm-danger-border);
+  color: var(--nm-danger);
+}
+
+.nm-routing-subnav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nm-space-2);
 }
 
 .nm-shell-body {
@@ -257,10 +408,8 @@ export const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-kpi-label {
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--nm-muted);
 }
 
@@ -389,9 +538,7 @@ export const NEXUSMIND_THEME_CSS = `
 
 .nm-data-age-state {
   font-weight: 600;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 11px;
 }
 
 .nm-data-age[data-state="live"] .nm-data-age-state {
@@ -427,7 +574,6 @@ export const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-metric-chip-val {
-  font-family: var(--nm-font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--nm-fg);
@@ -542,7 +688,6 @@ export const NEXUSMIND_THEME_CSS = `
 
 .nm-bar-list-val {
   color: var(--nm-fg-secondary);
-  font-family: var(--nm-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
   font-weight: 600;
@@ -740,11 +885,10 @@ export const NEXUSMIND_THEME_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: var(--nm-radius-pill);
-  font-size: 10.5px;
-  font-weight: 600;
-  font-family: var(--nm-font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   border: 1px solid var(--nm-border);
   background: var(--nm-surface);
@@ -810,10 +954,8 @@ export const NEXUSMIND_THEME_CSS = `
 .nm-table th {
   text-align: left;
   padding: 9px 12px;
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--nm-muted);
   border-bottom: 1px solid var(--nm-border);
 }

@@ -5,7 +5,23 @@ export {
   type HostUIRegistry,
   type HostUITabItem,
 } from "./host-ui";
-export { renderAppShell, type AppShellProps, type AppShellTab } from "./AppShell";
+export {
+  renderAppShell,
+  deriveGatewayHealth,
+  renderGatewayHealthPill,
+  type AppShellProps,
+  type AppShellTab,
+  type GatewayHealthState,
+  type GatewayHealthInfo,
+  type DeriveGatewayHealthInput,
+} from "./AppShell";
+export {
+  NEXUSMIND_RECHARGE_URL,
+  DEFAULT_WORKSPACE_SECTION,
+  formatUsdPtBr,
+  buildV3ShellTabs,
+  type WorkspaceSection,
+} from "./shell-v3";
 export {
   renderDataAge,
   formatRelativeAge,
