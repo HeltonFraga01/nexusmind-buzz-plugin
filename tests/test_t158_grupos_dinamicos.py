@@ -145,12 +145,14 @@ class TestT158GruposDinamicosSync(unittest.TestCase):
             self.assertIn("GEMINI_API_KEY: fixture-gemini-token", secrets_txt)
             self.assertEqual(stat.S_IMODE(os.stat(goose_secrets_path).st_mode), 0o600)
 
-            pi_models = json.loads(pi_models_path.read_text(encoding="utf-8"))
-            gem_pi = pi_models["providers"]["nexusmind_gemini"]
-            self.assertEqual(gem_pi["api"], "openai-compatible")
+            pi_catalog_path = root / "pi" / "packages" / "nexusmind" / "catalog.json"
+            self.assertTrue(pi_catalog_path.exists())
+            pi_catalog = json.loads(pi_catalog_path.read_text(encoding="utf-8"))
+            gem_pi = next(p for p in pi_catalog["providers"] if p["id"] == "nexusmind_gemini")
+            self.assertEqual(gem_pi["api"], "openai-completions")
             self.assertEqual(gem_pi["baseUrl"], "http://fixture.local/v1")
             self.assertEqual(
-                sorted(gem_pi["models"].keys()),
+                sorted(m["id"] for m in gem_pi["models"]),
                 ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"],
             )
 

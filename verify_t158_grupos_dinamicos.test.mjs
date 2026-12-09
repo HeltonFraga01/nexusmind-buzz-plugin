@@ -109,7 +109,7 @@ test("T158: fixture com 5 grupos da conta gera 5 grupos dinamicos incluindo Gemi
   assert.equal(gemini.activeKeyName, "Gemini");
   assert.equal(gemini.defaultKey, "sk-gemini-fixture");
   assert.equal(gemini.engine, "openai");
-  assert.equal(gemini.piApi, "openai-compatible");
+  assert.equal(gemini.piApi, "openai-completions");
   assert.equal(gemini.apiKeyEnv, "GEMINI_API_KEY");
   assert.ok(gemini.baseUrl.endsWith("/v1"), `baseUrl deve terminar em /v1, obtido: ${gemini.baseUrl}`);
   assert.ok(gemini.nativeBaseUrl && gemini.nativeBaseUrl.endsWith("/v1beta"), "nativeBaseUrl deve expor /v1beta");
@@ -245,7 +245,7 @@ test("T158: buildDynamicSyncProviders gera spec do nexusmind_gemini e inferCanon
   const specs = buildDynamicSyncProviders(groups);
   assert.ok(specs.nexusmind_gemini, "Deve gerar spec para nexusmind_gemini");
   assert.equal(specs.nexusmind_gemini.engine, "openai");
-  assert.equal(specs.nexusmind_gemini.pi_api, "openai-compatible");
+  assert.equal(specs.nexusmind_gemini.pi_api, "openai-completions");
   assert.equal(specs.nexusmind_gemini.api_key_env, "GEMINI_API_KEY");
   assert.ok(specs.nexusmind_gemini.base_url.endsWith("/v1"));
 
