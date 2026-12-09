@@ -83,7 +83,10 @@ test("T167: mapeamento de marcas (OpenAI, Claude, Gemini, Grok, DeepSeek, GLM, K
   assert.equal(resolveBrandFromModelOrPlatform({ model: "minimax-m2.5" }), "minimax");
   assert.equal(resolveBrandFromModelOrPlatform({ model: "qwen3-coder" }), "qwen");
   assert.equal(resolveBrandFromModelOrPlatform({ model: "mistral-large-2" }), "mistral");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "codestral-latest" }), "mistral");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "magistral-medium" }), "mistral");
   assert.equal(resolveBrandFromModelOrPlatform({ model: "meta-llama/llama-4" }), "llama");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "gemma-3-27b" }), "google");
   assert.equal(resolveBrandFromModelOrPlatform({ groupId: "nexusmind_antigravity" }), "antigravity");
   assert.equal(resolveBrandFromModelOrPlatform({ model: "modelo-desconhecido-xyz" }), "unknown");
 });
@@ -97,10 +100,14 @@ test("T167: probe de icones do host e renderBrandIcon usa componente do host ou 
   const hostNode = renderBrandIcon(React, { model: "claude-sonnet-4-6", hostIcons, size: 16 });
   assert.equal(hostNode.props["data-host-icon"], "true");
 
-  const fallbackNode = renderBrandIcon(React, { model: "gemini-2.5-flash", hostIcons, size: 16 });
-  assert.equal(fallbackNode.props["data-host-icon"], "false");
-  assert.equal(fallbackNode.props["data-official-artwork"], "false");
-  assert.equal(fallbackNode.props["data-brand"], "gemini");
+  const geminiNode = renderBrandIcon(React, { model: "gemini-2.5-flash", hostIcons, size: 16 });
+  assert.equal(geminiNode.props["data-host-icon"], "false");
+  assert.equal(geminiNode.props["data-official-artwork"], "true");
+  assert.equal(geminiNode.props["data-brand"], "gemini");
+
+  const unknownNode = renderBrandIcon(React, { model: "modelo-desconhecido-xyz", hostIcons, size: 16 });
+  assert.equal(unknownNode.props["data-official-artwork"], "false");
+  assert.equal(unknownNode.props["data-brand"], "unknown");
 });
 
 test("T167: IconAction usa host IconButton/Tooltip quando disponivel e fallback acessivel >= 28px", () => {
@@ -271,28 +278,58 @@ test("T167b: artworks oficiais do Buzz (HarnessLogos.tsx + claude.png + kimi.png
   }
 });
 
-test("T167b: marcas sem arquivo oficial renderizam monograma neutro sem <path>", () => {
+test("T167c: artworks oficiais do lobe-icons (Gemini, NVIDIA, Mistral, Meta/Llama, Qwen, MiniMax, Antigravity, Google) encaixadas fielmente", () => {
   const React = createFakeReact();
-  const unported = ["gemini", "nvidia", "minimax", "qwen", "mistral", "llama", "antigravity", "unknown"];
-  for (const brand of unported) {
-    assert.equal(OFFICIAL_ARTWORK[brand], undefined, `${brand} não deve ter artwork desenhada à mão`);
-    const node = renderBrandIcon(React, { brand, size: 20 });
-    assert.equal(node.props["data-official-artwork"], "false");
-    assert.equal(node.props.title, BRAND_DISPLAY_NAMES[brand]);
-    assert.equal(node.props["aria-label"], BRAND_DISPLAY_NAMES[brand]);
-    assert.equal(collectNodes(node, (n) => n.type === "path").length, 0, `${brand} não deve renderizar <path>`);
-    assert.equal(collectNodes(node, (n) => n.type === "svg").length, 0, `${brand} não deve renderizar <svg>`);
-    assert.equal(collectNodes(node, (n) => n.props?.["data-monogram"] === "true").length, 1);
+  const lobehubDir = "/Users/heltonfraga/.buzz/PLANS/nexusmind-v3/marcas/lobehub";
+  const expectedLobehub = {
+    gemini: ["gemini.svg", "M20.616 10.835a14.147 14.147"],
+    google: ["google-color.svg", "M23 12.245c0-.905-.075-1.565-.236-2.25"],
+    nvidia: ["nvidia.svg", "M10.212 8.976V7.62c.127-.01"],
+    mistral: ["mistral.svg", "M3.428 3.4h3.429v3.428h3.429"],
+    llama: ["meta.svg", "M6.897 4c1.915 0 3.516.932 5.43 3.376"],
+    qwen: ["qwen.svg", "M19.713 2.825h-5.907c0-.251"],
+    minimax: ["minimax.svg", "M16.278 2c1.156 0 2.093.927 2.093 2.07"],
+    antigravity: ["antigravity.svg", "M21.751 22.607c1.34 1.005 3.35.335"],
+  };
+
+  for (const [brand, [file, slice]] of Object.entries(expectedLobehub)) {
+    const svgSrc = fs.readFileSync(path.join(lobehubDir, file), "utf8");
+    assert.ok(svgSrc.includes(slice), `Fatia oficial ausente em ${file} para ${brand}`);
+    assert.equal(typeof OFFICIAL_ARTWORK[brand], "function", `OFFICIAL_ARTWORK deve conter ${brand}`);
+    const node = renderBrandIcon(React, { brand, size: 24 });
+    assert.equal(node.props["data-official-artwork"], "true");
+    assert.equal(collectNodes(node, (n) => n.props?.["data-monogram"] === "true").length, 0, `${brand} não deve cair no monograma`);
+    const paths = collectNodes(node, (n) => n.type === "path");
+    assert.ok(paths.length >= 1, `${brand} deve renderizar <path> oficial`);
+    const joinedD = paths.map((p) => String(p.props?.d || "")).join(" ");
+    assert.ok(joinedD.includes(slice), `${brand} deve conter exatamente a geometria oficial de ${file}`);
   }
 });
 
-test("T167b: NOTICE.md existe com proveniencia e ModelsTab sem comentario obsoleto", () => {
+test("T167b/T167c: apenas unknown (provedor realmente desconhecido) renderiza monograma neutro sem <path>", () => {
+  const React = createFakeReact();
+  const node = renderBrandIcon(React, { brand: "unknown", size: 20 });
+  assert.equal(node.props["data-official-artwork"], "false");
+  assert.equal(node.props.title, BRAND_DISPLAY_NAMES.unknown);
+  assert.equal(node.props["aria-label"], BRAND_DISPLAY_NAMES.unknown);
+  assert.equal(collectNodes(node, (n) => n.type === "path").length, 0, "unknown não deve renderizar <path>");
+  assert.equal(collectNodes(node, (n) => n.type === "svg").length, 0, "unknown não deve renderizar <svg>");
+  assert.equal(collectNodes(node, (n) => n.props?.["data-monogram"] === "true").length, 1);
+});
+
+test("T167b/T167c: NOTICE.md existe com proveniencia buzz-app e lobe-icons e ModelsTab sem comentario obsoleto", () => {
   const notice = fs.readFileSync(path.resolve("NOTICE.md"), "utf8");
   assert.match(notice, /block\/buzz-app/);
   assert.match(notice, /Apache-2\.0/);
   assert.match(notice, /1ee78872a/);
+  assert.match(notice, /lobehub\/lobe-icons/);
+  assert.match(notice, /@lobehub\/icons-static-svg@1\.107\.0/);
+  assert.match(notice, /Copyright \(c\) 2023 LobeHub/);
   for (const brandName of ["Goose", "Pi", "Claude", "OpenAI", "DeepSeek", "Grok", "GLM", "Kimi"]) {
     assert.ok(notice.includes(brandName), `NOTICE.md deve citar ${brandName}`);
+  }
+  for (const svgFile of ["gemini.svg", "google-color.svg", "nvidia.svg", "mistral.svg", "meta.svg", "qwen.svg", "minimax.svg", "antigravity.svg"]) {
+    assert.ok(notice.includes(svgFile), `NOTICE.md deve citar ${svgFile}`);
   }
   const modelsTabSrc = fs.readFileSync(path.resolve("src/views/ModelsTab.tsx"), "utf8");
   assert.doesNotMatch(modelsTabSrc, /menu\s*"…"/);
