@@ -8010,6 +8010,291 @@ function renderDataAge(React, props) {
     h("span", { className: "nm-num" }, ageNode)
   );
 }
+let trendAreaGradSeq = 0;
+function nextTrendGradientId(reactId) {
+  trendAreaGradSeq += 1;
+  const clean = String(reactId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  return clean ? `nm-trend-grad-${clean}-${trendAreaGradSeq}` : `nm-trend-grad-${trendAreaGradSeq}`;
+}
+function resolveToneAccent(tone) {
+  if (tone === "ok") return "var(--nm-ok)";
+  if (tone === "warn") return "var(--nm-warn)";
+  if (tone === "danger") return "var(--nm-danger)";
+  if (tone === "info") return "var(--nm-info)";
+  return "var(--ov-accent, var(--affordance-accent-prominent, var(--nm-primary, AccentColor)))";
+}
+function createTrendAreaChartComponent(React) {
+  const h = React.createElement;
+  return function TrendAreaChart(props) {
+    var _a, _b;
+    const rawReactId = typeof React.useId === "function" ? React.useId() : "";
+    const gradientId = typeof React.useMemo === "function" ? React.useMemo(() => nextTrendGradientId(rawReactId), []) : nextTrendGradientId(rawReactId);
+    const [hoveredIdx, setHoveredIdx] = React.useState(null);
+    const clean = (props.points || []).filter(
+      (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
+    );
+    if (clean.length === 0) {
+      return h(
+        "div",
+        {
+          className: "ov-chart-empty",
+          ...props.wrapperAttr || {}
+        },
+        props.emptyLabel || "Sem série temporal disponível para o período."
+      );
+    }
+    const width = Math.max(160, props.width ?? 680);
+    const height = Math.max(80, props.height ?? 160);
+    const padLeft = 6;
+    const padRight = 6;
+    const padTop = 18;
+    const padBottom = 18;
+    const innerW = width - padLeft - padRight;
+    const innerH = height - padTop - padBottom;
+    const accent = props.accentColor || resolveToneAccent(props.tone);
+    const panelBg = props.panelBgColor || "var(--ov-bg-panel, var(--nm-card-bg, var(--bg-panel, Canvas)))";
+    const gridColor = props.gridColor || "var(--ov-border, var(--nm-border, var(--border-primary)))";
+    const mutedColor = props.mutedColor || "var(--ov-fg-ter, var(--nm-muted, var(--text-tertiary)))";
+    const borderStrong = props.borderStrongColor || "var(--ov-border-strong, var(--nm-border-strong, var(--border-prominent)))";
+    const surfaceInset = props.surfaceInsetColor || "var(--ov-surface-inset, var(--nm-surface-inset, var(--surface-inset, Canvas)))";
+    const values = clean.map((p) => p.value);
+    const avgVal = typeof props.avgValue === "number" && Number.isFinite(props.avgValue) && props.avgValue > 0 ? props.avgValue : null;
+    const maxVal = Math.max(...values, avgVal ?? 0, 0.01);
+    const coords = clean.map((pt, idx) => {
+      const x = clean.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (clean.length - 1) * innerW;
+      const y = padTop + innerH - pt.value / maxVal * innerH;
+      return { x, y, pt };
+    });
+    const lastPt = coords[coords.length - 1];
+    const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
+    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
+    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
+    const tailTo = hasPartialTail ? lastPt : null;
+    const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
+    const baseY = (padTop + innerH).toFixed(1);
+    const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
+    const avgY = avgVal !== null ? padTop + innerH - avgVal / maxVal * innerH : null;
+    const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
+    const firstLabel = ((_a = clean[0]) == null ? void 0 : _a.label) || "";
+    const midLabel = clean.length >= 3 ? ((_b = clean[Math.floor(clean.length / 2)]) == null ? void 0 : _b.label) || "" : "";
+    const lastLabel = (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? "hoje, parcial" : (lastPt == null ? void 0 : lastPt.pt.label) || "";
+    const hitW = clean.length > 1 ? innerW / (clean.length - 1) : innerW;
+    return h(
+      "div",
+      {
+        className: "ov-chart-wrap",
+        style: { position: "relative", width: "100%", minWidth: 0 },
+        onMouseLeave: () => setHoveredIdx(null),
+        ...props.wrapperAttr || {}
+      },
+      activeCoord && h(
+        "div",
+        {
+          className: "ov-chart-tooltip",
+          "data-chart-tooltip": "true",
+          style: {
+            position: "absolute",
+            top: "6px",
+            right: "8px",
+            background: surfaceInset,
+            border: `1px solid ${borderStrong}`,
+            borderRadius: "10px",
+            padding: "6px 10px",
+            fontSize: "12px",
+            pointerEvents: "none",
+            zIndex: 2,
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h(
+          "div",
+          { style: { fontWeight: 600 } },
+          activeCoord.pt.tooltipTitle || (activeCoord.pt.isPartialToday ? `${activeCoord.pt.label} (hoje, parcial)` : activeCoord.pt.label)
+        ),
+        activeCoord.pt.tooltipValue && h("div", null, activeCoord.pt.tooltipValue),
+        activeCoord.pt.tooltipSub && h(
+          "div",
+          { style: { color: mutedColor, fontSize: "11px" } },
+          activeCoord.pt.tooltipSub
+        )
+      ),
+      h(
+        "svg",
+        {
+          className: "ov-chart-svg",
+          style: { width: "100%", height: "auto", display: "block", overflow: "visible" },
+          viewBox: `0 0 ${width} ${height}`,
+          role: "img",
+          "aria-label": props.ariaLabel || "Gráfico de tendência"
+        },
+        h(
+          "defs",
+          null,
+          h(
+            "linearGradient",
+            { id: gradientId, x1: "0", y1: "0", x2: "0", y2: "1" },
+            h("stop", {
+              offset: "0%",
+              style: { stopColor: accent, stopOpacity: 0.28 }
+            }),
+            h("stop", {
+              offset: "100%",
+              style: { stopColor: accent, stopOpacity: 0 }
+            })
+          )
+        ),
+        // Linha de base
+        h("line", {
+          x1: padLeft,
+          y1: padTop + innerH,
+          x2: width - padRight,
+          y2: padTop + innerH,
+          stroke: gridColor,
+          style: { strokeWidth: 1 }
+        }),
+        // Área com degradê do acento
+        areaPath && h("path", {
+          d: areaPath,
+          fill: `url(#${gradientId})`
+        }),
+        // Linha média tracejada opcional
+        avgY !== null && h(
+          "g",
+          { "data-avg-line": "true" },
+          h("line", {
+            x1: padLeft,
+            y1: avgY.toFixed(1),
+            x2: width - padRight,
+            y2: avgY.toFixed(1),
+            stroke: mutedColor,
+            style: { strokeWidth: 1, strokeDasharray: "4 4", opacity: 0.75 }
+          }),
+          props.avgLabel && h(
+            "text",
+            {
+              x: (width - padRight - 6).toFixed(1),
+              y: Math.max(12, avgY - 5).toFixed(1),
+              textAnchor: "end",
+              style: {
+                textAnchor: "end",
+                fontSize: "10.5px",
+                fill: mutedColor
+              }
+            },
+            props.avgLabel
+          )
+        ),
+        // Curva sólida (2 px)
+        solidLinePath && h("path", {
+          d: solidLinePath,
+          fill: "none",
+          stroke: accent,
+          style: {
+            strokeWidth: 2,
+            strokeLinecap: "round",
+            strokeLinejoin: "round"
+          }
+        }),
+        // Segmento tracejado para "hoje, parcial" + ponto final vazado
+        tailFrom && tailTo && h(
+          "g",
+          { "data-partial-today-segment": "true" },
+          h("line", {
+            x1: tailFrom.x.toFixed(1),
+            y1: tailFrom.y.toFixed(1),
+            x2: tailTo.x.toFixed(1),
+            y2: tailTo.y.toFixed(1),
+            stroke: accent,
+            style: {
+              strokeWidth: 2,
+              strokeDasharray: "4 4",
+              strokeLinecap: "round"
+            }
+          }),
+          h("circle", {
+            cx: tailTo.x.toFixed(1),
+            cy: tailTo.y.toFixed(1),
+            r: "4",
+            fill: panelBg,
+            stroke: accent,
+            style: { strokeWidth: 2 }
+          })
+        ),
+        // Ponto final vazado quando série não tem segmento parcial tracejado
+        !hasPartialTail && lastPt && h("circle", {
+          cx: lastPt.x.toFixed(1),
+          cy: lastPt.y.toFixed(1),
+          r: "4",
+          fill: panelBg,
+          stroke: accent,
+          style: { strokeWidth: 2 }
+        }),
+        // Ponto destacado no hover
+        activeCoord && h(
+          "g",
+          null,
+          h("line", {
+            x1: activeCoord.x.toFixed(1),
+            y1: padTop,
+            x2: activeCoord.x.toFixed(1),
+            y2: padTop + innerH,
+            stroke: borderStrong,
+            style: { strokeWidth: 1, strokeDasharray: "2 2" }
+          }),
+          h("circle", {
+            cx: activeCoord.x.toFixed(1),
+            cy: activeCoord.y.toFixed(1),
+            r: "4.5",
+            fill: accent,
+            stroke: panelBg,
+            style: { strokeWidth: 2 }
+          })
+        ),
+        // Colunas interativas de hover/focus por ponto
+        coords.map(
+          (c, idx) => h("rect", {
+            key: c.pt.id || `${c.pt.label}-${idx}`,
+            x: Math.max(0, c.x - hitW / 2).toFixed(1),
+            y: 0,
+            width: Math.max(10, hitW).toFixed(1),
+            height,
+            fill: "transparent",
+            style: { cursor: "crosshair" },
+            onMouseEnter: () => setHoveredIdx(idx),
+            onFocus: () => setHoveredIdx(idx),
+            tabIndex: 0,
+            "aria-label": c.pt.tooltipValue ? `${c.pt.tooltipTitle || c.pt.label}: ${c.pt.tooltipValue}` : c.pt.label
+          })
+        )
+      ),
+      h(
+        "div",
+        {
+          className: "ov-chart-axis",
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            fontSize: "11px",
+            color: mutedColor,
+            marginTop: "4px",
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h("span", null, firstLabel),
+        midLabel ? h("span", null, midLabel) : null,
+        h(
+          "span",
+          {
+            style: (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? { color: "var(--ov-fg-sec, var(--nm-fg, inherit))", fontWeight: 500 } : void 0
+          },
+          lastLabel
+        )
+      )
+    );
+  };
+}
 const SESSION_ID_PREFIX = "buzz-agent:";
 const UNATTRIBUTED_AGENT = "não atribuído";
 function extractAgentFromSessionId(sessionId) {
@@ -10073,227 +10358,38 @@ function createOverviewTabComponent(ctx) {
       ((_b = props.block) == null ? void 0 : _b.fetched_at) && h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
     );
   }
+  const SharedTrendAreaChart = createTrendAreaChartComponent(React);
   function SpendAreaChart(props) {
-    var _a, _b;
-    const [hoveredIdx, setHoveredIdx] = React.useState(null);
     const visiblePoints = React.useMemo(() => {
       if (props.points.length <= props.range) return props.points;
       return props.points.slice(-props.range);
     }, [props.points, props.range]);
-    if (visiblePoints.length === 0) {
-      return h(
-        "div",
-        {
-          style: {
-            padding: "20px 12px",
-            textAlign: "center",
-            fontSize: "12.5px",
-            color: "var(--ov-fg-ter)",
-            background: "var(--ov-surface-inset)",
-            borderRadius: "10px"
-          }
-        },
-        "Sem pontos de uso registrados neste período."
-      );
-    }
-    const width = 680;
-    const height = 160;
-    const padTop = 16;
-    const padBottom = 18;
-    const padLeft = 4;
-    const padRight = 4;
-    const innerW = width - padLeft - padRight;
-    const innerH = height - padTop - padBottom;
-    const values = visiblePoints.map((p) => getMetricValue(p, props.metric));
-    const maxVal = Math.max(
-      ...values,
-      props.avgValue !== null && Number.isFinite(props.avgValue) ? props.avgValue : 0,
-      0.01
-    );
-    const coords = visiblePoints.map((pt, idx) => {
-      const x = visiblePoints.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (visiblePoints.length - 1) * innerW;
-      const val = getMetricValue(pt, props.metric);
-      const y = padTop + innerH - val / maxVal * innerH;
-      return { x, y, pt, val };
+    const mappedPoints = visiblePoints.map((pt) => ({
+      id: pt.date,
+      label: pt.labelShort,
+      value: getMetricValue(pt, props.metric),
+      isPartialToday: pt.isPartialToday,
+      tooltipTitle: pt.isPartialToday ? `${pt.labelShort} (hoje, parcial)` : pt.labelShort,
+      tooltipValue: formatMetricValue(getMetricValue(pt, props.metric), props.metric),
+      tooltipSub: `${formatCompactTokensPtBr(pt.tokens)} tokens, ${formatIntegerPtBr(pt.requests)} requisições`
+    }));
+    const avgLabel = props.avgValue !== null && Number.isFinite(props.avgValue) && props.avgValue > 0 ? `média 7d ${formatMetricValue(props.avgValue, props.metric)}` : void 0;
+    return h(SharedTrendAreaChart, {
+      points: mappedPoints,
+      width: 680,
+      height: 160,
+      accentColor: "var(--ov-accent)",
+      panelBgColor: "var(--ov-bg-panel)",
+      gridColor: "var(--ov-border)",
+      mutedColor: "var(--ov-fg-ter)",
+      borderStrongColor: "var(--ov-border-strong)",
+      surfaceInsetColor: "var(--ov-surface-inset)",
+      avgValue: props.avgValue,
+      avgLabel,
+      ariaLabel: `Curva de ${props.metric} dos últimos ${props.range} dias`,
+      emptyLabel: "Sem pontos de uso registrados neste período.",
+      wrapperAttr: { "data-overview-chart": "true" }
     });
-    const lastPt = coords[coords.length - 1];
-    const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
-    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
-    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
-    const tailTo = hasPartialTail ? lastPt : null;
-    const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
-    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
-    const baseY = (padTop + innerH).toFixed(1);
-    const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
-    const avgY = props.avgValue !== null && Number.isFinite(props.avgValue) && props.avgValue > 0 ? padTop + innerH - props.avgValue / maxVal * innerH : null;
-    const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
-    const firstLabel = ((_a = visiblePoints[0]) == null ? void 0 : _a.labelShort) || "";
-    const midLabel = visiblePoints.length >= 3 ? ((_b = visiblePoints[Math.floor(visiblePoints.length / 2)]) == null ? void 0 : _b.labelShort) || "" : "";
-    const lastLabel = (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? "hoje, parcial" : (lastPt == null ? void 0 : lastPt.pt.labelShort) || "";
-    const hitW = visiblePoints.length > 1 ? innerW / (visiblePoints.length - 1) : innerW;
-    return h(
-      "div",
-      {
-        className: "ov-chart-wrap",
-        "data-overview-chart": "true",
-        onMouseLeave: () => setHoveredIdx(null)
-      },
-      activeCoord && h(
-        "div",
-        { className: "ov-chart-tooltip", "data-chart-tooltip": "true" },
-        h(
-          "div",
-          { style: { fontWeight: 600 } },
-          activeCoord.pt.isPartialToday ? `${activeCoord.pt.labelShort} (hoje, parcial)` : activeCoord.pt.labelShort
-        ),
-        h("div", null, formatCurrencyPtBr(activeCoord.pt.cost)),
-        h(
-          "div",
-          { style: { color: "var(--ov-fg-ter)", fontSize: "11px" } },
-          `${formatCompactTokensPtBr(activeCoord.pt.tokens)} tokens, ${formatIntegerPtBr(activeCoord.pt.requests)} requisições`
-        )
-      ),
-      h(
-        "svg",
-        {
-          className: "ov-chart-svg",
-          viewBox: `0 0 ${width} ${height}`,
-          role: "img",
-          "aria-label": `Curva de ${props.metric} dos últimos ${props.range} dias`
-        },
-        h(
-          "defs",
-          null,
-          h(
-            "linearGradient",
-            { id: "ov-area-grad", x1: "0", y1: "0", x2: "0", y2: "1" },
-            h("stop", { offset: "0%", stopColor: "var(--ov-accent)", stopOpacity: "0.24" }),
-            h("stop", { offset: "100%", stopColor: "var(--ov-accent)", stopOpacity: "0.02" })
-          )
-        ),
-        // Linha de base
-        h("line", {
-          x1: padLeft,
-          y1: padTop + innerH,
-          x2: width - padRight,
-          y2: padTop + innerH,
-          stroke: "var(--ov-border)",
-          strokeWidth: "1"
-        }),
-        // Área preenchida (dias completos)
-        areaPath && h("path", {
-          d: areaPath,
-          fill: "url(#ov-area-grad)"
-        }),
-        // Linha média 7d tracejada
-        avgY !== null && h(
-          "g",
-          { "data-avg-line": "true" },
-          h("line", {
-            x1: padLeft,
-            y1: avgY.toFixed(1),
-            x2: width - padRight,
-            y2: avgY.toFixed(1),
-            stroke: "var(--ov-fg-ter)",
-            strokeWidth: "1",
-            strokeDasharray: "4 4",
-            opacity: "0.75"
-          }),
-          h(
-            "text",
-            {
-              x: width - padRight - 2,
-              y: Math.max(11, avgY - 4).toFixed(1),
-              textAnchor: "end",
-              fontSize: "10.5",
-              fill: "var(--ov-fg-ter)"
-            },
-            `média 7d ${formatMetricValue(props.avgValue, props.metric)}`
-          )
-        ),
-        // Curva sólida (dias completos)
-        solidLinePath && h("path", {
-          d: solidLinePath,
-          fill: "none",
-          stroke: "var(--ov-accent)",
-          strokeWidth: "2",
-          strokeLinecap: "round",
-          strokeLinejoin: "round"
-        }),
-        // Segmento tracejado para "hoje, parcial"
-        tailFrom && tailTo && h(
-          "g",
-          { "data-partial-today-segment": "true" },
-          h("line", {
-            x1: tailFrom.x.toFixed(1),
-            y1: tailFrom.y.toFixed(1),
-            x2: tailTo.x.toFixed(1),
-            y2: tailTo.y.toFixed(1),
-            stroke: "var(--ov-accent)",
-            strokeWidth: "2",
-            strokeDasharray: "4 4",
-            strokeLinecap: "round"
-          }),
-          h("circle", {
-            cx: tailTo.x.toFixed(1),
-            cy: tailTo.y.toFixed(1),
-            r: "4",
-            fill: "var(--ov-bg-panel)",
-            stroke: "var(--ov-accent)",
-            strokeWidth: "2"
-          })
-        ),
-        // Ponto destacado no hover
-        activeCoord && h(
-          "g",
-          null,
-          h("line", {
-            x1: activeCoord.x.toFixed(1),
-            y1: padTop,
-            x2: activeCoord.x.toFixed(1),
-            y2: padTop + innerH,
-            stroke: "var(--ov-border-strong)",
-            strokeWidth: "1",
-            strokeDasharray: "2 2"
-          }),
-          h("circle", {
-            cx: activeCoord.x.toFixed(1),
-            cy: activeCoord.y.toFixed(1),
-            r: "4.5",
-            fill: "var(--ov-accent)",
-            stroke: "var(--ov-bg-panel)",
-            strokeWidth: "2"
-          })
-        ),
-        // Colunas interativas de hover por dia
-        coords.map(
-          (c, idx) => h("rect", {
-            key: c.pt.date,
-            x: Math.max(0, c.x - hitW / 2).toFixed(1),
-            y: 0,
-            width: Math.max(10, hitW).toFixed(1),
-            height,
-            fill: "transparent",
-            style: { cursor: "crosshair" },
-            onMouseEnter: () => setHoveredIdx(idx),
-            onFocus: () => setHoveredIdx(idx)
-          })
-        )
-      ),
-      h(
-        "div",
-        { className: "ov-chart-axis" },
-        h("span", null, firstLabel),
-        midLabel && h("span", null, midLabel),
-        h(
-          "span",
-          {
-            style: (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? { color: "var(--ov-fg-sec)", fontWeight: 500 } : void 0
-          },
-          lastLabel
-        )
-      )
-    );
   }
   return function OverviewTab(props) {
     var _a, _b, _c, _d, _e;
@@ -11040,6 +11136,7 @@ function renderSparkline(React, props) {
     })
   );
 }
+let areaChartSeq = 0;
 function renderAreaChart(React, props) {
   const h = React.createElement;
   const width = Math.max(120, props.width ?? 360);
@@ -11073,6 +11170,7 @@ function renderAreaChart(React, props) {
   const first = coords[0];
   const last = coords[coords.length - 1];
   const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z` : "";
+  const areaGradId = `nm-area-grad-${++areaChartSeq}`;
   return h(
     "div",
     { className: "nm-area-chart" },
@@ -11084,6 +11182,16 @@ function renderAreaChart(React, props) {
         role: "img",
         "aria-label": props.ariaLabel ?? "Gráfico de área"
       },
+      h(
+        "defs",
+        null,
+        h(
+          "linearGradient",
+          { id: areaGradId, x1: "0", y1: "0", x2: "0", y2: "1" },
+          h("stop", { offset: "0%", style: { stopColor: stroke, stopOpacity: 0.24 } }),
+          h("stop", { offset: "100%", style: { stopColor: stroke, stopOpacity: 0 } })
+        )
+      ),
       // Linhas de grade sutis (topo, meio, base)
       [0, 0.5, 1].map(
         (ratio, idx) => h("line", {
@@ -11093,29 +11201,32 @@ function renderAreaChart(React, props) {
           x2: width - padX,
           y2: Number((padY + ratio * innerH).toFixed(2)),
           stroke: "var(--nm-border)",
-          strokeWidth: 1
+          style: { strokeWidth: 1 }
         })
       ),
       areaPath && h("path", {
         d: areaPath,
-        fill: stroke,
-        fillOpacity: 0.16
+        fill: `url(#${areaGradId})`
       }),
       coords.length > 1 && h("path", {
         d: linePath,
         fill: "none",
         stroke,
-        strokeWidth: 2,
-        strokeLinecap: "round",
-        strokeLinejoin: "round"
+        style: {
+          strokeWidth: 2,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        }
       }),
       coords.map(
         ([x, y, pt], idx) => h("circle", {
           key: `${pt.label}-${idx}`,
           cx: x,
           cy: y,
-          r: idx === coords.length - 1 ? 3 : 2,
-          fill: stroke
+          r: idx === coords.length - 1 ? 3.5 : 2,
+          fill: idx === coords.length - 1 ? "var(--nm-card-bg, var(--bg-panel, Canvas))" : stroke,
+          stroke: idx === coords.length - 1 ? stroke : void 0,
+          style: idx === coords.length - 1 ? { strokeWidth: 2 } : void 0
         })
       )
     ),
@@ -11793,6 +11904,45 @@ function formatUsageDateTimeShort(iso) {
     return iso.slice(0, 16).replace("T", " ");
   }
 }
+const PT_BR_MONTHS_SHORT = [
+  "jan.",
+  "fev.",
+  "mar.",
+  "abr.",
+  "mai.",
+  "jun.",
+  "jul.",
+  "ago.",
+  "set.",
+  "out.",
+  "nov.",
+  "dez."
+];
+function parseYmdParts(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || "").trim());
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+}
+function formatUsagePeriodLabelPtBr(startDate, endDate) {
+  const s = parseYmdParts(startDate);
+  const e = parseYmdParts(endDate);
+  if (!s || !e) {
+    if (startDate && endDate && startDate === endDate) return startDate;
+    return `${startDate} a ${endDate}`;
+  }
+  const sMonth = PT_BR_MONTHS_SHORT[s.month - 1] || String(s.month);
+  const eMonth = PT_BR_MONTHS_SHORT[e.month - 1] || String(e.month);
+  if (s.year === e.year && s.month === e.month && s.day === e.day) {
+    return `${s.day} de ${sMonth}`;
+  }
+  if (s.year === e.year && s.month === e.month) {
+    return `${s.day} a ${e.day} de ${eMonth}`;
+  }
+  if (s.year === e.year) {
+    return `${s.day} de ${sMonth} a ${e.day} de ${eMonth}`;
+  }
+  return `${s.day} de ${sMonth} de ${s.year} a ${e.day} de ${eMonth} de ${e.year}`;
+}
 function formatUsageErrorTag(state) {
   var _a, _b;
   if (!state || state.status !== "error") return null;
@@ -11982,6 +12132,7 @@ async function fetchUsageTabBundle(client, period, options) {
 }
 function createUsageTabComponent(ctx) {
   const React = ctx == null ? void 0 : ctx.react;
+  const SharedTrendAreaChart = createTrendAreaChartComponent(React);
   return function UsageTab(props) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     const { token, loadToken, hostUI = null, apiClient, onNotify } = props;
@@ -12131,13 +12282,13 @@ function createUsageTabComponent(ctx) {
           React.createElement(
             "div",
             { className: "ut-summary-sub" },
-            statsData && typeof statsData.total_cost === "number" ? `Preço de tabela: ${formatUsageCostUsd(statsData.total_cost)}` : bundle ? `Janela ${bundle.range.start_date} a ${bundle.range.end_date}` : "Sem leitura no período"
+            statsData && typeof statsData.total_cost === "number" ? `Preço de tabela: ${formatUsageCostUsd(statsData.total_cost)}` : bundle ? `Janela ${formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)}` : "Sem leitura no período"
           )
         ),
         bundle ? React.createElement(
           "span",
           { className: "ut-strip-sub" },
-          `${bundle.range.start_date} a ${bundle.range.end_date}`
+          formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)
         ) : null
       ),
       React.createElement(
@@ -12179,15 +12330,23 @@ function createUsageTabComponent(ctx) {
       )
     );
     const trendErrorTag = formatUsageErrorTag(snapshotState) || formatUsageErrorTag(bundle == null ? void 0 : bundle.trendFallback);
-    const areaPoints = trendPoints.map((pt) => ({
-      label: formatTrendAxisLabel(pt.date, effectiveGranularity),
-      value: trendMetric === "requests" ? pt.requests : trendMetric === "total_tokens" ? pt.total_tokens : pt.actual_cost
-    }));
     const formatTrendVal = (v) => {
       if (trendMetric === "requests") return formatUsageNumber(v);
       if (trendMetric === "total_tokens") return formatUsageTokens(v);
       return formatUsageCostUsd(v);
     };
+    const areaPoints = trendPoints.map((pt) => {
+      const label = formatTrendAxisLabel(pt.date, effectiveGranularity);
+      const val = trendMetric === "requests" ? pt.requests : trendMetric === "total_tokens" ? pt.total_tokens : pt.actual_cost;
+      return {
+        id: pt.date,
+        label,
+        value: val,
+        tooltipTitle: label,
+        tooltipValue: formatTrendVal(val),
+        tooltipSub: `${formatUsageTokens(pt.total_tokens)} tokens, ${formatUsageNumber(pt.requests)} requisições`
+      };
+    });
     const trendCard = React.createElement(
       "section",
       { className: "ui-card-pad", "data-section": "usage-trend" },
@@ -12255,10 +12414,17 @@ function createUsageTabComponent(ctx) {
         title: `Falha ao carregar tendência (${trendErrorTag})`,
         description: ((_e = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _e.message) || "A API não respondeu para o período selecionado.",
         hostUI
-      }) : areaPoints.length > 0 ? renderAreaChart(React, {
+      }) : areaPoints.length > 0 ? React.createElement(SharedTrendAreaChart, {
         points: areaPoints,
+        width: 680,
+        height: 160,
         tone: trendMetric === "actual_cost" ? "accent" : trendMetric === "requests" ? "info" : "ok",
-        formatValue: formatTrendVal,
+        accentColor: trendMetric === "actual_cost" ? "var(--affordance-accent-prominent, var(--nm-primary, AccentColor))" : void 0,
+        panelBgColor: "var(--nm-card-bg, var(--bg-panel, Canvas))",
+        gridColor: "var(--nm-border, var(--border-primary))",
+        mutedColor: "var(--nm-muted, var(--text-tertiary))",
+        borderStrongColor: "var(--nm-border-strong, var(--border-prominent))",
+        surfaceInsetColor: "var(--nm-surface-inset, var(--surface-inset, Canvas))",
         ariaLabel: "Gráfico de tendência de uso"
       }) : renderEmptyState(React, {
         title: "Sem série temporal no período",
@@ -17633,6 +17799,7 @@ export {
   createOverviewTabComponent,
   createQualityTabComponent,
   createRoutingTabComponent,
+  createTrendAreaChartComponent,
   createUsageTabComponent,
   deriveGatewayHealth,
   executeAgentFailover,
@@ -17669,6 +17836,7 @@ export {
   formatUsageDurationMs,
   formatUsageErrorTag,
   formatUsageNumber,
+  formatUsagePeriodLabelPtBr,
   formatUsageTokens,
   formatUsdPtBr,
   getModelAccessMode,
@@ -17690,6 +17858,7 @@ export {
   mapResourceStateToDataAge,
   mergeApiKeysWithUsage,
   mergeModelsWithQualityBench,
+  nextTrendGradientId,
   normalizeTrendPoints,
   parseVipLadderInput,
   persistModelRankingSnapshot,

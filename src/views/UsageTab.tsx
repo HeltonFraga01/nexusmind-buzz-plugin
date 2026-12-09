@@ -31,8 +31,8 @@ import {
   type UsageByAgentReport,
 } from "../services/usage-by-agent";
 import {
+  createTrendAreaChartComponent,
   formatRelativeAge,
-  renderAreaChart,
   renderBarList,
   renderEmptyState,
   renderMetricChip,
@@ -369,6 +369,38 @@ export function formatUsageDateTimeShort(iso: string | null | undefined): string
   }
 }
 
+const PT_BR_MONTHS_SHORT = [
+  "jan.", "fev.", "mar.", "abr.", "mai.", "jun.",
+  "jul.", "ago.", "set.", "out.", "nov.", "dez.",
+];
+
+function parseYmdParts(ymd: string): { year: number; month: number; day: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || "").trim());
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+}
+
+export function formatUsagePeriodLabelPtBr(startDate: string, endDate: string): string {
+  const s = parseYmdParts(startDate);
+  const e = parseYmdParts(endDate);
+  if (!s || !e) {
+    if (startDate && endDate && startDate === endDate) return startDate;
+    return `${startDate} a ${endDate}`;
+  }
+  const sMonth = PT_BR_MONTHS_SHORT[s.month - 1] || String(s.month);
+  const eMonth = PT_BR_MONTHS_SHORT[e.month - 1] || String(e.month);
+  if (s.year === e.year && s.month === e.month && s.day === e.day) {
+    return `${s.day} de ${sMonth}`;
+  }
+  if (s.year === e.year && s.month === e.month) {
+    return `${s.day} a ${e.day} de ${eMonth}`;
+  }
+  if (s.year === e.year) {
+    return `${s.day} de ${sMonth} a ${e.day} de ${eMonth}`;
+  }
+  return `${s.day} de ${sMonth} de ${s.year} a ${e.day} de ${eMonth} de ${e.year}`;
+}
+
 export function formatUsageErrorTag(state: ResourceState<unknown> | null | undefined): string | null {
   if (!state || state.status !== "error") return null;
   if (state.error?.http_status) {
@@ -628,6 +660,7 @@ export interface UsageTabProps {
 
 export function createUsageTabComponent(ctx: any) {
   const React = ctx?.react;
+  const SharedTrendAreaChart = createTrendAreaChartComponent(React);
 
   return function UsageTab(props: UsageTabProps) {
     const { token, loadToken, hostUI = null, apiClient, onNotify } = props;
@@ -811,7 +844,7 @@ export function createUsageTabComponent(ctx: any) {
                   statsData && typeof statsData.total_cost === "number"
                     ? `Preço de tabela: ${formatUsageCostUsd(statsData.total_cost)}`
                     : bundle
-                      ? `Janela ${bundle.range.start_date} a ${bundle.range.end_date}`
+                      ? `Janela ${formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)}`
                       : "Sem leitura no período"
                 )
               ),
@@ -819,7 +852,7 @@ export function createUsageTabComponent(ctx: any) {
                 ? React.createElement(
                     "span",
                     { className: "ut-strip-sub" },
-                    `${bundle.range.start_date} a ${bundle.range.end_date}`
+                    formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)
                   )
                 : null
             ),
@@ -868,21 +901,29 @@ export function createUsageTabComponent(ctx: any) {
     const trendErrorTag =
       formatUsageErrorTag(snapshotState) || formatUsageErrorTag(bundle?.trendFallback);
 
-    const areaPoints = trendPoints.map((pt) => ({
-      label: formatTrendAxisLabel(pt.date, effectiveGranularity),
-      value:
-        trendMetric === "requests"
-          ? pt.requests
-          : trendMetric === "total_tokens"
-            ? pt.total_tokens
-            : pt.actual_cost,
-    }));
-
     const formatTrendVal = (v: number): string => {
       if (trendMetric === "requests") return formatUsageNumber(v);
       if (trendMetric === "total_tokens") return formatUsageTokens(v);
       return formatUsageCostUsd(v);
     };
+
+    const areaPoints = trendPoints.map((pt) => {
+      const label = formatTrendAxisLabel(pt.date, effectiveGranularity);
+      const val =
+        trendMetric === "requests"
+          ? pt.requests
+          : trendMetric === "total_tokens"
+            ? pt.total_tokens
+            : pt.actual_cost;
+      return {
+        id: pt.date,
+        label,
+        value: val,
+        tooltipTitle: label,
+        tooltipValue: formatTrendVal(val),
+        tooltipSub: `${formatUsageTokens(pt.total_tokens)} tokens, ${formatUsageNumber(pt.requests)} requisições`,
+      };
+    });
 
     const trendCard = React.createElement(
       "section",
@@ -960,10 +1001,20 @@ export function createUsageTabComponent(ctx: any) {
             hostUI,
           })
         : areaPoints.length > 0
-          ? renderAreaChart(React, {
+          ? React.createElement(SharedTrendAreaChart, {
               points: areaPoints,
+              width: 680,
+              height: 160,
               tone: trendMetric === "actual_cost" ? "accent" : trendMetric === "requests" ? "info" : "ok",
-              formatValue: formatTrendVal,
+              accentColor:
+                trendMetric === "actual_cost"
+                  ? "var(--affordance-accent-prominent, var(--nm-primary, AccentColor))"
+                  : undefined,
+              panelBgColor: "var(--nm-card-bg, var(--bg-panel, Canvas))",
+              gridColor: "var(--nm-border, var(--border-primary))",
+              mutedColor: "var(--nm-muted, var(--text-tertiary))",
+              borderStrongColor: "var(--nm-border-strong, var(--border-prominent))",
+              surfaceInsetColor: "var(--nm-surface-inset, var(--surface-inset, Canvas))",
               ariaLabel: "Gráfico de tendência de uso",
             })
           : renderEmptyState(React, {

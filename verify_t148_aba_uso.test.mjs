@@ -690,9 +690,8 @@ test("T148 GUARDA ESTÁTICA: UsageTab.tsx sem cores hex fixas, sem números inve
     `UsageTab.tsx não pode conter cores hex fixas, encontrado: ${hexMatches.join(", ")}`
   );
 
-  // Componentes nativos T146 + agregador T147 obrigatórios
+  // Componentes nativos T146/T164 + agregador T147 obrigatórios
   for (const sym of [
-    "renderAreaChart",
     "renderBarList",
     "renderMetricChip",
     "renderEmptyState",
@@ -701,6 +700,10 @@ test("T148 GUARDA ESTÁTICA: UsageTab.tsx sem cores hex fixas, sem números inve
   ]) {
     assert.ok(src.includes(sym), `UsageTab.tsx deve usar ${sym}`);
   }
+  assert.ok(
+    src.includes("renderAreaChart") || src.includes("createTrendAreaChartComponent"),
+    "UsageTab.tsx deve usar renderAreaChart ou createTrendAreaChartComponent"
+  );
 
   // Sem fallback numérico falso de negócio (ex: ?? 123 ou || 45.6) em métricas
   assert.doesNotMatch(

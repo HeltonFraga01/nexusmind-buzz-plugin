@@ -47,6 +47,12 @@ export {
   type BarListProps,
   type BarListItem,
 } from "./Charts";
+export {
+  createTrendAreaChartComponent,
+  nextTrendGradientId,
+  type TrendAreaChartProps,
+  type TrendAreaPoint,
+} from "./TrendAreaChart";
 export { renderKpiTile, type KpiTileProps, type KpiDeltaTone } from "./KpiTile";
 export { renderEmptyState, type EmptyStateProps } from "./EmptyState";
 export { renderSkeleton, type SkeletonProps } from "./Skeleton";

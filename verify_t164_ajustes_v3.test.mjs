@@ -311,3 +311,66 @@ test("T164: UsageTab segue regras do prototipo (pt-BR, sem ponto medio, sem mono
   assert.equal(overviewDataSrc.includes("·"), false, "overview-data.ts não pode conter separador '·'");
   assert.doesNotMatch(usageSrc, /text-transform:\s*uppercase/i);
 });
+
+// 4. Regressão T164: componente compartilhado TrendAreaChart (2 instâncias, IDs distintos, stop-color/text-anchor via style, período pt-BR)
+test("T164: duas instancias de TrendAreaChart na mesma arvore tem ids de degrade distintos e fill url(#id) correspondente", () => {
+  const { React, expandTree } = createMockReact();
+  const TrendAreaChart = mod.createTrendAreaChartComponent(React);
+
+  const tree = expandTree(
+    React.createElement(
+      "div",
+      null,
+      React.createElement(TrendAreaChart, {
+        points: [
+          { label: "7 dez", value: 92 },
+          { label: "8 dez", value: 100 },
+          { label: "9 dez", value: 46, isPartialToday: true },
+        ],
+        avgValue: 101,
+        avgLabel: "média 7d US$ 101,00",
+      }),
+      React.createElement(TrendAreaChart, {
+        points: [
+          { label: "07/12", value: 10 },
+          { label: "08/12", value: 25 },
+          { label: "09/12", value: 18 },
+        ],
+      })
+    )
+  );
+
+  const grads = findNodes(tree, (n) => n.type === "linearGradient");
+  assert.equal(grads.length, 2, "Deve haver 2 <linearGradient> na árvore");
+  const id1 = grads[0].props?.id;
+  const id2 = grads[1].props?.id;
+  assert.ok(id1 && id2 && id1 !== id2, `IDs de degradê devem ser distintos (${id1} vs ${id2})`);
+
+  const areaPaths = findNodes(
+    tree,
+    (n) => n.type === "path" && typeof n.props?.fill === "string" && n.props.fill.startsWith("url(#")
+  );
+  assert.equal(areaPaths.length, 2);
+  assert.equal(areaPaths[0].props.fill, `url(#${id1})`);
+  assert.equal(areaPaths[1].props.fill, `url(#${id2})`);
+
+  // Stops usam style.stopColor / style.stopOpacity para não ficar preto em HTML estático
+  const stops = findNodes(tree, (n) => n.type === "stop");
+  assert.equal(stops.length, 4);
+  for (const st of stops) {
+    assert.ok(st.props?.style?.stopColor, "stop deve definir style.stopColor");
+    assert.equal(typeof st.props?.style?.stopOpacity, "number", "stop deve definir style.stopOpacity");
+  }
+
+  // Rótulo média 7d ancorado à direita com margem interna
+  const avgTexts = findNodes(tree, (n) => n.type === "text");
+  assert.equal(avgTexts.length, 1);
+  assert.equal(avgTexts[0].props?.style?.textAnchor, "end");
+  assert.ok(Number(avgTexts[0].props?.x) <= 670, "x do rótulo deve ter margem interna da borda direita");
+
+  // Período da aba Uso em pt-BR
+  assert.equal(mod.formatUsagePeriodLabelPtBr("2026-12-03", "2026-12-09"), "3 a 9 de dez.");
+  assert.equal(mod.formatUsagePeriodLabelPtBr("2026-11-28", "2026-12-04"), "28 de nov. a 4 de dez.");
+  assert.equal(mod.formatUsagePeriodLabelPtBr("2026-12-09", "2026-12-09"), "9 de dez.");
+});
+
