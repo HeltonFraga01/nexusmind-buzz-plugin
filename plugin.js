@@ -5514,6 +5514,24 @@ function renderNeutralMonogram(h, brand, size, label) {
     char
   );
 }
+const OFFICIAL_SVG_CACHE = /* @__PURE__ */ new WeakMap();
+function getCachedOfficialBrandSvg(h, brand, size) {
+  const officialRenderer = OFFICIAL_ARTWORK[brand];
+  if (typeof officialRenderer !== "function") return null;
+  if (typeof h !== "function") return officialRenderer(h, size);
+  let byKey = OFFICIAL_SVG_CACHE.get(h);
+  if (!byKey) {
+    byKey = /* @__PURE__ */ new Map();
+    OFFICIAL_SVG_CACHE.set(h, byKey);
+  }
+  const cacheKey = `${brand}:${size}`;
+  if (byKey.has(cacheKey)) {
+    return byKey.get(cacheKey);
+  }
+  const rendered = officialRenderer(h, size);
+  byKey.set(cacheKey, rendered);
+  return rendered;
+}
 function renderBrandIcon(React, props) {
   const h = React.createElement;
   const brand = props.brand || resolveBrandFromModelOrPlatform({
@@ -5528,7 +5546,7 @@ function renderBrandIcon(React, props) {
   const hostIcons = props.hostIcons || (props.hostUI ? detectHostBrandIcons(props.hostUI) : null);
   const HostComp = hostIcons && (brand === "claude" ? hostIcons.claude : brand === "openai" ? hostIcons.openai : brand === "grok" ? hostIcons.grok : brand === "deepseek" ? hostIcons.deepseek : brand === "glm" ? hostIcons.glm : brand === "kimi" ? hostIcons.kimi : brand === "goose" ? hostIcons.goose : brand === "pi" ? hostIcons.pi : null);
   const officialRenderer = OFFICIAL_ARTWORK[brand];
-  const iconContent = typeof HostComp === "function" ? h(HostComp, { size }) : typeof officialRenderer === "function" ? officialRenderer(h, size) : renderNeutralMonogram(h, brand, size, String(props.model || props.groupLabel || brandTitle));
+  const iconContent = typeof HostComp === "function" ? h(HostComp, { size }) : typeof officialRenderer === "function" ? getCachedOfficialBrandSvg(h, brand, size) : renderNeutralMonogram(h, brand, size, String(props.model || props.groupLabel || brandTitle));
   return h(
     "span",
     {
@@ -13444,6 +13462,747 @@ function buildV3ShellTabs(opts = {}) {
     ...opts.devShowcaseEnabled ? [{ id: "showcase", label: "Vitrine (dev)" }] : []
   ];
 }
+const FILTER_SEARCH_DEBOUNCE_MS = 150;
+const DEFAULT_PAGE_SIZE = 25;
+const PAGE_SIZE_OPTIONS = Object.freeze([25, 50, 100]);
+function computePagination(totalItems, requestedPage, requestedPageSize) {
+  const safeTotal = Number.isFinite(totalItems) ? Math.max(0, Math.floor(totalItems)) : 0;
+  const safePageSize = Number.isFinite(requestedPageSize) && requestedPageSize > 0 ? Math.floor(requestedPageSize) : DEFAULT_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(safeTotal / safePageSize));
+  const rawPage = Number.isFinite(requestedPage) ? Math.floor(requestedPage) : 1;
+  const page = Math.min(totalPages, Math.max(1, rawPage));
+  const startIndex = safeTotal === 0 ? 0 : (page - 1) * safePageSize;
+  const endIndex = safeTotal === 0 ? 0 : Math.min(safeTotal, startIndex + safePageSize);
+  const startDisplay = safeTotal === 0 ? 0 : startIndex + 1;
+  const endDisplay = endIndex;
+  const summaryText = safeTotal === 0 ? "Mostrando 0 de 0" : `Mostrando ${startDisplay}–${endDisplay} de ${safeTotal}`;
+  return {
+    page,
+    pageSize: safePageSize,
+    totalItems: safeTotal,
+    totalPages,
+    startIndex,
+    endIndex,
+    startDisplay,
+    endDisplay,
+    summaryText
+  };
+}
+function buildVisiblePageNumbers(currentPage, totalPages) {
+  if (totalPages <= 7) {
+    const all = [];
+    for (let i = 1; i <= totalPages; i++) all.push(i);
+    return all;
+  }
+  const pages = [1];
+  const left = Math.max(2, currentPage - 1);
+  const right = Math.min(totalPages - 1, currentPage + 1);
+  if (left > 2) pages.push("ellipsis");
+  for (let i = left; i <= right; i++) pages.push(i);
+  if (right < totalPages - 1) pages.push("ellipsis");
+  pages.push(totalPages);
+  return pages;
+}
+function loadPersistedFilters(storageKey, defaults, sanitize, storage) {
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    if (!store) return { ...defaults };
+    const rawText = store.getItem(storageKey);
+    if (!rawText) return { ...defaults };
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== "object") return { ...defaults };
+    return sanitize(parsed, defaults);
+  } catch {
+    return { ...defaults };
+  }
+}
+function savePersistedFilters(storageKey, value, storage) {
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    if (!store) return;
+    store.setItem(storageKey, JSON.stringify(value));
+  } catch {
+  }
+}
+const FILTER_BAR_CSS = `
+[data-nexusmind-root="true"] .nm-filterbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-search {
+  flex: 1 1 200px;
+  min-width: 140px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-card);
+  color: var(--nm-fg);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-search::placeholder {
+  color: var(--nm-muted);
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-search:focus {
+  border-color: var(--nm-primary-border);
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-card);
+  color: var(--nm-fg);
+  border-radius: 10px;
+  padding: 7px 11px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-btn:hover {
+  background: var(--nm-surface);
+  border-color: var(--nm-border-strong);
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-btn[aria-expanded="true"] {
+  border-color: var(--nm-primary-border);
+  background: var(--nm-surface);
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--nm-primary-soft);
+  color: var(--nm-primary-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-card);
+  border-radius: 10px;
+  padding: 0 8px 0 10px;
+  height: 33px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-select-wrap[data-active="true"] {
+  border-color: var(--nm-primary-border);
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-select-label {
+  font-size: 12px;
+  color: var(--nm-muted);
+  white-space: nowrap;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-select {
+  border: 0;
+  background: transparent;
+  color: var(--nm-fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  padding: 4px 2px;
+  font-variant-numeric: tabular-nums;
+  max-width: 170px;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-summary {
+  font-size: 12.5px;
+  color: var(--nm-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-clear {
+  border: 0;
+  background: transparent;
+  color: var(--nm-primary-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-clear:hover {
+  background: var(--nm-surface);
+  text-decoration: underline;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+  min-width: 0;
+  padding-bottom: 1px;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-strip::-webkit-scrollbar {
+  display: none;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-card);
+  color: var(--nm-fg-secondary);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-chip:hover:not(:disabled) {
+  color: var(--nm-fg);
+  border-color: var(--nm-border-strong);
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-chip[aria-pressed="true"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+  color: var(--nm-fg);
+  font-weight: 600;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-chip-count {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-chip[aria-pressed="true"] .nm-filterbar-chip-count {
+  color: var(--nm-fg-secondary);
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-facets {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--nm-inset);
+  border: 1px solid var(--nm-border);
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-facets-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--nm-border);
+  font-size: 12.5px;
+  color: var(--nm-fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-nexusmind-root="true"] .nm-pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+[data-nexusmind-root="true"] .nm-pagination-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-card);
+  color: var(--nm-fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-pagination-btn:hover:not(:disabled) {
+  background: var(--nm-surface);
+  border-color: var(--nm-border-strong);
+}
+
+[data-nexusmind-root="true"] .nm-pagination-btn[aria-current="page"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+  color: var(--nm-primary-text);
+  font-weight: 600;
+}
+
+[data-nexusmind-root="true"] .nm-pagination-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+[data-nexusmind-root="true"] .nm-pagination-ellipsis {
+  padding: 0 4px;
+  color: var(--nm-muted);
+}
+
+@media (max-width: 600px) {
+  [data-nexusmind-root="true"] .nm-filterbar-row {
+    flex-wrap: wrap;
+  }
+  [data-nexusmind-root="true"] .nm-filterbar-search {
+    flex: 1 1 100%;
+  }
+  [data-nexusmind-root="true"] .nm-filterbar-facets {
+    padding: 8px 10px;
+  }
+}
+`;
+function renderFilterBar(React, props) {
+  const h = React.createElement;
+  const selectedSet = new Set(props.selectedProviders || []);
+  const itemNoun = props.itemNoun || "modelos";
+  const summaryLabel = `${props.matchedCount} de ${props.totalCount} ${itemNoun}`;
+  const hasFacets = Array.isArray(props.facets) && props.facets.length > 0;
+  const hasProviders = Array.isArray(props.providerChips) && props.providerChips.length > 0;
+  const hasGroups = Array.isArray(props.groupTabs) && props.groupTabs.length > 0;
+  return h(
+    "div",
+    {
+      className: "nm-filterbar",
+      "data-filterbar": props.dataFilterBarId || "true"
+    },
+    // Linha 1: compacta em uma linha > 600 px (busca + botão Filtros + ordenar + resumo + limpar + ações)
+    h(
+      "div",
+      { className: "nm-filterbar-row", "data-filterbar-row": "true" },
+      h("input", {
+        type: "search",
+        className: "nm-filterbar-search",
+        placeholder: props.searchPlaceholder || "Buscar modelo ou ID",
+        "aria-label": props.searchAriaLabel || "Buscar modelo",
+        "data-filter-search": "true",
+        value: props.searchValue,
+        onChange: (e) => {
+          var _a;
+          return props.onSearchChange(String(((_a = e == null ? void 0 : e.target) == null ? void 0 : _a.value) ?? ""));
+        }
+      }),
+      hasFacets && props.onToggleFiltersOpen && h(
+        "button",
+        {
+          type: "button",
+          className: "nm-filterbar-btn",
+          "aria-expanded": props.filtersOpen ? "true" : "false",
+          "data-filter-toggle-panel": "true",
+          onClick: props.onToggleFiltersOpen
+        },
+        h("span", null, "Filtros"),
+        typeof props.activeFacetCount === "number" && props.activeFacetCount > 0 ? h(
+          "span",
+          { className: "nm-filterbar-badge", "data-active-facets": String(props.activeFacetCount) },
+          String(props.activeFacetCount)
+        ) : null,
+        h("span", { "aria-hidden": "true" }, props.filtersOpen ? "▴" : "▾")
+      ),
+      Array.isArray(props.sortOptions) && props.sortOptions.length > 0 && props.onSortChange && h(
+        "label",
+        {
+          className: "nm-filterbar-select-wrap",
+          "data-filter-sort-wrap": "true"
+        },
+        h("span", { className: "nm-filterbar-select-label" }, "Ordenar"),
+        h(
+          "select",
+          {
+            className: "nm-filterbar-select",
+            "aria-label": "Ordenar por",
+            "data-filter-sort": "true",
+            value: props.sortValue || props.sortOptions[0].value,
+            onChange: (e) => {
+              var _a, _b;
+              return (_b = props.onSortChange) == null ? void 0 : _b.call(props, String(((_a = e == null ? void 0 : e.target) == null ? void 0 : _a.value) ?? ""));
+            }
+          },
+          props.sortOptions.map(
+            (opt) => h(
+              "option",
+              { key: opt.value, value: opt.value, disabled: Boolean(opt.disabled) },
+              opt.label
+            )
+          )
+        )
+      ),
+      h(
+        "span",
+        {
+          className: "nm-filterbar-summary",
+          "data-filter-summary": "true",
+          "aria-live": "polite"
+        },
+        summaryLabel
+      ),
+      props.hasActiveFilters && h(
+        "button",
+        {
+          type: "button",
+          className: "nm-filterbar-clear",
+          "data-filter-clear": "true",
+          onClick: props.onClearFilters
+        },
+        "Limpar filtros"
+      ),
+      props.trailingActions || null
+    ),
+    // Linha 2: chips de Provedor com BrandIcon + contagem (horizontal scroll, sem quebra)
+    hasProviders && h(
+      "div",
+      {
+        className: "nm-filterbar-strip",
+        role: "group",
+        "aria-label": "Provedor",
+        "data-filter-providers": "true"
+      },
+      props.providerChips.map((chip) => {
+        const active = selectedSet.has(chip.value);
+        return h(
+          "button",
+          {
+            key: chip.value,
+            type: "button",
+            className: "nm-filterbar-chip",
+            "aria-pressed": active ? "true" : "false",
+            "data-provider-chip": chip.value,
+            disabled: Boolean(chip.disabled),
+            title: chip.title || chip.label,
+            onClick: () => {
+              var _a;
+              if (chip.disabled) return;
+              (_a = props.onToggleProvider) == null ? void 0 : _a.call(props, chip.value);
+            }
+          },
+          chip.brand ? renderBrandIcon(React, {
+            brand: chip.brand,
+            hostIcons: props.hostIcons,
+            size: 14
+          }) : null,
+          h("span", null, chip.label),
+          h("span", { className: "nm-filterbar-chip-count" }, String(chip.count))
+        );
+      })
+    ),
+    // Linha 3 (opcional): painel de facetas (Grupo, Estado, Designação, Qualidade, Custo)
+    (hasGroups || hasFacets && props.filtersOpen) && h(
+      "div",
+      {
+        className: "nm-filterbar-facets",
+        "data-filter-facets-panel": props.filtersOpen ? "open" : "compact"
+      },
+      hasGroups && h(
+        "div",
+        { className: "nm-models-seg-scroll" },
+        h(
+          "div",
+          {
+            className: "nm-models-seg",
+            role: "group",
+            "aria-label": "Grupo",
+            "data-models-group-tabs": "true"
+          },
+          props.groupTabs.map((item) => {
+            const active = props.selectedGroup === item.value;
+            return h(
+              "button",
+              {
+                key: item.value,
+                type: "button",
+                className: "nm-models-seg-btn",
+                "aria-pressed": active ? "true" : "false",
+                "data-group-tab": item.value,
+                disabled: Boolean(item.disabled),
+                title: item.title || item.label,
+                onClick: () => {
+                  var _a;
+                  if (item.disabled) return;
+                  (_a = props.onSelectGroup) == null ? void 0 : _a.call(props, item.value);
+                }
+              },
+              item.brand ? renderBrandIcon(React, {
+                brand: item.brand,
+                hostIcons: props.hostIcons,
+                size: 15
+              }) : null,
+              h("span", null, item.label),
+              h("span", { className: "nm-models-seg-count" }, String(item.count))
+            );
+          })
+        )
+      ),
+      hasFacets && props.filtersOpen && h(
+        "div",
+        { className: "nm-filterbar-facets-group", "data-filter-selects": "true" },
+        props.facets.map((facet) => {
+          const isActive = facet.value !== facet.defaultValue;
+          return h(
+            "label",
+            {
+              key: facet.id,
+              className: "nm-filterbar-select-wrap",
+              "data-filter-facet": facet.id,
+              "data-active": isActive ? "true" : "false"
+            },
+            h("span", { className: "nm-filterbar-select-label" }, facet.label),
+            h(
+              "select",
+              {
+                className: "nm-filterbar-select",
+                "aria-label": facet.ariaLabel || facet.label,
+                "data-filter-select": facet.id,
+                value: facet.value,
+                onChange: (e) => {
+                  var _a;
+                  return facet.onChange(String(((_a = e == null ? void 0 : e.target) == null ? void 0 : _a.value) ?? ""));
+                }
+              },
+              facet.options.map(
+                (opt) => h(
+                  "option",
+                  { key: opt.value, value: opt.value, disabled: Boolean(opt.disabled) },
+                  typeof opt.count === "number" ? `${opt.label} (${opt.count})` : opt.label
+                )
+              )
+            )
+          );
+        })
+      )
+    )
+  );
+}
+function renderPaginationBar(React, props) {
+  const h = React.createElement;
+  const { pagination } = props;
+  if (pagination.totalItems === 0) return null;
+  const pageNumbers = buildVisiblePageNumbers(pagination.page, pagination.totalPages);
+  const sizes = props.pageSizeOptions || PAGE_SIZE_OPTIONS;
+  return h(
+    "div",
+    {
+      className: "nm-pagination",
+      "data-pagination-bar": "true",
+      role: "navigation",
+      "aria-label": "Paginação da lista"
+    },
+    h(
+      "span",
+      { "data-pagination-summary": "true" },
+      pagination.summaryText
+    ),
+    h(
+      "div",
+      { className: "nm-pagination-controls" },
+      h(
+        "label",
+        { className: "nm-filterbar-select-wrap", "data-pagination-size-wrap": "true" },
+        h("span", { className: "nm-filterbar-select-label" }, "Por página"),
+        h(
+          "select",
+          {
+            className: "nm-filterbar-select",
+            "aria-label": "Itens por página",
+            "data-pagination-size": "true",
+            value: String(pagination.pageSize),
+            onChange: (e) => {
+              var _a;
+              const parsed = Number((_a = e == null ? void 0 : e.target) == null ? void 0 : _a.value);
+              if (parsed === 25 || parsed === 50 || parsed === 100) {
+                props.onPageSizeChange(parsed);
+              }
+            }
+          },
+          sizes.map((sz) => h("option", { key: String(sz), value: String(sz) }, String(sz)))
+        )
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "nm-pagination-btn",
+          "data-pagination-prev": "true",
+          disabled: pagination.page <= 1,
+          "aria-label": "Página anterior",
+          onClick: () => props.onPageChange(Math.max(1, pagination.page - 1))
+        },
+        "Anterior"
+      ),
+      pageNumbers.map(
+        (entry, idx) => entry === "ellipsis" ? h("span", { key: `el-${idx}`, className: "nm-pagination-ellipsis", "aria-hidden": "true" }, "…") : h(
+          "button",
+          {
+            key: `p-${entry}`,
+            type: "button",
+            className: "nm-pagination-btn",
+            "data-pagination-page": String(entry),
+            "aria-current": entry === pagination.page ? "page" : void 0,
+            onClick: () => props.onPageChange(entry)
+          },
+          String(entry)
+        )
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "nm-pagination-btn",
+          "data-pagination-next": "true",
+          disabled: pagination.page >= pagination.totalPages,
+          "aria-label": "Próxima página",
+          onClick: () => props.onPageChange(Math.min(pagination.totalPages, pagination.page + 1))
+        },
+        "Próxima"
+      )
+    )
+  );
+}
+const MODELS_FILTERS_STORAGE_KEY = "nexusmind.models.filters.v1";
+const MODELS_METRICS_CACHE_TTL_MS = 5 * 60 * 1e3;
+const DEFAULT_MODELS_FILTER_STATE = Object.freeze({
+  search: "",
+  providers: [],
+  group: "all",
+  state: "active",
+  designation: "all",
+  quality: "all",
+  cost: "all",
+  sort: "most_used_30d",
+  pageSize: DEFAULT_PAGE_SIZE
+});
+const VALID_STATES = /* @__PURE__ */ new Set(["active", "disabled", "all"]);
+const VALID_DESIGNATIONS = /* @__PURE__ */ new Set(["all", "auto", "vip", "blocked"]);
+const VALID_QUALITIES = /* @__PURE__ */ new Set(["all", "approved", "rejected", "unmeasured"]);
+const VALID_COSTS = /* @__PURE__ */ new Set(["all", "free", "up_to_1", "up_to_5", "above_5"]);
+const VALID_SORTS = /* @__PURE__ */ new Set(["most_used_30d", "name", "cost", "latency", "score"]);
+const VALID_PAGE_SIZES = /* @__PURE__ */ new Set([25, 50, 100]);
+function sanitizeModelsFilterState(raw, defaults = { ...DEFAULT_MODELS_FILTER_STATE, providers: [] }) {
+  const providers = Array.isArray(raw.providers) ? Array.from(
+    new Set(
+      raw.providers.map((p) => String(p || "").trim().toLowerCase()).filter((p) => Boolean(p) && p in BRAND_DISPLAY_NAMES)
+    )
+  ) : [...defaults.providers];
+  const state = VALID_STATES.has(raw.state) ? raw.state : defaults.state;
+  const designation = VALID_DESIGNATIONS.has(raw.designation) ? raw.designation : defaults.designation;
+  const quality = VALID_QUALITIES.has(raw.quality) ? raw.quality : defaults.quality;
+  const cost = VALID_COSTS.has(raw.cost) ? raw.cost : defaults.cost;
+  const sort = VALID_SORTS.has(raw.sort) ? raw.sort : defaults.sort;
+  const rawSize = Number(raw.pageSize);
+  const pageSize = VALID_PAGE_SIZES.has(rawSize) ? rawSize : defaults.pageSize;
+  return {
+    search: typeof raw.search === "string" ? raw.search : defaults.search,
+    providers,
+    group: typeof raw.group === "string" && raw.group.trim() ? raw.group.trim() : defaults.group,
+    state,
+    designation,
+    quality,
+    cost,
+    sort,
+    pageSize
+  };
+}
+function hasActiveModelsFilters(filters) {
+  return filters.search.trim() !== "" || filters.providers.length > 0 || filters.group !== "all" || filters.state !== "active" || filters.designation !== "all" || filters.quality !== "all" || filters.cost !== "all" || filters.sort !== "most_used_30d";
+}
+function countActiveSecondaryFacets(filters) {
+  let count = 0;
+  if (filters.state !== "active") count += 1;
+  if (filters.designation !== "all") count += 1;
+  if (filters.quality !== "all") count += 1;
+  if (filters.cost !== "all") count += 1;
+  return count;
+}
+const MODELS_METRICS_CACHE = /* @__PURE__ */ new Map();
+function metricsCacheKeyForToken(token) {
+  const trimmed = token.trim();
+  if (!trimmed) return "";
+  return `${trimmed.slice(0, 12)}:${trimmed.length}`;
+}
+function getModelsMetricsCacheEntry(token, nowMs = Date.now()) {
+  const key = metricsCacheKeyForToken(token);
+  if (!key) return null;
+  const entry = MODELS_METRICS_CACHE.get(key);
+  if (!entry) return null;
+  if (nowMs - entry.fetchedAt > MODELS_METRICS_CACHE_TTL_MS) {
+    MODELS_METRICS_CACHE.delete(key);
+    return null;
+  }
+  return entry;
+}
+function setModelsMetricsCacheEntry(token, entry, nowMs = Date.now()) {
+  const key = metricsCacheKeyForToken(token);
+  if (!key) return;
+  MODELS_METRICS_CACHE.set(key, { ...entry, fetchedAt: nowMs });
+}
+function clearModelsMetricsCache() {
+  MODELS_METRICS_CACHE.clear();
+}
 const MODELS_TAB_BULK_ACTIONS = Object.freeze([
   { id: "enable_filtered", label: "Ativar filtrados", destructive: false },
   {
@@ -13471,6 +14230,13 @@ const MODELS_TAB_BULK_ACTIONS = Object.freeze([
     confirmDescription: "Modelos que falharam nos testes recentes serão desativados do catálogo local."
   },
   { id: "refresh_catalog", label: "Atualizar catálogo", destructive: false }
+]);
+const MODELS_SORT_OPTIONS = Object.freeze([
+  { value: "most_used_30d", label: "Mais usado (30 d)" },
+  { value: "name", label: "Nome" },
+  { value: "cost", label: "Custo" },
+  { value: "latency", label: "Latência" },
+  { value: "score", label: "Nota" }
 ]);
 function formatModelUsageSubtext(agentCount) {
   const safe = Number.isFinite(agentCount) ? Math.max(0, Math.floor(agentCount)) : 0;
@@ -13525,6 +14291,56 @@ function countAgentsByModelFromSnapshot(ctx) {
   }
   return counts;
 }
+function resolveModelCostPerMillionUsd(item, cachedUsage) {
+  var _a;
+  const mid = String((item == null ? void 0 : item.id) || "").trim().toLowerCase();
+  if (mid.includes(":free") || mid.endsWith("-free") || mid.endsWith("/free")) {
+    return 0;
+  }
+  const direct = [item.costPerMillion, item.price_per_m, (_a = item.pricing) == null ? void 0 : _a.per_million];
+  for (const val of direct) {
+    const n = typeof val === "string" ? Number(val) : val;
+    if (typeof n === "number" && Number.isFinite(n) && n >= 0) {
+      return n;
+    }
+  }
+  if (item.pricing && (item.pricing.prompt !== void 0 || item.pricing.completion !== void 0)) {
+    const p = Number(item.pricing.prompt ?? 0);
+    const c = Number(item.pricing.completion ?? 0);
+    if (Number.isFinite(p) && Number.isFinite(c) && p >= 0 && c >= 0) {
+      if (p === 0 && c === 0) return 0;
+      const blended = c > 0 ? p * 0.7 + c * 0.3 : p;
+      return blended < 0.01 ? blended * 1e6 : blended;
+    }
+  }
+  if (cachedUsage && typeof cachedUsage === "object") {
+    const directUsageCost = Number(cachedUsage.costPerMillion ?? cachedUsage.cost_per_m);
+    if (Number.isFinite(directUsageCost) && directUsageCost >= 0) return directUsageCost;
+    const cost = Number(cachedUsage.actual_cost ?? cachedUsage.cost);
+    const tokens = Number(cachedUsage.total_tokens ?? cachedUsage.tokens);
+    if (Number.isFinite(cost) && Number.isFinite(tokens) && tokens > 0 && cost >= 0) {
+      return cost / tokens * 1e6;
+    }
+  }
+  return null;
+}
+function classifyModelCostBucket(costPerMillionUsd) {
+  if (costPerMillionUsd === null || !Number.isFinite(costPerMillionUsd)) return "unknown";
+  if (costPerMillionUsd <= 0) return "free";
+  if (costPerMillionUsd <= 1) return "up_to_1";
+  if (costPerMillionUsd <= 5) return "up_to_5";
+  return "above_5";
+}
+function resolveModelQualityInfo(qualRes, benchEntry) {
+  const score = typeof (qualRes == null ? void 0 : qualRes.score) === "number" && Number.isFinite(qualRes.score) ? qualRes.score : typeof (benchEntry == null ? void 0 : benchEntry.qualityScore) === "number" && Number.isFinite(benchEntry.qualityScore) ? benchEntry.qualityScore : null;
+  if ((qualRes == null ? void 0 : qualRes.status) === "approved" || (benchEntry == null ? void 0 : benchEntry.toolCallOk) === true) {
+    return { bucket: "approved", score };
+  }
+  if ((qualRes == null ? void 0 : qualRes.status) === "rejected" || (benchEntry == null ? void 0 : benchEntry.toolCallOk) === false || benchEntry && benchEntry.online === false) {
+    return { bucket: "rejected", score };
+  }
+  return { bucket: "unmeasured", score };
+}
 function resolveModelRowStatus(params) {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i;
   if (params.isDisabled) {
@@ -13570,6 +14386,38 @@ function resolveShortGroupLabel(groupId, activeGroupsMap) {
   const stripped = raw.replace(/^saldo\s+/i, "").replace(/[-\s]+saldo$/i, "").trim();
   return stripped || (grp == null ? void 0 : grp.platformLabel) || raw || "Geral";
 }
+function comparePreparedRows(a, b, sortBy) {
+  switch (sortBy) {
+    case "name":
+      return a.id.localeCompare(b.id);
+    case "cost": {
+      const ca = a.costPerMillionUsd === null ? Number.POSITIVE_INFINITY : a.costPerMillionUsd;
+      const cb = b.costPerMillionUsd === null ? Number.POSITIVE_INFINITY : b.costPerMillionUsd;
+      if (ca !== cb) return ca - cb;
+      return a.id.localeCompare(b.id);
+    }
+    case "latency": {
+      const la = a.latencyP50Ms === null ? Number.POSITIVE_INFINITY : a.latencyP50Ms;
+      const lb = b.latencyP50Ms === null ? Number.POSITIVE_INFINITY : b.latencyP50Ms;
+      if (la !== lb) return la - lb;
+      return a.id.localeCompare(b.id);
+    }
+    case "score": {
+      const sa = a.qualityScore === null ? Number.NEGATIVE_INFINITY : a.qualityScore;
+      const sb = b.qualityScore === null ? Number.NEGATIVE_INFINITY : b.qualityScore;
+      if (sb !== sa) return sb - sa;
+      return a.id.localeCompare(b.id);
+    }
+    case "most_used_30d":
+    default: {
+      const sa = a.spend30dUsd ?? 0;
+      const sb = b.spend30dUsd ?? 0;
+      if (sb !== sa) return sb - sa;
+      if (b.agentCount !== a.agentCount) return b.agentCount - a.agentCount;
+      return a.id.localeCompare(b.id);
+    }
+  }
+}
 function prepareModelsList(input) {
   const disabledSet = new Set(input.disabledModels || []);
   const spendMap = input.spendByModel || {};
@@ -13581,40 +14429,42 @@ function prepareModelsList(input) {
   const bench = input.qualityBench || {};
   const quarantines = input.quarantines || {};
   const q = String(input.searchQuery || "").trim().toLowerCase();
-  const groupCounts = { all: 0 };
-  for (const g of input.activeGroups) {
-    groupCounts[g.id] = 0;
-  }
-  const activeRows = [];
-  const disabledRows = [];
+  const selectedProviders = Array.isArray(input.selectedProviders) ? input.selectedProviders : [];
+  const providerSet = new Set(selectedProviders);
+  const stateFilter = input.stateFilter ?? (input.showDisabled ? "all" : "active");
+  const designationFilter = input.designationFilter ?? "all";
+  const qualityFilter = input.qualityFilter ?? "all";
+  const costFilter = input.costFilter ?? "all";
+  const sortBy = input.sortBy ?? "most_used_30d";
+  const allRows = [];
+  const providerTotals = {};
   for (const item of input.models || []) {
     const mid = String((item == null ? void 0 : item.id) || "").trim();
     if (!mid) continue;
     const grps = input.getModelGroups(item, input.activeGroupsMap);
     const isDisabled = disabledSet.has(mid);
-    if (!isDisabled) {
-      groupCounts.all += 1;
-      for (const gid of grps) {
-        groupCounts[gid] = (groupCounts[gid] ?? 0) + 1;
-      }
-    }
-    if (input.selectedGroup !== "all" && !grps.includes(input.selectedGroup)) {
-      continue;
-    }
     const primaryGroupId = (input.selectedGroup !== "all" && grps.includes(input.selectedGroup) ? input.selectedGroup : null) || (item.primaryGroup && input.activeGroupsMap[item.primaryGroup] ? item.primaryGroup : null) || grps[0] || "nexusmind_openai";
     const groupLabel = resolveShortGroupLabel(primaryGroupId, input.activeGroupsMap);
-    if (q && !mid.toLowerCase().includes(q) && !groupLabel.toLowerCase().includes(q)) {
-      continue;
-    }
+    const primaryGroupObj = input.activeGroupsMap[primaryGroupId];
+    const brand = resolveBrandFromModelOrPlatform({
+      model: mid,
+      platform: primaryGroupObj == null ? void 0 : primaryGroupObj.platformKey,
+      groupId: primaryGroupId,
+      groupLabel
+    });
+    providerTotals[brand] = (providerTotals[brand] ?? 0) + 1;
     const agentCount = Number(agentCounts[mid] ?? 0);
     const cachedUsage = usageCache[mid];
     const rawSpend = typeof spendMap[mid] === "number" ? spendMap[mid] : typeof (cachedUsage == null ? void 0 : cachedUsage.actual_cost) === "number" ? cachedUsage.actual_cost : typeof (cachedUsage == null ? void 0 : cachedUsage.cost) === "number" ? cachedUsage.cost : null;
     const spend30dUsd = typeof rawSpend === "number" && Number.isFinite(rawSpend) && rawSpend > 0 ? rawSpend : null;
+    const costPerMillionUsd = resolveModelCostPerMillionUsd(item, cachedUsage);
+    const costBucket = classifyModelCostBucket(costPerMillionUsd);
     const testRes = tests[mid];
     const qualRes = quals[mid];
     const monitor = monitorMap[mid];
     const benchEntry = bench[mid];
     const rawLatency = typeof (monitor == null ? void 0 : monitor.p50Ms) === "number" && monitor.p50Ms > 0 ? monitor.p50Ms : typeof (testRes == null ? void 0 : testRes.latency) === "number" && testRes.latency > 0 ? testRes.latency : typeof (benchEntry == null ? void 0 : benchEntry.latencyMs) === "number" && benchEntry.latencyMs > 0 ? benchEntry.latencyMs : typeof (cachedUsage == null ? void 0 : cachedUsage.avgLatencyMs) === "number" && cachedUsage.avgLatencyMs > 0 ? cachedUsage.avgLatencyMs : null;
+    const qualityInfo = resolveModelQualityInfo(qualRes, benchEntry);
     const status = resolveModelRowStatus({
       isDisabled,
       testRes,
@@ -13624,36 +14474,113 @@ function prepareModelsList(input) {
       quarantine: quarantines[mid]
     });
     const accessMode = input.vipPolicy ? getModelAccessMode(mid, primaryGroupId, input.vipPolicy, input.disabledModels) : isDisabled ? "blocked" : "auto";
-    const row = {
+    allRows.push({
       id: mid,
       item,
+      brand,
       isDisabled,
       groupId: primaryGroupId,
+      groups: grps,
       groupLabel,
       agentCount,
       usageSubtext: formatModelUsageSubtext(agentCount),
       spend30dUsd,
+      costPerMillionUsd,
+      costBucket,
       latencyP50Ms: rawLatency,
+      qualityBucket: qualityInfo.bucket,
+      qualityScore: qualityInfo.score,
       status,
       accessMode,
       testRes,
       qualRes
-    };
-    if (isDisabled) {
-      disabledRows.push(row);
-    } else {
-      activeRows.push(row);
+    });
+  }
+  const matchesSearch = (r) => !q || r.id.toLowerCase().includes(q) || r.groupLabel.toLowerCase().includes(q) || (BRAND_DISPLAY_NAMES[r.brand] || "").toLowerCase().includes(q);
+  const matchesProvider = (r) => providerSet.size === 0 || providerSet.has(r.brand);
+  const matchesGroup = (r) => input.selectedGroup === "all" || r.groups.includes(input.selectedGroup);
+  const matchesState = (r) => stateFilter === "all" || (stateFilter === "active" ? !r.isDisabled : r.isDisabled);
+  const matchesDesignation = (r) => designationFilter === "all" || r.accessMode === designationFilter;
+  const matchesQuality = (r) => qualityFilter === "all" || r.qualityBucket === qualityFilter;
+  const matchesCost = (r) => costFilter === "all" || r.costBucket === costFilter;
+  const facetCounts = {
+    providers: {},
+    groups: { all: 0 },
+    state: { active: 0, disabled: 0, all: 0 },
+    designation: { all: 0, auto: 0, vip: 0, blocked: 0 },
+    quality: { all: 0, approved: 0, rejected: 0, unmeasured: 0 },
+    cost: { all: 0, free: 0, up_to_1: 0, up_to_5: 0, above_5: 0 }
+  };
+  for (const g of input.activeGroups) {
+    facetCounts.groups[g.id] = 0;
+  }
+  const activeRows = [];
+  const disabledRows = [];
+  for (const r of allRows) {
+    const mSearch = matchesSearch(r);
+    const mProv = matchesProvider(r);
+    const mGroup = matchesGroup(r);
+    const mState = matchesState(r);
+    const mDesig = matchesDesignation(r);
+    const mQual = matchesQuality(r);
+    const mCost = matchesCost(r);
+    if (mSearch && mGroup && mState && mDesig && mQual && mCost) {
+      facetCounts.providers[r.brand] = (facetCounts.providers[r.brand] ?? 0) + 1;
+    }
+    if (mSearch && mProv && mState && mDesig && mQual && mCost) {
+      facetCounts.groups.all += 1;
+      for (const gid of r.groups) {
+        facetCounts.groups[gid] = (facetCounts.groups[gid] ?? 0) + 1;
+      }
+    }
+    if (mSearch && mProv && mGroup && mDesig && mQual && mCost) {
+      facetCounts.state.all += 1;
+      if (r.isDisabled) facetCounts.state.disabled += 1;
+      else facetCounts.state.active += 1;
+    }
+    if (mSearch && mProv && mGroup && mState && mQual && mCost) {
+      facetCounts.designation.all += 1;
+      facetCounts.designation[r.accessMode] += 1;
+    }
+    if (mSearch && mProv && mGroup && mState && mDesig && mCost) {
+      facetCounts.quality.all += 1;
+      facetCounts.quality[r.qualityBucket] += 1;
+    }
+    if (mSearch && mProv && mGroup && mState && mDesig && mQual) {
+      facetCounts.cost.all += 1;
+      if (r.costBucket !== "unknown") {
+        facetCounts.cost[r.costBucket] += 1;
+      }
+    }
+    if (mSearch && mProv && mGroup && mDesig && mQual && mCost) {
+      if (r.isDisabled) {
+        disabledRows.push(r);
+      } else {
+        activeRows.push(r);
+      }
     }
   }
-  activeRows.sort((a, b) => {
-    const sa = a.spend30dUsd ?? 0;
-    const sb = b.spend30dUsd ?? 0;
-    if (sb !== sa) return sb - sa;
-    if (b.agentCount !== a.agentCount) return b.agentCount - a.agentCount;
-    return a.id.localeCompare(b.id);
+  activeRows.sort((a, b) => comparePreparedRows(a, b, sortBy));
+  disabledRows.sort(
+    (a, b) => sortBy === "most_used_30d" ? a.id.localeCompare(b.id) : comparePreparedRows(a, b, sortBy)
+  );
+  let visibleRows;
+  if (stateFilter === "disabled") {
+    visibleRows = [...disabledRows];
+  } else if (stateFilter === "all") {
+    visibleRows = [...activeRows, ...disabledRows];
+  } else {
+    visibleRows = [...activeRows];
+  }
+  const availableProviders = Object.keys(providerTotals).sort((a, b) => {
+    const ca = facetCounts.providers[a] ?? 0;
+    const cb = facetCounts.providers[b] ?? 0;
+    if (cb !== ca) return cb - ca;
+    const ta = providerTotals[a] ?? 0;
+    const tb = providerTotals[b] ?? 0;
+    if (tb !== ta) return tb - ta;
+    return (BRAND_DISPLAY_NAMES[a] || a).localeCompare(BRAND_DISPLAY_NAMES[b] || b);
   });
-  disabledRows.sort((a, b) => a.id.localeCompare(b.id));
-  const visibleRows = input.showDisabled ? [...activeRows, ...disabledRows] : [...activeRows];
   return {
     visibleRows,
     activeRows,
@@ -13661,7 +14588,10 @@ function prepareModelsList(input) {
     activeCount: activeRows.length,
     disabledCount: disabledRows.length,
     totalInScope: activeRows.length + disabledRows.length,
-    groupCounts
+    totalCatalogCount: allRows.length,
+    groupCounts: facetCounts.groups,
+    facetCounts,
+    availableProviders
   };
 }
 function getLast30DaysRange(now = /* @__PURE__ */ new Date()) {
@@ -13677,35 +14607,6 @@ const MODELS_TAB_CSS = `
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-}
-
-[data-nexusmind-root="true"] .nm-models-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-[data-nexusmind-root="true"] .nm-models-search {
-  flex: 1 1 210px;
-  min-width: 150px;
-  border: 1px solid var(--nm-border);
-  background: var(--nm-card);
-  color: var(--nm-fg);
-  border-radius: 10px;
-  padding: 7px 12px;
-  font-size: 13.5px;
-  outline: none;
-  transition: border-color 0.12s ease;
-}
-
-[data-nexusmind-root="true"] .nm-models-search::placeholder {
-  color: var(--nm-muted);
-}
-
-[data-nexusmind-root="true"] .nm-models-search:focus {
-  border-color: var(--nm-primary-border);
 }
 
 [data-nexusmind-root="true"] .nm-models-seg-scroll {
@@ -13859,12 +14760,6 @@ const MODELS_TAB_CSS = `
   height: 1px;
   background: var(--nm-border);
   margin: 4px 4px;
-}
-
-[data-nexusmind-root="true"] .nm-models-menu-section-label {
-  font-size: 11.5px;
-  color: var(--nm-muted);
-  padding: 4px 10px 2px;
 }
 
 [data-nexusmind-root="true"] .nm-models-confirm {
@@ -14057,6 +14952,11 @@ const MODELS_TAB_CSS = `
   font-size: 13.5px;
 }
 
+[data-nexusmind-root="true"] .nm-models-empty-title {
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
 [data-nexusmind-root="true"] .nm-models-source-note {
   display: flex;
   align-items: center;
@@ -14110,27 +15010,241 @@ const MODELS_TAB_CSS = `
     display: none;
   }
 }
-` + ICON_ACTION_CSS;
+` + FILTER_BAR_CSS + ICON_ACTION_CSS;
+function areModelRowPropsEqual(prev, next) {
+  if (prev.confirmAction !== next.confirmAction) return false;
+  if (prev.hostUI !== next.hostUI || prev.hostIcons !== next.hostIcons) return false;
+  const a = prev.row;
+  const b = next.row;
+  return a.id === b.id && a.brand === b.brand && a.isDisabled === b.isDisabled && a.groupLabel === b.groupLabel && a.agentCount === b.agentCount && a.spend30dUsd === b.spend30dUsd && a.latencyP50Ms === b.latencyP50Ms && a.status.state === b.status.state && a.status.label === b.status.label && a.status.tone === b.status.tone && a.status.detail === b.status.detail && a.accessMode === b.accessMode && a.testRes === b.testRes && a.qualRes === b.qualRes;
+}
 function createModelsTabComponent(ctx) {
   const React = ctx.react;
   const h = React.createElement;
+  function ModelRowImpl(p) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+    const { row, confirmAction, hostIcons, hostUI } = p;
+    const spendLabel = formatModelSpend30dPtBr(row.spend30dUsd);
+    const latencyLabel = formatModelLatencyP50PtBr(row.latencyP50Ms);
+    const ledTone = row.status.tone === "ok" ? "ok" : row.status.tone === "warn" ? "warn" : row.status.tone === "danger" ? "danger" : void 0;
+    return h(
+      "div",
+      {
+        key: row.id,
+        className: `nm-models-row nm-num${row.isDisabled ? " is-disabled" : ""}`,
+        "data-model-row": row.id,
+        "data-model-disabled": row.isDisabled ? "true" : "false",
+        "data-model-state": row.status.state,
+        "data-model-brand": row.brand
+      },
+      // Coluna 1: BrandIcon (SVG em cache) + Modelo + linha secundária ("Usado por N agentes")
+      h(
+        "div",
+        { className: "nm-models-name-wrap" },
+        renderBrandIcon(React, {
+          brand: row.brand,
+          model: row.id,
+          platform: row.groupLabel,
+          hostIcons,
+          size: 18
+        }),
+        h(
+          "div",
+          { className: "nm-models-name-col" },
+          h(
+            "div",
+            { className: "nm-models-name-line" },
+            h("span", { className: "nm-models-name", title: row.id }, row.id),
+            row.accessMode === "vip" && !row.isDisabled && h("span", { className: "nm-pill", "data-tone": "warn" }, "VIP")
+          ),
+          h("span", { className: "nm-models-sub" }, row.usageSubtext)
+        )
+      ),
+      // Coluna 2: Grupo
+      h("span", { className: "nm-models-col-group nm-models-cell-muted", title: row.groupLabel }, row.groupLabel),
+      // Coluna 3: Gasto 30 dias
+      h("span", { className: "nm-models-col-spend" }, spendLabel),
+      // Coluna 4: Latência p50
+      h("span", { className: "nm-models-col-latency nm-models-cell-muted" }, latencyLabel),
+      // Coluna 5: Estado (LED + rótulo)
+      h(
+        "span",
+        {
+          className: "nm-models-col-status nm-models-status",
+          title: row.status.detail || row.status.label
+        },
+        h("i", { className: "nm-led", "data-tone": ledTone, "aria-hidden": "true" }),
+        h("span", null, row.status.label)
+      ),
+      // Coluna 6: Ações diretas em ícone
+      h(
+        "div",
+        { className: "nm-models-row-actions" },
+        confirmAction ? h(
+          "div",
+          { className: "nm-models-row-confirm", "data-row-confirm": row.id },
+          h("span", null, confirmAction === "block" ? "Bloquear?" : "Desativar?"),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              "data-row-confirm-cancel": "true",
+              onClick: p.onCancelConfirm
+            },
+            "Cancelar"
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              "data-variant": "danger",
+              "data-row-confirm-accept": confirmAction,
+              onClick: () => p.onAcceptConfirm(row.id, confirmAction)
+            },
+            "Confirmar"
+          )
+        ) : h(
+          React.Fragment,
+          null,
+          renderIconAction(React, {
+            kind: "test",
+            "aria-label": ((_a = row.testRes) == null ? void 0 : _a.status) === "testing" ? "Testando modelo" : "Testar modelo",
+            title: ((_b = row.testRes) == null ? void 0 : _b.status) === "ok" && typeof row.testRes.latency === "number" ? `Testado (${row.testRes.latency} ms)` : ((_c = row.testRes) == null ? void 0 : _c.status) === "error" ? row.testRes.errorMsg || "Falha no teste" : "Testar modelo",
+            active: ((_d = row.testRes) == null ? void 0 : _d.status) === "ok",
+            busy: ((_e = row.testRes) == null ? void 0 : _e.status) === "testing",
+            hostUI,
+            dataAttrs: { "data-row-action": "test", "data-model-id": row.id },
+            onClick: () => p.onTest(row.id)
+          }),
+          renderIconAction(React, {
+            kind: "qualify",
+            "aria-label": ((_f = row.qualRes) == null ? void 0 : _f.status) === "testing" ? "Qualificando modelo" : "Qualificar modelo",
+            title: ((_g = row.qualRes) == null ? void 0 : _g.status) === "approved" ? `Qualificado (${row.qualRes.score ?? 100} pts)` : ((_h = row.qualRes) == null ? void 0 : _h.status) === "rejected" ? row.qualRes.error || "Não qualificado" : "Qualificar para Tiers",
+            active: ((_i = row.qualRes) == null ? void 0 : _i.status) === "approved",
+            busy: ((_j = row.qualRes) == null ? void 0 : _j.status) === "testing",
+            hostUI,
+            dataAttrs: { "data-row-action": "qualify", "data-model-id": row.id },
+            onClick: () => p.onQualify(row.id)
+          }),
+          renderIconActionGroup(React, `Modo de acesso de ${row.id}`, [
+            renderIconAction(React, {
+              kind: "auto",
+              "aria-label": "Modo Automático",
+              title: "Modo Automático",
+              active: row.accessMode === "auto",
+              hostUI,
+              dataAttrs: { "data-row-mode": "auto", "data-model-id": row.id },
+              onClick: () => p.onSetAccessMode(row.id, "auto")
+            }),
+            renderIconAction(React, {
+              kind: "vip",
+              "aria-label": "Modo VIP",
+              title: "Modo VIP",
+              active: row.accessMode === "vip",
+              hostUI,
+              dataAttrs: { "data-row-mode": "vip", "data-model-id": row.id },
+              onClick: () => p.onSetAccessMode(row.id, "vip")
+            }),
+            renderIconAction(React, {
+              kind: "block",
+              "aria-label": "Bloquear modelo",
+              title: "Bloquear modelo",
+              active: row.accessMode === "blocked",
+              destructive: true,
+              hostUI,
+              dataAttrs: { "data-row-mode": "blocked", "data-model-id": row.id },
+              onClick: () => {
+                if (row.accessMode === "blocked") return;
+                p.onRequestConfirm(row.id, "block");
+              }
+            })
+          ]),
+          renderIconAction(React, {
+            kind: "power",
+            "aria-label": row.isDisabled ? "Ativar modelo" : "Desativar modelo",
+            title: row.isDisabled ? "Ativar modelo" : "Desativar modelo",
+            active: !row.isDisabled,
+            destructive: !row.isDisabled,
+            hostUI,
+            dataAttrs: { "data-row-action": "toggle", "data-model-id": row.id },
+            onClick: () => {
+              if (row.isDisabled) {
+                p.onToggleEnable(row.id);
+              } else {
+                p.onRequestConfirm(row.id, "toggle");
+              }
+            }
+          })
+        )
+      ),
+      // Resumo compacto para telas <= 760 px
+      h(
+        "div",
+        { className: "nm-models-mobile-meta" },
+        h("span", null, row.groupLabel),
+        h("span", null, spendLabel),
+        h("span", null, latencyLabel),
+        h(
+          "span",
+          { className: "nm-models-status" },
+          h("i", { className: "nm-led", "data-tone": ledTone, "aria-hidden": "true" }),
+          h("span", null, row.status.label)
+        )
+      )
+    );
+  }
+  const hasReactMemo = typeof React.memo === "function";
+  const ModelRow = hasReactMemo ? React.memo(ModelRowImpl, areModelRowPropsEqual) : ModelRowImpl;
   return function ModelsTab(props) {
-    const [selectedGroup, setSelectedGroup] = React.useState("all");
-    const [searchQuery, setSearchQuery] = React.useState("");
-    const [showDisabled, setShowDisabled] = React.useState(Boolean(props.initialShowDisabled));
+    const storageKey = props.storageKey || MODELS_FILTERS_STORAGE_KEY;
+    const shouldPersist = props.persistFilters !== false;
+    const [filters, setFilters] = React.useState(() => {
+      const defaults = {
+        ...DEFAULT_MODELS_FILTER_STATE,
+        providers: [],
+        state: props.initialShowDisabled ? "all" : "active"
+      };
+      const loaded = shouldPersist ? loadPersistedFilters(storageKey, defaults, sanitizeModelsFilterState) : defaults;
+      if (typeof props.initialShowDisabled === "boolean") {
+        loaded.state = props.initialShowDisabled ? "all" : "active";
+      }
+      return loaded;
+    });
+    const [searchInput, setSearchInput] = React.useState(filters.search);
+    const [currentPage, setCurrentPage] = React.useState(1);
+    const [filtersOpen, setFiltersOpen] = React.useState(
+      () => typeof props.initialFiltersOpen === "boolean" ? props.initialFiltersOpen : countActiveSecondaryFacets(filters) > 0
+    );
     const [bulkMenuOpen, setBulkMenuOpen] = React.useState(Boolean(props.initialBulkMenuOpen));
     const [pendingRowConfirm, setPendingRowConfirm] = React.useState(null);
-    const hostIcons = React.useMemo(() => detectHostBrandIcons(ctx), []);
     const [pendingConfirm, setPendingConfirm] = React.useState(
       props.initialPendingConfirmAction ?? null
     );
+    const hostIcons = React.useMemo(() => detectHostBrandIcons(ctx), []);
+    React.useEffect(() => {
+      if (searchInput === filters.search) return void 0;
+      const timer = setTimeout(() => {
+        setFilters((prev) => prev.search === searchInput ? prev : { ...prev, search: searchInput });
+        setCurrentPage(1);
+      }, FILTER_SEARCH_DEBOUNCE_MS);
+      return () => clearTimeout(timer);
+    }, [searchInput, filters.search]);
+    React.useEffect(() => {
+      if (!shouldPersist) return;
+      savePersistedFilters(storageKey, filters);
+    }, [shouldPersist, storageKey, filters]);
+    const initialCachedMetrics = !props.initialSpendByModel && props.token ? getModelsMetricsCacheEntry(props.token) : null;
     const [spendByModel, setSpendByModel] = React.useState(
-      () => props.initialSpendByModel || {}
+      () => props.initialSpendByModel || (initialCachedMetrics == null ? void 0 : initialCachedMetrics.spendByModel) || {}
     );
     const [monitorByModel, setMonitorByModel] = React.useState(
-      () => props.initialMonitorByModel || {}
+      () => props.initialMonitorByModel || (initialCachedMetrics == null ? void 0 : initialCachedMetrics.monitorByModel) || {}
     );
-    const [telemetryNote, setTelemetryNote] = React.useState(null);
+    const [telemetryNote, setTelemetryNote] = React.useState(
+      () => (initialCachedMetrics == null ? void 0 : initialCachedMetrics.telemetryNote) ?? null
+    );
     const [agentCountsByModel, setAgentCountsByModel] = React.useState(
       () => props.initialAgentCountsByModel || countAgentsByModelFromSnapshot(ctx)
     );
@@ -14164,7 +15278,17 @@ function createModelsTabComponent(ctx) {
           }
         }
         if (!tok || cancelled) return;
+        const cached = getModelsMetricsCacheEntry(tok);
+        if (cached) {
+          setSpendByModel(cached.spendByModel);
+          setMonitorByModel(cached.monitorByModel);
+          setTelemetryNote(cached.telemetryNote);
+          return;
+        }
         const { start_date, end_date } = getLast30DaysRange();
+        let nextSpend = {};
+        let nextMon = {};
+        let nextNote = null;
         if (shouldUseMcp(tok)) {
           const mcpClient = createNexusMindMcpClient(ctx, { getToken: () => tok });
           const [logsAgg, routerMetrics] = await Promise.all([
@@ -14173,7 +15297,6 @@ function createModelsTabComponent(ctx) {
           ]);
           if (cancelled) return;
           if ((logsAgg == null ? void 0 : logsAgg.data) && Array.isArray(logsAgg.data.byModel)) {
-            const nextSpend = {};
             for (const entry of logsAgg.data.byModel) {
               if (!(entry == null ? void 0 : entry.model)) continue;
               const val = typeof entry.actual_cost === "number" ? entry.actual_cost : entry.cost;
@@ -14181,16 +15304,14 @@ function createModelsTabComponent(ctx) {
                 nextSpend[entry.model] = val;
               }
             }
-            setSpendByModel(nextSpend);
             if (logsAgg.data.notice) {
-              setTelemetryNote(`Gasto de 30 dias (${logsAgg.data.notice})`);
+              nextNote = `Gasto de 30 dias (${logsAgg.data.notice})`;
             } else if (logsAgg.status === "stale") {
-              setTelemetryNote("Gasto de 30 dias em cache local");
+              nextNote = "Gasto de 30 dias em cache local";
             }
           }
           const routerByModel = routerMetrics == null ? void 0 : routerMetrics.by_model;
           if (routerByModel && typeof routerByModel === "object") {
-            const nextMon = {};
             for (const [mid, m] of Object.entries(routerByModel)) {
               const p50 = typeof (m == null ? void 0 : m.p50_latency_ms) === "number" ? m.p50_latency_ms : null;
               const total = typeof (m == null ? void 0 : m.total) === "number" ? m.total : 0;
@@ -14202,51 +15323,54 @@ function createModelsTabComponent(ctx) {
                 errorRate: errRate
               };
             }
-            setMonitorByModel(nextMon);
           }
-          return;
-        }
-        const apiClient = createNexusMindApiClient(ctx, { getToken: () => tok });
-        const wrappedCtx = wrapHostContextForChannelMonitor(ctx);
-        const [modelsSpendRes, monitorModelsRes] = await Promise.all([
-          apiClient.getDashboardModels({ start_date, end_date }).catch(() => null),
-          fetchChannelMonitorModels(wrappedCtx, tok, { range: "24h" }).catch(() => null)
-        ]);
-        if (cancelled) return;
-        if ((modelsSpendRes == null ? void 0 : modelsSpendRes.data) && Array.isArray(modelsSpendRes.data.models)) {
-          const nextSpend = {};
-          for (const entry of modelsSpendRes.data.models) {
-            if (!(entry == null ? void 0 : entry.model)) continue;
-            const val = typeof entry.actual_cost === "number" ? entry.actual_cost : entry.cost;
-            if (typeof val === "number" && Number.isFinite(val)) {
-              nextSpend[entry.model] = val;
+        } else {
+          const apiClient = createNexusMindApiClient(ctx, { getToken: () => tok });
+          const wrappedCtx = wrapHostContextForChannelMonitor(ctx);
+          const [modelsSpendRes, monitorModelsRes] = await Promise.all([
+            apiClient.getDashboardModels({ start_date, end_date }).catch(() => null),
+            fetchChannelMonitorModels(wrappedCtx, tok, { range: "24h" }).catch(() => null)
+          ]);
+          if (cancelled) return;
+          if ((modelsSpendRes == null ? void 0 : modelsSpendRes.data) && Array.isArray(modelsSpendRes.data.models)) {
+            for (const entry of modelsSpendRes.data.models) {
+              if (!(entry == null ? void 0 : entry.model)) continue;
+              const val = typeof entry.actual_cost === "number" ? entry.actual_cost : entry.cost;
+              if (typeof val === "number" && Number.isFinite(val)) {
+                nextSpend[entry.model] = val;
+              }
+            }
+            if (modelsSpendRes.status === "stale") {
+              nextNote = "Gasto de 30 dias em cache (API indisponível no momento)";
             }
           }
-          setSpendByModel(nextSpend);
-          if (modelsSpendRes.status === "stale") {
-            setTelemetryNote("Gasto de 30 dias em cache (API indisponível no momento)");
+          if ((monitorModelsRes == null ? void 0 : monitorModelsRes.data) && Array.isArray(monitorModelsRes.data.items)) {
+            for (const item of monitorModelsRes.data.items) {
+              const mid = String((item == null ? void 0 : item.model) || "").trim();
+              if (!mid) continue;
+              const p50 = typeof ((_b = (_a = item == null ? void 0 : item.metrics) == null ? void 0 : _a.ttft) == null ? void 0 : _b.p50_ms) === "number" ? item.metrics.ttft.p50_ms : typeof ((_d = (_c = item == null ? void 0 : item.metrics) == null ? void 0 : _c.duration) == null ? void 0 : _d.p50_ms) === "number" ? item.metrics.duration.p50_ms : null;
+              nextMon[mid] = {
+                p50Ms: p50,
+                health: ((_e = item == null ? void 0 : item.health) == null ? void 0 : _e.overall) ?? null,
+                errorRate: typeof ((_f = item == null ? void 0 : item.metrics) == null ? void 0 : _f.error_rate) === "number" ? item.metrics.error_rate : null
+              };
+            }
           }
         }
-        if ((monitorModelsRes == null ? void 0 : monitorModelsRes.data) && Array.isArray(monitorModelsRes.data.items)) {
-          const nextMon = {};
-          for (const item of monitorModelsRes.data.items) {
-            const mid = String((item == null ? void 0 : item.model) || "").trim();
-            if (!mid) continue;
-            const p50 = typeof ((_b = (_a = item == null ? void 0 : item.metrics) == null ? void 0 : _a.ttft) == null ? void 0 : _b.p50_ms) === "number" ? item.metrics.ttft.p50_ms : typeof ((_d = (_c = item == null ? void 0 : item.metrics) == null ? void 0 : _c.duration) == null ? void 0 : _d.p50_ms) === "number" ? item.metrics.duration.p50_ms : null;
-            nextMon[mid] = {
-              p50Ms: p50,
-              health: ((_e = item == null ? void 0 : item.health) == null ? void 0 : _e.overall) ?? null,
-              errorRate: typeof ((_f = item == null ? void 0 : item.metrics) == null ? void 0 : _f.error_rate) === "number" ? item.metrics.error_rate : null
-            };
-          }
-          setMonitorByModel(nextMon);
-        }
+        setModelsMetricsCacheEntry(tok, {
+          spendByModel: nextSpend,
+          monitorByModel: nextMon,
+          telemetryNote: nextNote
+        });
+        setSpendByModel(nextSpend);
+        setMonitorByModel(nextMon);
+        setTelemetryNote(nextNote);
       };
       void loadMetrics();
       return () => {
         cancelled = true;
       };
-    }, [props.token, props.models.length]);
+    }, [props.token]);
     const prepared = React.useMemo(
       () => prepareModelsList({
         models: props.models,
@@ -14254,9 +15378,15 @@ function createModelsTabComponent(ctx) {
         activeGroups: props.activeGroups,
         activeGroupsMap: props.activeGroupsMap,
         getModelGroups: props.getModelGroups,
-        selectedGroup,
-        searchQuery,
-        showDisabled,
+        selectedGroup: filters.group,
+        searchQuery: filters.search,
+        showDisabled: filters.state === "all",
+        selectedProviders: filters.providers,
+        stateFilter: filters.state,
+        designationFilter: filters.designation,
+        qualityFilter: filters.quality,
+        costFilter: filters.cost,
+        sortBy: filters.sort,
         spendByModel,
         monitorByModel,
         agentCountsByModel,
@@ -14273,9 +15403,7 @@ function createModelsTabComponent(ctx) {
         props.activeGroups,
         props.activeGroupsMap,
         props.getModelGroups,
-        selectedGroup,
-        searchQuery,
-        showDisabled,
+        filters,
         spendByModel,
         monitorByModel,
         agentCountsByModel,
@@ -14287,6 +15415,66 @@ function createModelsTabComponent(ctx) {
         props.vipPolicy
       ]
     );
+    const pagination = React.useMemo(
+      () => computePagination(prepared.visibleRows.length, currentPage, filters.pageSize),
+      [prepared.visibleRows.length, currentPage, filters.pageSize]
+    );
+    const paginatedRows = React.useMemo(
+      () => prepared.visibleRows.slice(pagination.startIndex, pagination.endIndex),
+      [prepared.visibleRows, pagination.startIndex, pagination.endIndex]
+    );
+    const propsRef = React.useRef(props);
+    propsRef.current = props;
+    const stableCallbacks = React.useMemo(
+      () => ({
+        onTest: (modelId) => void propsRef.current.onTestSingleModel(modelId),
+        onQualify: (modelId) => void propsRef.current.onQualifySingleModel(modelId),
+        onSetAccessMode: (modelId, mode) => {
+          setPendingRowConfirm(null);
+          propsRef.current.onSetModelAccessMode(modelId, mode);
+        },
+        onRequestConfirm: (modelId, action) => {
+          setBulkMenuOpen(false);
+          setPendingRowConfirm({ modelId, action });
+        },
+        onCancelConfirm: () => setPendingRowConfirm(null),
+        onAcceptConfirm: (modelId, action) => {
+          setPendingRowConfirm(null);
+          if (action === "block") {
+            propsRef.current.onSetModelAccessMode(modelId, "blocked");
+          } else {
+            propsRef.current.onToggleModel(modelId);
+          }
+        },
+        onToggleEnable: (modelId) => {
+          setBulkMenuOpen(false);
+          propsRef.current.onToggleModel(modelId);
+        }
+      }),
+      []
+    );
+    const updateFilter = (key, value) => {
+      setFilters((prev) => ({ ...prev, [key]: value }));
+      setCurrentPage(1);
+    };
+    const handleToggleProvider = (provider) => {
+      const brand = provider;
+      setFilters((prev) => {
+        const exists = prev.providers.includes(brand);
+        const nextProviders = exists ? prev.providers.filter((p) => p !== brand) : [...prev.providers, brand];
+        return { ...prev, providers: nextProviders };
+      });
+      setCurrentPage(1);
+    };
+    const handleClearFilters = () => {
+      setSearchInput("");
+      setFilters((prev) => ({
+        ...DEFAULT_MODELS_FILTER_STATE,
+        providers: [],
+        pageSize: prev.pageSize
+      }));
+      setCurrentPage(1);
+    };
     const executeBulkAction = (actionId) => {
       const scopedAllIds = [...prepared.activeRows, ...prepared.disabledRows].map((r) => r.id);
       const visibleActiveIds = prepared.activeRows.map((r) => r.id);
@@ -14327,134 +15515,180 @@ function createModelsTabComponent(ctx) {
       }
       executeBulkAction(action.id);
     };
-    const groupTabItems = [
-      { value: "all", label: "Todos", count: prepared.groupCounts.all ?? 0 },
+    const providerChips = prepared.availableProviders.map((brand) => ({
+      value: brand,
+      label: BRAND_DISPLAY_NAMES[brand] || brand,
+      brand,
+      count: prepared.facetCounts.providers[brand] ?? 0
+    }));
+    const groupTabs = [
+      { value: "all", label: "Todos", count: prepared.facetCounts.groups.all ?? 0 },
       ...props.activeGroups.map((g) => ({
         value: g.id,
         label: resolveShortGroupLabel(g.id, props.activeGroupsMap),
-        brand: g.platformKey || g.id,
-        count: prepared.groupCounts[g.id] ?? 0,
-        disabled: !g.enabled
+        brand: resolveBrandFromModelOrPlatform({
+          platform: g.platformKey,
+          groupId: g.id,
+          groupLabel: g.groupName
+        }),
+        count: prepared.facetCounts.groups[g.id] ?? 0,
+        disabled: !g.enabled,
+        title: !g.enabled && g.disabledReason ? g.disabledReason : resolveShortGroupLabel(g.id, props.activeGroupsMap)
       }))
     ];
-    const groupTabsNode = h(
-      "div",
-      { className: "nm-models-seg-scroll" },
-      h(
-        "div",
+    const facets = [
+      {
+        id: "state",
+        label: "Estado",
+        value: filters.state,
+        defaultValue: "active",
+        onChange: (val) => updateFilter("state", val),
+        options: [
+          { value: "active", label: "Ativos", count: prepared.facetCounts.state.active },
+          { value: "disabled", label: "Desativados", count: prepared.facetCounts.state.disabled },
+          { value: "all", label: "Todos", count: prepared.facetCounts.state.all }
+        ]
+      },
+      {
+        id: "designation",
+        label: "Designação",
+        value: filters.designation,
+        defaultValue: "all",
+        onChange: (val) => updateFilter("designation", val),
+        options: [
+          { value: "all", label: "Todas", count: prepared.facetCounts.designation.all },
+          { value: "auto", label: "Auto", count: prepared.facetCounts.designation.auto },
+          { value: "vip", label: "VIP", count: prepared.facetCounts.designation.vip },
+          { value: "blocked", label: "Bloqueado", count: prepared.facetCounts.designation.blocked }
+        ]
+      },
+      {
+        id: "quality",
+        label: "Qualidade",
+        value: filters.quality,
+        defaultValue: "all",
+        onChange: (val) => updateFilter("quality", val),
+        options: [
+          { value: "all", label: "Todas", count: prepared.facetCounts.quality.all },
+          { value: "approved", label: "Aprovado tool-calling", count: prepared.facetCounts.quality.approved },
+          { value: "rejected", label: "Reprovado", count: prepared.facetCounts.quality.rejected },
+          { value: "unmeasured", label: "Sem medição", count: prepared.facetCounts.quality.unmeasured }
+        ]
+      },
+      {
+        id: "cost",
+        label: "Custo",
+        value: filters.cost,
+        defaultValue: "all",
+        onChange: (val) => updateFilter("cost", val),
+        options: [
+          { value: "all", label: "Todos", count: prepared.facetCounts.cost.all },
+          { value: "free", label: "Grátis", count: prepared.facetCounts.cost.free },
+          { value: "up_to_1", label: "Até US$ 1/M", count: prepared.facetCounts.cost.up_to_1 },
+          { value: "up_to_5", label: "Até US$ 5/M", count: prepared.facetCounts.cost.up_to_5 },
+          { value: "above_5", label: "Acima de US$ 5/M", count: prepared.facetCounts.cost.above_5 }
+        ]
+      }
+    ];
+    const filtersActive = searchInput.trim() !== "" || hasActiveModelsFilters(filters);
+    const trailingActions = h(
+      React.Fragment,
+      null,
+      props.isOfflineGroups && h(
+        "span",
         {
-          className: "nm-models-seg",
-          role: "group",
-          "aria-label": "Grupo",
-          "data-models-group-tabs": "true"
+          className: "nm-pill",
+          "data-tone": "warn",
+          title: "Usando lista mínima offline porque a API da conta está indisponível"
         },
-        groupTabItems.map((item) => {
-          const active = selectedGroup === item.value;
-          const grpObj = item.value === "all" ? null : props.activeGroupsMap[item.value];
-          return h(
-            "button",
-            {
-              key: item.value,
-              type: "button",
-              className: "nm-models-seg-btn",
-              "aria-pressed": active ? "true" : "false",
-              disabled: Boolean(item.disabled),
-              title: item.disabled && (grpObj == null ? void 0 : grpObj.disabledReason) ? grpObj.disabledReason : item.label,
-              onClick: () => {
-                if (item.disabled) return;
-                setSelectedGroup(item.value);
-              }
-            },
-            item.brand ? renderBrandIcon(React, {
-              platform: item.brand,
-              hostIcons,
-              size: 16
-            }) : null,
-            h("span", null, item.label),
-            h("span", { className: "nm-models-seg-count" }, String(item.count))
-          );
-        })
-      )
-    );
-    const pendingDef = pendingConfirm ? MODELS_TAB_BULK_ACTIONS.find((a) => a.id === pendingConfirm) || null : null;
-    const hiddenNotice = formatHiddenDisabledNotice(prepared.disabledCount, showDisabled);
-    return h(
-      "div",
-      { className: "nm-models-wrap", "data-models-tab-v3": "true" },
-      h("style", { "data-models-tab-css": "true" }, MODELS_TAB_CSS),
-      // 1. Barra superior: busca + grupos dinâmicos em Tabs segmentado + menu "Ações"
+        "Sem conexão"
+      ),
       h(
         "div",
-        { className: "nm-models-toolbar" },
-        h("input", {
-          type: "search",
-          className: "nm-models-search",
-          placeholder: "Buscar modelo",
-          "aria-label": "Buscar modelo",
-          value: searchQuery,
-          onChange: (e) => {
-            var _a;
-            return setSearchQuery(String(((_a = e == null ? void 0 : e.target) == null ? void 0 : _a.value) ?? ""));
-          }
-        }),
-        groupTabsNode,
-        props.isOfflineGroups && h(
-          "span",
-          {
-            className: "nm-pill",
-            "data-tone": "warn",
-            title: "Usando lista mínima offline porque a API da conta está indisponível"
-          },
-          "Sem conexão"
-        ),
+        { className: "nm-models-actions-anchor" },
         h(
+          "button",
+          {
+            type: "button",
+            className: "nm-models-menu-trigger",
+            "aria-haspopup": "menu",
+            "aria-expanded": bulkMenuOpen ? "true" : "false",
+            "data-models-bulk-trigger": "true",
+            onClick: () => {
+              setPendingRowConfirm(null);
+              setBulkMenuOpen((v) => !v);
+            }
+          },
+          "Ações ▾"
+        ),
+        bulkMenuOpen && h(
           "div",
-          { className: "nm-models-actions-anchor" },
-          h(
-            "button",
-            {
-              type: "button",
-              className: "nm-models-menu-trigger",
-              "aria-haspopup": "menu",
-              "aria-expanded": bulkMenuOpen ? "true" : "false",
-              "data-models-bulk-trigger": "true",
-              onClick: () => {
-                setPendingRowConfirm(null);
-                setBulkMenuOpen((v) => !v);
-              }
-            },
-            "Ações ▾"
-          ),
-          bulkMenuOpen && h(
-            "div",
-            {
-              className: "nm-models-popover",
-              role: "menu",
-              "aria-label": "Ações em massa",
-              "data-models-bulk-menu": "true"
-            },
-            MODELS_TAB_BULK_ACTIONS.map(
-              (action, idx) => h(
-                React.Fragment,
-                { key: action.id },
-                idx === 3 || idx === 6 ? h("div", { className: "nm-models-menu-sep" }) : null,
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    role: "menuitem",
-                    className: "nm-models-menu-item",
-                    "data-action-id": action.id,
-                    "data-destructive": action.destructive ? "true" : void 0,
-                    onClick: () => handleSelectBulkAction(action)
-                  },
-                  action.label
-                )
+          {
+            className: "nm-models-popover",
+            role: "menu",
+            "aria-label": "Ações em massa",
+            "data-models-bulk-menu": "true"
+          },
+          MODELS_TAB_BULK_ACTIONS.map(
+            (action, idx) => h(
+              React.Fragment,
+              { key: action.id },
+              idx === 3 || idx === 6 ? h("div", { className: "nm-models-menu-sep" }) : null,
+              h(
+                "button",
+                {
+                  type: "button",
+                  role: "menuitem",
+                  className: "nm-models-menu-item",
+                  "data-action-id": action.id,
+                  "data-destructive": action.destructive ? "true" : void 0,
+                  onClick: () => handleSelectBulkAction(action)
+                },
+                action.label
               )
             )
           )
         )
-      ),
+      )
+    );
+    const pendingDef = pendingConfirm ? MODELS_TAB_BULK_ACTIONS.find((a) => a.id === pendingConfirm) || null : null;
+    const showDisabledFooter = prepared.disabledCount > 0 && filters.state !== "disabled";
+    const hiddenNotice = formatHiddenDisabledNotice(
+      prepared.disabledCount,
+      filters.state === "all"
+    );
+    return h(
+      "div",
+      { className: "nm-models-wrap", "data-models-tab-v3": "true" },
+      h("style", { "data-models-tab-css": "true" }, MODELS_TAB_CSS),
+      // 1. Barra de filtros compacta e reutilizável (FilterBar)
+      renderFilterBar(React, {
+        dataFilterBarId: "models",
+        searchValue: searchInput,
+        onSearchChange: (val) => setSearchInput(val),
+        searchPlaceholder: "Buscar modelo ou ID",
+        searchAriaLabel: "Buscar modelo",
+        providerChips,
+        selectedProviders: filters.providers,
+        onToggleProvider: handleToggleProvider,
+        groupTabs,
+        selectedGroup: filters.group,
+        onSelectGroup: (gid) => updateFilter("group", gid),
+        facets,
+        filtersOpen,
+        onToggleFiltersOpen: () => setFiltersOpen((v) => !v),
+        activeFacetCount: countActiveSecondaryFacets(filters),
+        sortValue: filters.sort,
+        sortOptions: MODELS_SORT_OPTIONS,
+        onSortChange: (val) => updateFilter("sort", val),
+        matchedCount: prepared.visibleRows.length,
+        totalCount: prepared.totalCatalogCount,
+        itemNoun: "modelos",
+        hasActiveFilters: filtersActive,
+        onClearFilters: handleClearFilters,
+        trailingActions,
+        hostIcons
+      }),
       // 2. Confirmação explícita para ações destrutivas em massa
       pendingDef && h(
         "div",
@@ -14500,7 +15734,7 @@ function createModelsTabComponent(ctx) {
           )
         )
       ),
-      // 3. Painel da lista de modelos (ativos primeiro; desativados ocultos ou ao final sem riscado)
+      // 3. Painel da lista paginada de modelos (linhas memoizadas por id)
       h(
         "section",
         { className: "nm-models-panel", "aria-label": "Lista de modelos" },
@@ -14525,35 +15759,34 @@ function createModelsTabComponent(ctx) {
             h("span", { className: "nm-skeleton", style: { height: "14px", width: "70%" } }),
             h("span", { className: "nm-skeleton", style: { height: "20px", width: "20px" } })
           )
-        ) : prepared.visibleRows.length === 0 ? h(
+        ) : paginatedRows.length === 0 ? h(
           "div",
-          { className: "nm-models-empty" },
+          { className: "nm-models-empty", "data-models-empty": "true" },
           h(
             "span",
-            null,
-            props.models.length === 0 ? "Nenhum modelo carregado ainda." : prepared.disabledCount > 0 && !showDisabled ? "Nenhum modelo ativo corresponde ao filtro atual." : "Nenhum modelo encontrado para esta busca."
+            { className: "nm-models-empty-title" },
+            props.models.length === 0 ? "Nenhum modelo carregado ainda." : "Nenhum modelo com esses filtros"
           ),
           h(
             "div",
             { style: { display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
-            (searchQuery.trim() !== "" || selectedGroup !== "all") && h(
+            filtersActive && h(
               "button",
               {
                 type: "button",
                 className: "nm-btn",
-                onClick: () => {
-                  setSearchQuery("");
-                  setSelectedGroup("all");
-                }
+                "data-empty-clear-filters": "true",
+                onClick: handleClearFilters
               },
               "Limpar filtros"
             ),
-            prepared.disabledCount > 0 && !showDisabled && h(
+            prepared.disabledCount > 0 && filters.state === "active" && h(
               "button",
               {
                 type: "button",
                 className: "nm-btn",
-                onClick: () => setShowDisabled(true)
+                "data-empty-show-disabled": "true",
+                onClick: () => updateFilter("state", "all")
               },
               "Mostrar desativados"
             ),
@@ -14571,200 +15804,30 @@ function createModelsTabComponent(ctx) {
               "Atualizar catálogo"
             )
           )
-        ) : prepared.visibleRows.map((row) => {
-          var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-          const rowConfirm = pendingRowConfirm && pendingRowConfirm.modelId === row.id ? pendingRowConfirm : null;
-          const spendLabel = formatModelSpend30dPtBr(row.spend30dUsd);
-          const latencyLabel = formatModelLatencyP50PtBr(row.latencyP50Ms);
-          const ledTone = row.status.tone === "ok" ? "ok" : row.status.tone === "warn" ? "warn" : row.status.tone === "danger" ? "danger" : void 0;
-          return h(
-            "div",
-            {
-              key: row.id,
-              className: `nm-models-row nm-num${row.isDisabled ? " is-disabled" : ""}`,
-              "data-model-row": row.id,
-              "data-model-disabled": row.isDisabled ? "true" : "false",
-              "data-model-state": row.status.state
-            },
-            // Coluna 1: BrandIcon + Modelo + linha secundária ("Usado por N agentes" / "Ainda não usado")
-            h(
-              "div",
-              { className: "nm-models-name-wrap" },
-              renderBrandIcon(React, {
-                model: row.id,
-                platform: row.groupLabel,
-                hostIcons,
-                size: 18
-              }),
-              h(
-                "div",
-                { className: "nm-models-name-col" },
-                h(
-                  "div",
-                  { className: "nm-models-name-line" },
-                  h("span", { className: "nm-models-name", title: row.id }, row.id),
-                  row.accessMode === "vip" && !row.isDisabled && h("span", { className: "nm-pill", "data-tone": "warn" }, "VIP")
-                ),
-                h("span", { className: "nm-models-sub" }, row.usageSubtext)
-              )
-            ),
-            // Coluna 2: Grupo
-            h("span", { className: "nm-models-col-group nm-models-cell-muted", title: row.groupLabel }, row.groupLabel),
-            // Coluna 3: Gasto 30 dias
-            h("span", { className: "nm-models-col-spend" }, spendLabel),
-            // Coluna 4: Latência p50
-            h("span", { className: "nm-models-col-latency nm-models-cell-muted" }, latencyLabel),
-            // Coluna 5: Estado (LED + rótulo)
-            h(
-              "span",
-              {
-                className: "nm-models-col-status nm-models-status",
-                title: row.status.detail || row.status.label
-              },
-              h("i", { className: "nm-led", "data-tone": ledTone, "aria-hidden": "true" }),
-              h("span", null, row.status.label)
-            ),
-            // Coluna 6: Ações diretas em ícone (Testar, Qualificar, Auto/VIP/Bloq., Ativar/Desativar)
-            h(
-              "div",
-              { className: "nm-models-row-actions" },
-              rowConfirm ? h(
-                "div",
-                { className: "nm-models-row-confirm", "data-row-confirm": row.id },
-                h(
-                  "span",
-                  null,
-                  rowConfirm.action === "block" ? "Bloquear?" : "Desativar?"
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "nm-btn",
-                    "data-row-confirm-cancel": "true",
-                    onClick: () => setPendingRowConfirm(null)
-                  },
-                  "Cancelar"
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "nm-btn",
-                    "data-variant": "danger",
-                    "data-row-confirm-accept": rowConfirm.action,
-                    onClick: () => {
-                      const act = rowConfirm.action;
-                      setPendingRowConfirm(null);
-                      if (act === "block") {
-                        props.onSetModelAccessMode(row.id, "blocked");
-                      } else {
-                        props.onToggleModel(row.id);
-                      }
-                    }
-                  },
-                  "Confirmar"
-                )
-              ) : h(
-                React.Fragment,
-                null,
-                renderIconAction(React, {
-                  kind: "test",
-                  "aria-label": ((_a = row.testRes) == null ? void 0 : _a.status) === "testing" ? "Testando modelo" : "Testar modelo",
-                  title: ((_b = row.testRes) == null ? void 0 : _b.status) === "ok" && typeof row.testRes.latency === "number" ? `Testado (${row.testRes.latency} ms)` : ((_c = row.testRes) == null ? void 0 : _c.status) === "error" ? row.testRes.errorMsg || "Falha no teste" : "Testar modelo",
-                  active: ((_d = row.testRes) == null ? void 0 : _d.status) === "ok",
-                  busy: ((_e = row.testRes) == null ? void 0 : _e.status) === "testing",
-                  hostUI: props.hostUI,
-                  dataAttrs: { "data-row-action": "test", "data-model-id": row.id },
-                  onClick: () => void props.onTestSingleModel(row.id)
-                }),
-                renderIconAction(React, {
-                  kind: "qualify",
-                  "aria-label": ((_f = row.qualRes) == null ? void 0 : _f.status) === "testing" ? "Qualificando modelo" : "Qualificar modelo",
-                  title: ((_g = row.qualRes) == null ? void 0 : _g.status) === "approved" ? `Qualificado (${row.qualRes.score ?? 100} pts)` : ((_h = row.qualRes) == null ? void 0 : _h.status) === "rejected" ? row.qualRes.error || "Não qualificado" : "Qualificar para Tiers",
-                  active: ((_i = row.qualRes) == null ? void 0 : _i.status) === "approved",
-                  busy: ((_j = row.qualRes) == null ? void 0 : _j.status) === "testing",
-                  hostUI: props.hostUI,
-                  dataAttrs: { "data-row-action": "qualify", "data-model-id": row.id },
-                  onClick: () => void props.onQualifySingleModel(row.id)
-                }),
-                renderIconActionGroup(React, `Modo de acesso de ${row.id}`, [
-                  renderIconAction(React, {
-                    kind: "auto",
-                    "aria-label": "Modo Automático",
-                    title: "Modo Automático",
-                    active: row.accessMode === "auto",
-                    hostUI: props.hostUI,
-                    dataAttrs: { "data-row-mode": "auto", "data-model-id": row.id },
-                    onClick: () => {
-                      setPendingRowConfirm(null);
-                      props.onSetModelAccessMode(row.id, "auto");
-                    }
-                  }),
-                  renderIconAction(React, {
-                    kind: "vip",
-                    "aria-label": "Modo VIP",
-                    title: "Modo VIP",
-                    active: row.accessMode === "vip",
-                    hostUI: props.hostUI,
-                    dataAttrs: { "data-row-mode": "vip", "data-model-id": row.id },
-                    onClick: () => {
-                      setPendingRowConfirm(null);
-                      props.onSetModelAccessMode(row.id, "vip");
-                    }
-                  }),
-                  renderIconAction(React, {
-                    kind: "block",
-                    "aria-label": "Bloquear modelo",
-                    title: "Bloquear modelo",
-                    active: row.accessMode === "blocked",
-                    destructive: true,
-                    hostUI: props.hostUI,
-                    dataAttrs: { "data-row-mode": "blocked", "data-model-id": row.id },
-                    onClick: () => {
-                      if (row.accessMode === "blocked") return;
-                      setBulkMenuOpen(false);
-                      setPendingRowConfirm({ modelId: row.id, action: "block" });
-                    }
-                  })
-                ]),
-                renderIconAction(React, {
-                  kind: "power",
-                  "aria-label": row.isDisabled ? "Ativar modelo" : "Desativar modelo",
-                  title: row.isDisabled ? "Ativar modelo" : "Desativar modelo",
-                  active: !row.isDisabled,
-                  destructive: !row.isDisabled,
-                  hostUI: props.hostUI,
-                  dataAttrs: { "data-row-action": "toggle", "data-model-id": row.id },
-                  onClick: () => {
-                    setBulkMenuOpen(false);
-                    if (row.isDisabled) {
-                      props.onToggleModel(row.id);
-                    } else {
-                      setPendingRowConfirm({ modelId: row.id, action: "toggle" });
-                    }
-                  }
-                })
-              )
-            ),
-            // Resumo compacto para telas <= 760 px
-            h(
-              "div",
-              { className: "nm-models-mobile-meta" },
-              h("span", null, row.groupLabel),
-              h("span", null, spendLabel),
-              h("span", null, latencyLabel),
-              h(
-                "span",
-                { className: "nm-models-status" },
-                h("i", { className: "nm-led", "data-tone": ledTone, "aria-hidden": "true" }),
-                h("span", null, row.status.label)
-              )
-            )
-          );
+        ) : paginatedRows.map((row) => {
+          const rowProps = {
+            row,
+            confirmAction: pendingRowConfirm && pendingRowConfirm.modelId === row.id ? pendingRowConfirm.action : null,
+            hostIcons,
+            hostUI: props.hostUI,
+            onTest: stableCallbacks.onTest,
+            onQualify: stableCallbacks.onQualify,
+            onSetAccessMode: stableCallbacks.onSetAccessMode,
+            onRequestConfirm: stableCallbacks.onRequestConfirm,
+            onCancelConfirm: stableCallbacks.onCancelConfirm,
+            onAcceptConfirm: stableCallbacks.onAcceptConfirm,
+            onToggleEnable: stableCallbacks.onToggleEnable
+          };
+          return hasReactMemo ? h(ModelRow, { key: row.id, ...rowProps }) : ModelRowImpl(rowProps);
+        }),
+        // Barra de paginação client-side ("Mostrando 1–25 de 32" + 25/50/100 + páginas)
+        renderPaginationBar(React, {
+          pagination,
+          onPageChange: (page) => setCurrentPage(page),
+          onPageSizeChange: (sz) => updateFilter("pageSize", sz)
         }),
         // Rodapé de desativados ocultos / exibidos ao final
-        prepared.disabledCount > 0 && h(
+        showDisabledFooter && h(
           "div",
           { className: "nm-models-footer", "data-models-disabled-footer": "true" },
           h("span", { className: "nm-num" }, hiddenNotice.text),
@@ -14774,7 +15837,7 @@ function createModelsTabComponent(ctx) {
               type: "button",
               className: "nm-models-linkbtn",
               "data-models-toggle-disabled": "true",
-              onClick: () => setShowDisabled((v) => !v)
+              onClick: () => updateFilter("state", filters.state === "all" ? "active" : "all")
             },
             hiddenNotice.actionLabel
           )
@@ -21313,7 +22376,11 @@ export {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_RANGES,
   DECISION_CONTEXT_MAX_CHARS,
+  DEFAULT_MODELS_FILTER_STATE,
+  DEFAULT_PAGE_SIZE,
   DEFAULT_WORKSPACE_SECTION,
+  FILTER_BAR_CSS,
+  FILTER_SEARCH_DEBOUNCE_MS,
   GATEWAY_ANTHROPIC_BASE_URL,
   GATEWAY_GEMINI_NATIVE_BASE_URL,
   GATEWAY_OPENAI_BASE_URL,
@@ -21324,6 +22391,9 @@ export {
   LOCAL_ROUTER_BASE_URL,
   MCP_EMPTY_HEALTH_MESSAGE,
   MCP_SESSION_EXPIRED_MESSAGE,
+  MODELS_FILTERS_STORAGE_KEY,
+  MODELS_METRICS_CACHE_TTL_MS,
+  MODELS_SORT_OPTIONS,
   MODELS_TAB_BULK_ACTIONS,
   MODELS_TAB_CSS,
   NEXUSMIND_API_BASE_URL,
@@ -21337,6 +22407,7 @@ export {
   OFFICIAL_ENDPOINTS,
   OVERVIEW_SEMANTIC_COLORS,
   OVERVIEW_TAB_CSS,
+  PAGE_SIZE_OPTIONS,
   PLATFORM_PRESENTATION_MAP,
   ROUTING_SUBSECTIONS,
   SEMANTIC_HEX_ALLOWLIST,
@@ -21362,11 +22433,16 @@ export {
   buildGroupHealthRows,
   buildModelRankingSnapshot,
   buildV3ShellTabs,
+  buildVisiblePageNumbers,
   classifyGatewayError,
+  classifyModelCostBucket,
+  clearModelsMetricsCache,
   computeAverageDailySpend,
   computeBalanceRunway,
+  computePagination,
   computePercentile,
   computeTodayDeltaVsAverage,
+  countActiveSecondaryFacets,
   countAgentsByModelFromSnapshot,
   createDevShowcaseTabComponent,
   createInitialResourceState,
@@ -21430,12 +22506,15 @@ export {
   formatUsdPtBr,
   getActiveAccountGroups,
   getActiveGroupsMap,
+  getCachedOfficialBrandSvg,
   getModelAccessMode,
   getModelGroups,
+  getModelsMetricsCacheEntry,
   getOfflineFallbackGroups,
   getPlatformPresentation,
   getTodayDateKey,
   groupUsageErrorsByStatus,
+  hasActiveModelsFilters,
   hydrateCanonicalGroupKeys,
   inferCanonicalGroupForModel,
   inject,
@@ -21451,6 +22530,7 @@ export {
   loadLocalGroupHealth,
   loadOverviewData,
   loadPersistedAccountToken,
+  loadPersistedFilters,
   loadQuarantines,
   loadVipLaddersFromControlPlane,
   loadVipPolicy,
@@ -21477,11 +22557,13 @@ export {
   renderBrandIcon,
   renderDataAge,
   renderEmptyState,
+  renderFilterBar,
   renderGatewayHealthPill,
   renderIconAction,
   renderIconActionGroup,
   renderKpiTile,
   renderMetricChip,
+  renderPaginationBar,
   renderRoutingSubnav,
   renderSkeleton,
   renderSparkline,
@@ -21490,6 +22572,8 @@ export {
   resolveGroupKey,
   resolveHostUI,
   resolveLocalTimezone,
+  resolveModelCostPerMillionUsd,
+  resolveModelQualityInfo,
   resolveModelRowStatus,
   resolveQualityProbeEndpoint,
   resolveShortGroupLabel,
@@ -21497,6 +22581,8 @@ export {
   runBatchQualityBench,
   runModelQualityProbe,
   runWithConcurrencyLimit,
+  sanitizeModelsFilterState,
+  savePersistedFilters,
   saveVipLadderToControlPlane,
   saveVipPolicy,
   scanLiveAgentErrors,
@@ -21505,6 +22591,7 @@ export {
   selectTopGooseModelsByGroup,
   setActiveAccountGroups,
   setModelAccessMode,
+  setModelsMetricsCacheEntry,
   shouldUseMcp,
   sliceDecisionContext,
   slugifyGroupSegment,
