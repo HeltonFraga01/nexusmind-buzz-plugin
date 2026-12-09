@@ -198,10 +198,12 @@ export function createTrendAreaChartComponent(React: any) {
             { id: gradientId, x1: "0", y1: "0", x2: "0", y2: "1" },
             h("stop", {
               offset: "0%",
-              style: { stopColor: accent, stopOpacity: 0.28 },
+              stopOpacity: 0.22,
+              style: { stopColor: accent, stopOpacity: 0.22 },
             }),
             h("stop", {
               offset: "100%",
+              stopOpacity: 0,
               style: { stopColor: accent, stopOpacity: 0 },
             })
           )

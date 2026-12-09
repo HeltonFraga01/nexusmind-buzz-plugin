@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, transformWithEsbuild } from "vite";
 
 export default defineConfig({
   publicDir: false,
@@ -21,12 +21,18 @@ export default defineConfig({
         if (/^react(?:-dom)?(?:\/|$)/.test(id) || id === "@buzz/author")
           throw new Error("Buzz supplies React and the plugin API at runtime; import them as types only");
       },
-      generateBundle(_options, bundle) {
+      async generateBundle(_options, bundle) {
         const outputs = Object.values(bundle);
         const module = outputs[0];
         if (outputs.length !== 1 || module?.type !== "chunk" || module.imports.length)
           throw new Error("A Buzz plugin is one self-contained plugin.js module");
         if (!module.exports.includes("apply")) throw new Error("plugin.js must export apply(ctx)");
+        const minified = await transformWithEsbuild(module.code, "plugin.js", {
+          minify: true,
+          format: "esm",
+          legalComments: "none",
+        });
+        module.code = minified.code;
       },
     },
   ],

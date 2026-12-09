@@ -243,7 +243,9 @@ export interface BarListItem {
   label: string;
   value: number;
   valueLabel?: string;
+  secondaryLabel?: string;
   tone?: ChartTone;
+  leading?: any;
 }
 
 export interface BarListProps {
@@ -289,8 +291,44 @@ export function renderBarList(React: any, props: BarListProps) {
         h(
           "div",
           { className: "nm-bar-list-head" },
-          h("span", { className: "nm-bar-list-label" }, item.label),
-          h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
+          h(
+            "span",
+            {
+              className: "nm-bar-list-label",
+              style: item.leading
+                ? { display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }
+                : undefined,
+            },
+            item.leading || null,
+            h("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, item.label)
+          ),
+          h(
+            "span",
+            {
+              className: "nm-bar-list-val",
+              style: item.secondaryLabel
+                ? {
+                    display: "inline-flex",
+                    alignItems: "baseline",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    justifyContent: "flex-end",
+                  }
+                : undefined,
+            },
+            h("span", null, item.valueLabel ?? String(item.value)),
+            item.secondaryLabel
+              ? h(
+                  "span",
+                  {
+                    className: "nm-bar-list-secondary",
+                    "data-bar-secondary": "true",
+                    style: { fontSize: "11px", fontWeight: 400, color: "var(--nm-muted)" },
+                  },
+                  item.secondaryLabel
+                )
+              : null
+          )
         ),
         h(
           "svg",

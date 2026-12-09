@@ -61,8 +61,28 @@ import {
   shouldUseMcp,
   isMcpUnauthorizedError,
   MCP_SESSION_EXPIRED_MESSAGE,
+  seedCachedDailyUsageCurve,
+  readSharedCacheJson,
+  writeSharedCacheJson,
   type LocalGroupHealthSample,
 } from "./nexusmind-mcp";
+
+export const OVERVIEW_SNAPSHOT_CACHE_KEY = "overview_snapshot_v1";
+
+export function readCachedOverviewSnapshot(
+  storage?: NexusMindApiClientOptions["storage"]
+): { snapshot: OverviewSnapshot; fetched_at: string } | null {
+  const cached = readSharedCacheJson<OverviewSnapshot>(storage, OVERVIEW_SNAPSHOT_CACHE_KEY);
+  if (!cached?.data) return null;
+  return { snapshot: cached.data, fetched_at: cached.fetched_at };
+}
+
+export function writeCachedOverviewSnapshot(
+  storage: NexusMindApiClientOptions["storage"],
+  snapshot: OverviewSnapshot
+): void {
+  writeSharedCacheJson(storage, OVERVIEW_SNAPSHOT_CACHE_KEY, snapshot, snapshot.generatedAt, "overview:snapshot");
+}
 
 export type OverviewChartMetric = "cost" | "tokens" | "requests";
 export type OverviewChartRange = 7 | 30;
@@ -1140,7 +1160,7 @@ async function loadOverviewDataViaMcp(
     };
   }
 
-  return {
+  const snapshot: OverviewSnapshot = {
     generatedAt: new Date(nowMs).toISOString(),
     todayDateKey,
     balance: balanceBlock,
@@ -1150,6 +1170,8 @@ async function loadOverviewDataViaMcp(
     health: healthBlock,
     agents: agentsBlock,
   };
+  writeCachedOverviewSnapshot(opts.storage, snapshot);
+  return snapshot;
 }
 
 export async function loadOverviewData(
@@ -1307,6 +1329,15 @@ export async function loadOverviewData(
       ? snapshotRes
       : trendFallbackRes ?? snapshotRes;
 
+  if (Array.isArray(rawTrend) && rawTrend.length > 0) {
+    seedCachedDailyUsageCurve(
+      opts.storage,
+      rawTrend,
+      {},
+      trendSourceState.fetched_at || new Date(nowMs).toISOString(),
+      trendSourceState.route
+    );
+  }
   const normalizedTrend = normalizeTrendPoints(rawTrend, todayDateKey);
   const average7d = computeAverageDailySpend(normalizedTrend, todayDateKey, 7);
   const runway = computeBalanceRunway(
@@ -1494,7 +1525,7 @@ export async function loadOverviewData(
     };
   }
 
-  return {
+  const snapshot: OverviewSnapshot = {
     generatedAt: new Date(nowMs).toISOString(),
     todayDateKey,
     balance: balanceBlock,
@@ -1504,4 +1535,6 @@ export async function loadOverviewData(
     health: healthBlock,
     agents: agentsBlock,
   };
+  writeCachedOverviewSnapshot(opts.storage, snapshot);
+  return snapshot;
 }

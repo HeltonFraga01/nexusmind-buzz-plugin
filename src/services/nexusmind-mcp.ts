@@ -342,6 +342,130 @@ export function getTodayDateKey(nowMs: number = Date.now()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+export function resolveLocalTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) return tz;
+  } catch {}
+  return "UTC";
+}
+
+export interface DailyCacheScope {
+  api_key_id?: number;
+  group_id?: number;
+  model?: string;
+  timezone?: string;
+}
+
+/**
+ * Chave canônica de cache diário compartilhada entre Visão geral e Uso.
+ * Omite o sufixo de timezone quando igual ao fuso local padrão para garantir
+ * reaproveitamento imediato de dias fechados entre as abas.
+ */
+export function buildDailyUsageCacheKey(day: string, scope: DailyCacheScope = {}): string {
+  const localTz = resolveLocalTimezone();
+  const normalizedTz = scope.timezone && scope.timezone !== localTz ? scope.timezone : "";
+  const scopeSuffix = [
+    scope.api_key_id ? `k${scope.api_key_id}` : "",
+    scope.group_id ? `g${scope.group_id}` : "",
+    scope.model ? `m${scope.model}` : "",
+    normalizedTz ? `tz${normalizedTz}` : "",
+  ]
+    .filter(Boolean)
+    .join("|");
+  return `${NEXUSMIND_MCP_DAY_CACHE_PREFIX}${scopeSuffix ? `${scopeSuffix}:` : ""}${day}`;
+}
+
+export interface CachedDailyUsageCurve {
+  points: TrendDataPointDto[];
+  fetched_at: string;
+  hitCount: number;
+  totalDays: number;
+  complete: boolean;
+}
+
+/**
+ * Lê sincronamente os dias já em cache para stale-while-revalidate imediato.
+ */
+export function readCachedDailyUsageCurve(
+  storage: KeyValueStorage | null | undefined,
+  params: { start_date: string; end_date: string } & DailyCacheScope
+): CachedDailyUsageCurve | null {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  if (!store) return null;
+  const days = enumerateDateRange(params.start_date, params.end_date);
+  if (days.length === 0) return null;
+  const points: TrendDataPointDto[] = [];
+  let latestFetchedAt: string | null = null;
+  for (const day of days) {
+    const key = buildDailyUsageCacheKey(day, params);
+    const cached = readCache<TrendDataPointDto>(store, key);
+    if (cached?.data) {
+      points.push(cached.data);
+      if (!latestFetchedAt || cached.fetched_at > latestFetchedAt) {
+        latestFetchedAt = cached.fetched_at;
+      }
+    }
+  }
+  if (points.length === 0 || !latestFetchedAt) return null;
+  return {
+    points,
+    fetched_at: latestFetchedAt,
+    hitCount: points.length,
+    totalDays: days.length,
+    complete: points.length === days.length,
+  };
+}
+
+/**
+ * Semeia o cache compartilhado de dias a partir de uma curva já carregada (ex.: REST ou Visão geral).
+ */
+export function seedCachedDailyUsageCurve(
+  storage: KeyValueStorage | null | undefined,
+  points: readonly TrendDataPointDto[],
+  scope: DailyCacheScope = {},
+  fetchedAt: string = new Date().toISOString(),
+  route = "shared:daily_curve"
+): void {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  if (!store || !Array.isArray(points)) return;
+  for (const point of points) {
+    const day = String(point?.date || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    const key = buildDailyUsageCacheKey(day, scope);
+    writeCache<TrendDataPointDto>(store, key, {
+      fetched_at: fetchedAt,
+      data: { ...point, date: day },
+      route,
+    });
+  }
+}
+
+export function readSharedCacheJson<T>(
+  storage: KeyValueStorage | null | undefined,
+  cacheKey: string
+): CacheEnvelope<T> | null {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  if (!store) return null;
+  return readCache<T>(store, `${NEXUSMIND_MCP_CACHE_PREFIX}${cacheKey}`);
+}
+
+export function writeSharedCacheJson<T>(
+  storage: KeyValueStorage | null | undefined,
+  cacheKey: string,
+  data: T,
+  fetchedAt: string = new Date().toISOString(),
+  route = "shared:cache"
+): void {
+  const store = storage !== undefined ? storage : getDefaultStorage();
+  if (!store) return;
+  writeCache<T>(store, `${NEXUSMIND_MCP_CACHE_PREFIX}${cacheKey}`, {
+    fetched_at: fetchedAt,
+    data,
+    route,
+  });
+}
+
 /**
  * Executa tarefas assíncronas com limite estrito de concorrência.
  */
@@ -776,8 +900,8 @@ export function createNexusMindMcpClient(
       }),
 
     /** 3. user_get_usage_stats (totais agregados para um intervalo start_date..end_date) */
-    getUsageStats: (
-      params: UsageListParams & { period?: string } = {},
+    getUsageStats: async (
+      params: UsageListParams & { period?: string; todayDateKey?: string } = {},
       opts?: { bypassCache?: boolean }
     ): Promise<ResourceState<UsageStatsDto>> => {
       const query = cleanQueryObject({
@@ -790,12 +914,36 @@ export function createNexusMindMcpClient(
         period: params.period,
         stream: params.stream,
       });
-      const cacheSuffix = JSON.stringify(query);
+      const localTz = resolveLocalTimezone();
+      const cacheQuery = cleanQueryObject({
+        ...query,
+        timezone: params.timezone && params.timezone !== localTz ? params.timezone : undefined,
+      });
+      const cacheKey = `usage_stats:${JSON.stringify(cacheQuery)}`;
+      const todayKey = params.todayDateKey || getTodayDateKey(nowFn());
+      const isClosedRange = Boolean(params.end_date && params.end_date < todayKey);
+      if (isClosedRange && !opts?.bypassCache) {
+        const cachedClosed = readCache<UsageStatsDto>(storage, `${NEXUSMIND_MCP_CACHE_PREFIX}${cacheKey}`);
+        if (cachedClosed?.data) {
+          const d = cachedClosed.data;
+          const empty =
+            toFiniteNumber(d.total_requests) === 0 &&
+            toFiniteNumber(d.total_tokens) === 0 &&
+            toFiniteNumber(d.total_actual_cost) === 0;
+          return {
+            status: empty ? "empty" : "live",
+            data: d,
+            fetched_at: cachedClosed.fetched_at,
+            source: "cache",
+            route: "mcp:user_get_usage_stats",
+          };
+        }
+      }
       return callTool<UsageStatsDto>(
         "user_get_usage_stats",
         Object.keys(query).length > 0 ? { query } : {},
         {
-          cacheKey: `usage_stats:${cacheSuffix}`,
+          cacheKey,
           bypassCache: opts?.bypassCache,
           transform: (raw) => {
             const d = raw && typeof raw === "object" ? raw : {};
@@ -975,15 +1123,6 @@ export function createNexusMindMcpClient(
         MCP_DEFAULT_MAX_CONCURRENCY,
         Math.max(1, Number(params.concurrency ?? MCP_DEFAULT_MAX_CONCURRENCY))
       );
-      const scopeSuffix = [
-        params.api_key_id ? `k${params.api_key_id}` : "",
-        params.group_id ? `g${params.group_id}` : "",
-        params.model ? `m${params.model}` : "",
-        params.timezone ? `tz${params.timezone}` : "",
-      ]
-        .filter(Boolean)
-        .join("|");
-
       let unauthorizedError: { http_status: number | null; message: string } | null = null;
       let anyLive = false;
       let anyCache = false;
@@ -992,7 +1131,7 @@ export function createNexusMindMcpClient(
 
       const dayResults = await runWithConcurrencyLimit(days, concurrency, async (day) => {
         const isClosedDay = day < todayKey;
-        const dayCacheKey = `${NEXUSMIND_MCP_DAY_CACHE_PREFIX}${scopeSuffix ? `${scopeSuffix}:` : ""}${day}`;
+        const dayCacheKey = buildDailyUsageCacheKey(day, params);
 
         if (isClosedDay && !params.bypassCache) {
           const cachedDay = readCache<TrendDataPointDto>(storage, dayCacheKey);
@@ -1144,15 +1283,8 @@ export function createNexusMindMcpClient(
       const pageSize = Math.min(MCP_MAX_PAGE_SIZE, Math.max(1, Number(params.pageSize ?? MCP_MAX_PAGE_SIZE)));
       const maxPages = Math.max(1, Number(params.maxPages ?? MCP_DEFAULT_USAGE_MAX_PAGES));
 
-      const allItems: UsageLogEntry[] = [];
-      let totalReported = 0;
-      let pagesFetched = 0;
-      let truncated = false;
-      let latestFetchedAt: string | null = null;
-      let anyCache = false;
-
-      for (let page = 1; page <= maxPages; page++) {
-        const res = await callTool<PaginatedDto<UsageLogDto>>(
+      const fetchOnePage = (page: number) =>
+        callTool<PaginatedDto<UsageLogDto>>(
           "user_list_usage",
           {
             query: cleanQueryObject({
@@ -1192,54 +1324,91 @@ export function createNexusMindMcpClient(
           }
         );
 
-        if (res.status === "error") {
-          if (page === 1 || res.error?.http_status === 401) {
-            return {
-              status: "error",
-              data: null,
-              fetched_at: null,
-              source: "none",
-              route,
-              error: res.error,
-            };
+      const allItems: UsageLogEntry[] = [];
+      let totalReported = 0;
+      let pagesFetched = 0;
+      let truncated = false;
+      let latestFetchedAt: string | null = null;
+      let anyCache = false;
+
+      // Página 1 primeiro para descobrir o total e paralelizar páginas 2..N com limite de concorrência
+      const firstRes = await fetchOnePage(1);
+      if (firstRes.status === "error") {
+        return {
+          status: "error",
+          data: null,
+          fetched_at: null,
+          source: "none",
+          route,
+          error: firstRes.error,
+        };
+      }
+
+      if (firstRes.status === "stale") anyCache = true;
+      if (firstRes.fetched_at) latestFetchedAt = firstRes.fetched_at;
+      const firstItems = Array.isArray(firstRes.data?.items) ? (firstRes.data!.items as UsageLogEntry[]) : [];
+      allItems.push(...firstItems);
+      pagesFetched = 1;
+      if (typeof firstRes.data?.total === "number" && firstRes.data.total > totalReported) {
+        totalReported = firstRes.data.total;
+      }
+
+      const totalPagesKnown =
+        typeof firstRes.data?.pages === "number" && firstRes.data.pages > 0
+          ? firstRes.data.pages
+          : totalReported > 0
+          ? Math.ceil(totalReported / pageSize)
+          : null;
+
+      if (firstItems.length >= pageSize && maxPages > 1 && (totalPagesKnown === null || totalPagesKnown > 1)) {
+        const targetLastPage =
+          totalPagesKnown !== null ? Math.min(maxPages, totalPagesKnown) : maxPages;
+        const remainingPages: number[] = [];
+        for (let p = 2; p <= targetLastPage; p++) remainingPages.push(p);
+
+        if (remainingPages.length > 0) {
+          const restResults = await runWithConcurrencyLimit(
+            remainingPages,
+            MCP_DEFAULT_MAX_CONCURRENCY,
+            (p) => fetchOnePage(p)
+          );
+          for (let i = 0; i < restResults.length; i++) {
+            const res = restResults[i];
+            if (res.status === "error") {
+              if (res.error?.http_status === 401) {
+                return {
+                  status: "error",
+                  data: null,
+                  fetched_at: null,
+                  source: "none",
+                  route,
+                  error: res.error,
+                };
+              }
+              truncated = true;
+              break;
+            }
+            if (res.status === "stale") anyCache = true;
+            if (res.fetched_at && (!latestFetchedAt || res.fetched_at > latestFetchedAt)) {
+              latestFetchedAt = res.fetched_at;
+            }
+            const pageItems = Array.isArray(res.data?.items) ? (res.data!.items as UsageLogEntry[]) : [];
+            allItems.push(...pageItems);
+            pagesFetched += 1;
+            if (typeof res.data?.total === "number" && res.data.total > totalReported) {
+              totalReported = res.data.total;
+            }
+            if (pageItems.length < pageSize) break;
           }
-          // Página intermediária falhou: devolve o que já coletou marcando truncado
-          truncated = true;
-          break;
         }
+      }
 
-        if (res.status === "stale") anyCache = true;
-        if (res.fetched_at) latestFetchedAt = res.fetched_at;
-
-        const pageItems = Array.isArray(res.data?.items) ? (res.data!.items as UsageLogEntry[]) : [];
-        allItems.push(...pageItems);
-        pagesFetched = page;
-        if (typeof res.data?.total === "number" && res.data.total > totalReported) {
-          totalReported = res.data.total;
-        }
-
-        const totalPagesKnown =
-          typeof res.data?.pages === "number" && res.data.pages > 0
-            ? res.data.pages
-            : totalReported > 0
-            ? Math.ceil(totalReported / pageSize)
-            : null;
-
-        if (pageItems.length < pageSize) {
-          break;
-        }
-        if (totalPagesKnown !== null && page >= totalPagesKnown) {
-          break;
-        }
-        if (page === maxPages) {
-          if (
-            totalReported > allItems.length ||
-            (totalPagesKnown !== null && totalPagesKnown > maxPages) ||
-            pageItems.length === pageSize
-          ) {
-            truncated = true;
-          }
-        }
+      if (
+        totalReported > allItems.length ||
+        (totalPagesKnown !== null && totalPagesKnown > maxPages) ||
+        (pagesFetched === maxPages && allItems.length >= maxPages * pageSize)
+      ) {
+        truncated = true;
       }
 
       const finalTotal = Math.max(totalReported, allItems.length);
