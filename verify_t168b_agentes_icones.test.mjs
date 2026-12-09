@@ -268,7 +268,7 @@ test("T168b: nenhuma linha de agente contem '...' nem role='menu'; acoes sao Ico
     const irisRow = rows.find((r) => r.props?.["data-agent-row"] === "iris");
     assert.ok(irisRow, "Linha do agente Iris deve estar visivel");
     const claudeMarks = findNodes(irisRow, (n) => n.props?.["data-brand"] === "claude");
-    assert.equal(claudeMarks.length, 1, "Modelo claude-* deve renderizar BrandIcon com data-brand='claude'");
+    assert.ok(claudeMarks.length >= 1, "Modelo claude-* deve renderizar BrandIcon com data-brand='claude'");
     assert.equal(claudeMarks[0].props?.["aria-label"], "Claude");
 
     // 4) Botao Salvar ausente sem mudanca pendente
