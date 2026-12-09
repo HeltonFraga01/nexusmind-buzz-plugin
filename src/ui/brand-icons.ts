@@ -589,6 +589,31 @@ function renderNeutralMonogram(h: any, brand: BrandKey, size: number, label: str
   );
 }
 
+const OFFICIAL_SVG_CACHE = new WeakMap<Function, Map<string, any>>();
+
+/**
+ * Renderiza e faz cache da árvore SVG oficial por instância de `React.createElement` (`h`),
+ * `brand` e `size` — evitando recriar elementos `<svg>`/`<path>` idênticos a cada linha da lista.
+ */
+export function getCachedOfficialBrandSvg(h: any, brand: BrandKey, size: number): any {
+  const officialRenderer = OFFICIAL_ARTWORK[brand];
+  if (typeof officialRenderer !== "function") return null;
+  if (typeof h !== "function") return officialRenderer(h, size);
+
+  let byKey = OFFICIAL_SVG_CACHE.get(h);
+  if (!byKey) {
+    byKey = new Map<string, any>();
+    OFFICIAL_SVG_CACHE.set(h, byKey);
+  }
+  const cacheKey = `${brand}:${size}`;
+  if (byKey.has(cacheKey)) {
+    return byKey.get(cacheKey);
+  }
+  const rendered = officialRenderer(h, size);
+  byKey.set(cacheKey, rendered);
+  return rendered;
+}
+
 export function renderBrandIcon(React: any, props: BrandIconProps) {
   const h = React.createElement;
   const brand =
@@ -630,7 +655,7 @@ export function renderBrandIcon(React: any, props: BrandIconProps) {
     typeof HostComp === "function"
       ? h(HostComp, { size })
       : typeof officialRenderer === "function"
-      ? officialRenderer(h, size)
+      ? getCachedOfficialBrandSvg(h, brand, size)
       : renderNeutralMonogram(h, brand, size, String(props.model || props.groupLabel || brandTitle));
 
   return h(

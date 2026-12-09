@@ -65,6 +65,7 @@ export {
 export {
   resolveBrandFromModelOrPlatform,
   detectHostBrandIcons,
+  getCachedOfficialBrandSvg,
   renderBrandIcon,
   createBrandIconComponent,
   BRAND_DISPLAY_NAMES,
@@ -83,3 +84,22 @@ export {
   type IconActionKind,
   type IconActionProps,
 } from "./IconAction";
+export {
+  FILTER_BAR_CSS,
+  FILTER_SEARCH_DEBOUNCE_MS,
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  computePagination,
+  buildVisiblePageNumbers,
+  loadPersistedFilters,
+  savePersistedFilters,
+  renderFilterBar,
+  renderPaginationBar,
+  type PageSizeOption,
+  type FilterChipOption,
+  type FilterSelectOption,
+  type FilterSelectFacet,
+  type FilterBarProps,
+  type PaginationComputation,
+  type PaginationBarProps,
+} from "./FilterBar";

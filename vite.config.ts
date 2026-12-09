@@ -10,7 +10,7 @@ export default defineConfig({
     copyPublicDir: false,
     lib: { entry: "src/index.tsx", formats: ["es"], fileName: () => "plugin.js" },
     rolldownOptions: { output: { codeSplitting: false } },
-    minify: false,
+    minify: true,
   },
   plugins: [
     {
