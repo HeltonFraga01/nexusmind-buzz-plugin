@@ -18,6 +18,10 @@ import {
   NEXUSMIND_API_BASE_URL,
   createNexusMindApiClient,
 } from "./nexusmind-api";
+import {
+  createNexusMindMcpClient,
+  shouldUseMcp,
+} from "./nexusmind-mcp";
 import type { CanonicalGroupDef } from "./smart-router";
 
 export type PlatformLogoKey = "openai" | "claude" | "gemini" | "grok" | "generic";
@@ -479,6 +483,8 @@ export function accountGroupsToMap(groups: AccountGroup[]): Record<string, Accou
 
 export interface LoadAccountGroupsOptions {
   baseUrl?: string;
+  mcpUrl?: string;
+  preferMcp?: boolean;
   getToken: () => string | null | Promise<string | null>;
   storage?: KeyValueStorage | null;
   localKeys?: Record<string, string>;
@@ -490,25 +496,51 @@ export async function loadAccountGroups(
   ctx: { host?: { request?: (opts: HostRequestOptions) => Promise<HostRequestResponse> } },
   options: LoadAccountGroupsOptions
 ): Promise<ResourceState<AccountGroup[]>> {
-  const client = createNexusMindApiClient(ctx, {
-    baseUrl: options.baseUrl,
-    getToken: options.getToken,
-    storage: options.storage,
-    timeoutMs: options.timeoutMs,
-    now: options.now,
-  });
+  const resolvedToken = await options.getToken();
+  const useMcp = shouldUseMcp(resolvedToken, options.preferMcp);
 
-  const [groupsRes, keysRes, ratesRes] = await Promise.all([
-    client.listAvailableGroups(),
-    client.listApiKeys({ page: 1, page_size: 100 }),
-    client.getUserGroupRates(),
-  ]);
+  let groupsRes: ResourceState<GroupDto[]>;
+  let keysRes: ResourceState<{ items: ApiKeyDto[] }>;
+  let ratesRes: ResourceState<Record<string, number>> | null = null;
+
+  if (useMcp) {
+    // T166: com token MCP, consulta exclusivamente /api/v1/mcp (zero chamadas REST /keys ou /groups/available)
+    const mcpClient = createNexusMindMcpClient(ctx, {
+      mcpUrl: options.mcpUrl,
+      getToken: () => resolvedToken,
+      storage: options.storage,
+      timeoutMs: options.timeoutMs,
+      now: options.now ? () => options.now!().getTime() : undefined,
+    });
+    const [gRes, kRes] = await Promise.all([
+      mcpClient.listGroups(),
+      mcpClient.listApiKeys({ page: 1, page_size: 100 }),
+    ]);
+    groupsRes = gRes as ResourceState<GroupDto[]>;
+    keysRes = kRes as ResourceState<{ items: ApiKeyDto[] }>;
+  } else {
+    const client = createNexusMindApiClient(ctx, {
+      baseUrl: options.baseUrl,
+      getToken: () => resolvedToken,
+      storage: options.storage,
+      timeoutMs: options.timeoutMs,
+      now: options.now,
+    });
+    const [gRes, kRes, rRes] = await Promise.all([
+      client.listAvailableGroups(),
+      client.listApiKeys({ page: 1, page_size: 100 }),
+      client.getUserGroupRates(),
+    ]);
+    groupsRes = gRes;
+    keysRes = kRes;
+    ratesRes = rRes;
+  }
 
   const rawGroups = Array.isArray(groupsRes.data) ? groupsRes.data : [];
   const rawKeys = Array.isArray(keysRes.data?.items) ? keysRes.data.items : [];
-  const rawRates = ratesRes.data && typeof ratesRes.data === "object" ? ratesRes.data : null;
+  const rawRates = ratesRes?.data && typeof ratesRes.data === "object" ? ratesRes.data : null;
 
-  // Se /groups/available e /keys falharam sem cache, devolve erro honesto (chamador aplica offline fallback marcado)
+  // Se /groups/available (ou mcp:user_list_groups) e /keys falharam sem cache, devolve erro honesto
   const bothFailed =
     (groupsRes.status === "error" || groupsRes.status === "empty") &&
     rawGroups.length === 0 &&
@@ -520,7 +552,7 @@ export async function loadAccountGroups(
       data: null,
       fetched_at: groupsRes.fetched_at || keysRes.fetched_at || null,
       source: groupsRes.source,
-      route: "/groups/available",
+      route: useMcp ? "mcp:user_list_groups" : "/groups/available",
       error: groupsRes.error || keysRes.error,
     };
   }
@@ -541,7 +573,7 @@ export async function loadAccountGroups(
     data: built,
     fetched_at: groupsRes.fetched_at || keysRes.fetched_at || (options.now ? options.now() : new Date()).toISOString(),
     source: groupsRes.source !== "none" ? groupsRes.source : keysRes.source,
-    route: "/groups/available",
+    route: useMcp ? "mcp:user_list_groups" : "/groups/available",
     ...(groupsRes.error || keysRes.error ? { error: groupsRes.error || keysRes.error } : {}),
   };
 }

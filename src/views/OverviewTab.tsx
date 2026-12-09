@@ -1015,7 +1015,13 @@ export function createOverviewTabComponent(ctx: Context) {
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "2px" } },
           h("h2", { className: "ov-section-title" }, "Para onde vai o dinheiro"),
-          h("span", { className: "ov-hint" }, "Últimos 30 dias")
+          h(
+            "span",
+            { className: "ov-hint" },
+            moneyBlock?.data?.sampleNotice
+              ? `Últimos 30 dias (${moneyBlock.data.sampleNotice})`
+              : "Últimos 30 dias"
+          )
         ),
         h(
           "div",
@@ -1135,7 +1141,7 @@ export function createOverviewTabComponent(ctx: Context) {
         ? h(
             "div",
             { style: { fontSize: "12.5px", color: "var(--ov-fg-ter)", padding: "8px 0" } },
-            "Sem amostras de disponibilidade nas últimas 24 horas."
+            "Sem medição de saúde ainda"
           )
         : h(
             "div",
@@ -1189,7 +1195,13 @@ export function createOverviewTabComponent(ctx: Context) {
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "2px" } },
           h("h2", { className: "ov-section-title" }, "Gasto por agente"),
-          h("span", { className: "ov-hint" }, "Quem do Buzz está consumindo o saldo")
+          h(
+            "span",
+            { className: "ov-hint" },
+            agentsData?.sampleNotice
+              ? `Quem do Buzz está consumindo o saldo (${agentsData.sampleNotice})`
+              : "Quem do Buzz está consumindo o saldo"
+          )
         ),
         h(BlockMeta, { block: agentsBlock, sourceLabel: "usage", nowMs })
       ),

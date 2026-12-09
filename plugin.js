@@ -6649,7 +6649,7 @@ function buildChannelMonitorQuery(filter, groupBy) {
   const qs = params.toString();
   return qs ? `?${qs}` : "";
 }
-function readCache(cacheKey) {
+function readCache$1(cacheKey) {
   var _a, _b;
   try {
     const raw = (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.getItem) == null ? void 0 : _b.call(_a, cacheKey);
@@ -6663,7 +6663,7 @@ function readCache(cacheKey) {
     return null;
   }
 }
-function writeCache(cacheKey, data, fetchedAt) {
+function writeCache$1(cacheKey, data, fetchedAt) {
   var _a, _b;
   try {
     (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.setItem) == null ? void 0 : _b.call(
@@ -6702,7 +6702,7 @@ async function requestChannelMonitorEndpoint(ctx, token, endpoint, query, isEmpt
   const cacheKey = `${CHANNEL_MONITOR_CACHE_PREFIX}${endpoint}${query}`;
   const fallbackStaleOrError = (errorMsg, httpStatus) => {
     if (useCache) {
-      const cached = readCache(cacheKey);
+      const cached = readCache$1(cacheKey);
       if (cached && cached.data !== null && cached.data !== void 0) {
         return {
           status: "stale",
@@ -6769,7 +6769,7 @@ async function requestChannelMonitorEndpoint(ctx, token, endpoint, query, isEmpt
       };
     }
     if (useCache) {
-      writeCache(cacheKey, payload, nowIso);
+      writeCache$1(cacheKey, payload, nowIso);
     }
     return {
       status: "live",
@@ -8685,7 +8685,7 @@ function unwrapApiEnvelope(rawBody, httpStatus) {
   }
   return { ok: true, data: parsed };
 }
-function parseMcpToolResponse(rawBody, httpStatus) {
+function parseMcpToolResponse$1(rawBody, httpStatus) {
   var _a, _b, _c, _d, _e, _f, _g;
   if (httpStatus < 200 || httpStatus >= 300) {
     return {
@@ -8959,7 +8959,7 @@ function createNexusMindApiClient(ctx, options) {
           }),
           timeoutMs
         });
-        const parsedMcp = parseMcpToolResponse(mcpRes.body, mcpRes.status);
+        const parsedMcp = parseMcpToolResponse$1(mcpRes.body, mcpRes.status);
         if (parsedMcp.ok) {
           return buildSuccessState(parsedMcp.data, "mcp");
         }
@@ -9134,6 +9134,968 @@ function createNexusMindApiClient(ctx, options) {
     }
   };
 }
+const NEXUSMIND_MCP_API_URL = "https://api.nexusmind.digital/api/v1/mcp";
+const NEXUSMIND_MCP_CACHE_PREFIX = "nm_mcp_v1:";
+const NEXUSMIND_MCP_DAY_CACHE_PREFIX = "nm_mcp_day_v1:";
+const MCP_SESSION_EXPIRED_MESSAGE = "Sessão expirada. Clique em Conectar conta";
+const MCP_EMPTY_HEALTH_MESSAGE = "Sem medição de saúde ainda";
+const MCP_DEFAULT_MAX_CONCURRENCY = 6;
+const MCP_DEFAULT_USAGE_MAX_PAGES = 5;
+const MCP_MAX_PAGE_SIZE = 100;
+function getDefaultStorage() {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) {
+      return localStorage;
+    }
+  } catch {
+  }
+  return null;
+}
+function readCache(storage, key) {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+function writeCache(storage, key, env) {
+  if (!storage) return;
+  try {
+    storage.setItem(key, JSON.stringify(env));
+  } catch {
+  }
+}
+function normalizeMcpErrorMessage(httpStatus, rawMessage) {
+  const raw = String(rawMessage || "").trim();
+  const lower = raw.toLowerCase();
+  if (httpStatus === 401 || lower.includes("invalid token") || lower.includes("unauthorized") || lower.includes("token expired") || lower.includes("expired token") || lower.includes("missing token") || lower.includes("invalid_token")) {
+    return MCP_SESSION_EXPIRED_MESSAGE;
+  }
+  if (httpStatus === 403) {
+    return "Sem permissão para acessar este recurso na conta NexusMind.";
+  }
+  if (httpStatus && httpStatus >= 500) {
+    return `Serviço NexusMind temporariamente indisponível (HTTP ${httpStatus}).`;
+  }
+  return raw || (httpStatus ? `Falha na consulta MCP (HTTP ${httpStatus}).` : "Falha ao consultar NexusMind via MCP.");
+}
+function isMcpUnauthorizedError(httpStatus, rawMessage) {
+  if (httpStatus === 401) return true;
+  const lower = String(rawMessage || "").toLowerCase();
+  return lower.includes("invalid token") || lower.includes("unauthorized") || lower.includes("token expired") || lower.includes("expired token") || lower.includes("invalid_token");
+}
+function shouldUseMcp(token, explicitPreferMcp) {
+  if (typeof explicitPreferMcp === "boolean") return explicitPreferMcp;
+  return isMcpToken(token);
+}
+function parseMcpToolResponse(rawBody) {
+  var _a, _b;
+  const text = String(rawBody || "").trim();
+  if (!text) {
+    return { ok: false, message: "Resposta vazia do servidor MCP" };
+  }
+  let rpc = null;
+  try {
+    rpc = JSON.parse(text);
+  } catch {
+    const dataLines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).filter((l) => l.length > 0 && l !== "[DONE]");
+    for (let i = dataLines.length - 1; i >= 0; i--) {
+      try {
+        rpc = JSON.parse(dataLines[i]);
+        break;
+      } catch {
+      }
+    }
+  }
+  if (!rpc || typeof rpc !== "object") {
+    return { ok: false, message: "Resposta MCP fora do formato JSON-RPC esperado" };
+  }
+  if (rpc.error) {
+    const errMsg = String(((_a = rpc.error) == null ? void 0 : _a.message) || "Erro JSON-RPC no servidor MCP");
+    const errCode = Number((_b = rpc.error) == null ? void 0 : _b.code);
+    const unauth = errCode === 401 || isMcpUnauthorizedError(null, errMsg);
+    return {
+      ok: false,
+      message: unauth ? MCP_SESSION_EXPIRED_MESSAGE : errMsg,
+      isUnauthorized: unauth
+    };
+  }
+  const result = rpc.result ?? rpc;
+  if (result && typeof result === "object" && result.isError) {
+    const contentText = Array.isArray(result.content) ? result.content.map((c) => (c == null ? void 0 : c.text) || "").join(" ").trim() : "";
+    const rawMsg = contentText || String(result.message || "Ferramenta MCP retornou erro");
+    const unauth = isMcpUnauthorizedError(null, rawMsg);
+    return {
+      ok: false,
+      message: unauth ? MCP_SESSION_EXPIRED_MESSAGE : rawMsg,
+      isUnauthorized: unauth
+    };
+  }
+  let payload = null;
+  if (result && typeof result === "object" && result.structuredContent !== void 0) {
+    payload = result.structuredContent;
+  } else if (Array.isArray(result == null ? void 0 : result.content)) {
+    const textBlock = result.content.find((c) => typeof (c == null ? void 0 : c.text) === "string" && c.text.trim().length > 0);
+    if (textBlock) {
+      try {
+        payload = JSON.parse(textBlock.text);
+      } catch {
+        payload = textBlock.text;
+      }
+    }
+  } else {
+    payload = result;
+  }
+  if (payload && typeof payload === "object") {
+    if ("code" in payload && typeof payload.code === "number" && payload.code !== 0) {
+      const msg = String(payload.message || payload.error || `Erro código ${payload.code}`);
+      const unauth = payload.code === 401 || isMcpUnauthorizedError(null, msg);
+      return { ok: false, message: unauth ? MCP_SESSION_EXPIRED_MESSAGE : msg, isUnauthorized: unauth };
+    }
+    if ("result" in payload && payload.result && typeof payload.result === "object" && "data" in payload.result) {
+      return { ok: true, data: payload.result.data };
+    }
+    if ("data" in payload && payload.data !== void 0 && ("code" in payload || "message" in payload || Object.keys(payload).length <= 3)) {
+      return { ok: true, data: payload.data };
+    }
+  }
+  return { ok: true, data: payload };
+}
+function enumerateDateRange(startDate, endDate) {
+  const s = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(startDate || "").trim());
+  const e = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(endDate || "").trim());
+  if (!s || !e) return [];
+  const startMs = Date.UTC(Number(s[1]), Number(s[2]) - 1, Number(s[3]));
+  const endMs = Date.UTC(Number(e[1]), Number(e[2]) - 1, Number(e[3]));
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return [];
+  const out = [];
+  const DAY_MS = 864e5;
+  const maxDays = 366;
+  for (let ms = startMs, count = 0; ms <= endMs && count < maxDays; ms += DAY_MS, count++) {
+    const d = new Date(ms);
+    const yyyy = d.getUTCFullYear();
+    const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(d.getUTCDate()).padStart(2, "0");
+    out.push(`${yyyy}-${mm}-${dd}`);
+  }
+  return out;
+}
+function getTodayDateKey(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+async function runWithConcurrencyLimit(items, limit, worker) {
+  const safeLimit = Math.max(1, Math.floor(limit || 1));
+  const results = new Array(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(safeLimit, items.length) }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+function toFiniteNumber$1(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+function aggregateUsageLogsByModel(items) {
+  const map = /* @__PURE__ */ new Map();
+  for (const item of items || []) {
+    const model = String((item == null ? void 0 : item.model) || "").trim() || "desconhecido";
+    let bucket = map.get(model);
+    if (!bucket) {
+      bucket = {
+        model,
+        requests: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_read_tokens: 0,
+        total_tokens: 0,
+        cost: 0,
+        actual_cost: 0
+      };
+      map.set(model, bucket);
+    }
+    const input = toFiniteNumber$1(item == null ? void 0 : item.input_tokens);
+    const output = toFiniteNumber$1(item == null ? void 0 : item.output_tokens);
+    const cacheRead = toFiniteNumber$1(item == null ? void 0 : item.cache_read_tokens);
+    const cacheCreate = toFiniteNumber$1(item == null ? void 0 : item.cache_creation_tokens);
+    const total = toFiniteNumber$1(item == null ? void 0 : item.total_tokens, input + output + cacheRead + cacheCreate);
+    const cost = toFiniteNumber$1((item == null ? void 0 : item.total_cost) ?? (item == null ? void 0 : item.cost));
+    const actualCost = toFiniteNumber$1(item == null ? void 0 : item.actual_cost, cost);
+    bucket.requests += 1;
+    bucket.input_tokens += input;
+    bucket.output_tokens += output;
+    bucket.cache_creation_tokens += cacheCreate;
+    bucket.cache_read_tokens += cacheRead;
+    bucket.total_tokens += total;
+    bucket.cost += cost;
+    bucket.actual_cost += actualCost;
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
+    if (b.requests !== a.requests) return b.requests - a.requests;
+    return a.model.localeCompare(b.model);
+  });
+}
+function aggregateUsageLogsByGroup(items, groupNameById = {}) {
+  var _a;
+  const map = /* @__PURE__ */ new Map();
+  for (const item of items || []) {
+    const rawGid = item == null ? void 0 : item.group_id;
+    const gid = typeof rawGid === "number" && Number.isFinite(rawGid) ? rawGid : null;
+    const explicitName = String((item == null ? void 0 : item.group_name) || ((_a = item == null ? void 0 : item.group) == null ? void 0 : _a.name) || "").trim() || (gid !== null && groupNameById[gid] ? groupNameById[gid] : "") || String((item == null ? void 0 : item.platform) || "").trim();
+    const label = explicitName || (gid !== null ? `Grupo #${gid}` : "Sem grupo");
+    const key = gid !== null ? `id:${gid}` : `name:${label.toLowerCase()}`;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = {
+        group_id: gid,
+        group_name: label,
+        requests: 0,
+        total_tokens: 0,
+        cost: 0,
+        actual_cost: 0
+      };
+      map.set(key, bucket);
+    }
+    const input = toFiniteNumber$1(item == null ? void 0 : item.input_tokens);
+    const output = toFiniteNumber$1(item == null ? void 0 : item.output_tokens);
+    const cacheRead = toFiniteNumber$1(item == null ? void 0 : item.cache_read_tokens);
+    const cacheCreate = toFiniteNumber$1(item == null ? void 0 : item.cache_creation_tokens);
+    const total = toFiniteNumber$1(item == null ? void 0 : item.total_tokens, input + output + cacheRead + cacheCreate);
+    const cost = toFiniteNumber$1((item == null ? void 0 : item.total_cost) ?? (item == null ? void 0 : item.cost));
+    const actualCost = toFiniteNumber$1(item == null ? void 0 : item.actual_cost, cost);
+    bucket.requests += 1;
+    bucket.total_tokens += total;
+    bucket.cost += cost;
+    bucket.actual_cost += actualCost;
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
+    if (b.requests !== a.requests) return b.requests - a.requests;
+    return a.group_name.localeCompare(b.group_name);
+  });
+}
+function aggregateUsageLogsByApiKey(items) {
+  const out = {};
+  for (const item of items || []) {
+    const keyId = Number(item == null ? void 0 : item.api_key_id);
+    if (!Number.isFinite(keyId) || keyId <= 0) continue;
+    if (!out[keyId]) {
+      out[keyId] = { requests: 0, tokens: 0, cost: 0, actual_cost: 0 };
+    }
+    const input = toFiniteNumber$1(item == null ? void 0 : item.input_tokens);
+    const output = toFiniteNumber$1(item == null ? void 0 : item.output_tokens);
+    const total = toFiniteNumber$1(item == null ? void 0 : item.total_tokens, input + output);
+    const cost = toFiniteNumber$1((item == null ? void 0 : item.total_cost) ?? (item == null ? void 0 : item.cost));
+    const actualCost = toFiniteNumber$1(item == null ? void 0 : item.actual_cost, cost);
+    out[keyId].requests += 1;
+    out[keyId].tokens += total;
+    out[keyId].cost += cost;
+    out[keyId].actual_cost += actualCost;
+  }
+  return out;
+}
+function formatTruncationNotice(sampleSize) {
+  const n = Math.max(0, Math.floor(sampleSize));
+  return `amostra das últimas ${n} requisições`;
+}
+function cleanQueryObject(raw) {
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === void 0 || v === null || v === "") continue;
+    out[k] = v;
+  }
+  return out;
+}
+function createNexusMindMcpClient(ctx, options) {
+  const mcpUrl = (options.mcpUrl || NEXUSMIND_MCP_API_URL).replace(/\/+$/, "");
+  const storage = options.storage !== void 0 ? options.storage : getDefaultStorage();
+  const timeoutMs = options.timeoutMs ?? 15e3;
+  const userAgent = options.userAgent ?? "BuzzDesktop/2.3";
+  const nowFn = options.now ?? (() => Date.now());
+  let rpcCounter = 1;
+  const resolveToken = async () => {
+    const tok = await options.getToken();
+    return typeof tok === "string" ? tok.trim() : "";
+  };
+  async function callTool(toolName, args = {}, opts = {}) {
+    var _a, _b;
+    const route = `mcp:${toolName}`;
+    const cacheKey = opts.cacheKey ? `${NEXUSMIND_MCP_CACHE_PREFIX}${opts.cacheKey}` : null;
+    const cached = cacheKey && !opts.bypassCache ? readCache(storage, cacheKey) : null;
+    const failOrStale = (httpStatus, rawMsg) => {
+      const friendly = normalizeMcpErrorMessage(httpStatus, rawMsg);
+      const unauthorized = isMcpUnauthorizedError(httpStatus, rawMsg);
+      if (!unauthorized && cached) {
+        return {
+          status: "stale",
+          data: cached.data,
+          fetched_at: cached.fetched_at,
+          source: "cache",
+          route,
+          error: { http_status: httpStatus, message: friendly }
+        };
+      }
+      return {
+        status: "error",
+        data: null,
+        fetched_at: null,
+        source: "none",
+        route,
+        error: { http_status: unauthorized ? 401 : httpStatus, message: friendly }
+      };
+    };
+    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
+      return failOrStale(null, "ctx.host.request indisponível neste runtime");
+    }
+    const token = await resolveToken();
+    if (!token) {
+      return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+    }
+    try {
+      const rpcId = rpcCounter++;
+      const res = await ctx.host.request({
+        url: mcpUrl,
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "User-Agent": userAgent
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpcId,
+          method: "tools/call",
+          params: {
+            name: toolName,
+            arguments: args
+          }
+        }),
+        timeoutMs
+      });
+      if (res.status === 401) {
+        return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+      }
+      if (res.status < 200 || res.status >= 300) {
+        let rawErr = `HTTP ${res.status}`;
+        try {
+          const parsedErr = res.body ? JSON.parse(res.body) : null;
+          rawErr = ((_b = parsedErr == null ? void 0 : parsedErr.error) == null ? void 0 : _b.message) || (parsedErr == null ? void 0 : parsedErr.message) || (parsedErr == null ? void 0 : parsedErr.error) || rawErr;
+        } catch {
+        }
+        return failOrStale(res.status, String(rawErr));
+      }
+      const parsed = parseMcpToolResponse(res.body);
+      if (!parsed.ok) {
+        return failOrStale(parsed.isUnauthorized ? 401 : res.status, parsed.message);
+      }
+      const finalData = opts.transform ? opts.transform(parsed.data) : parsed.data;
+      const fetchedAt = new Date(nowFn()).toISOString();
+      if (cacheKey) {
+        writeCache(storage, cacheKey, { fetched_at: fetchedAt, data: finalData, route });
+      }
+      if (opts.isEmpty && opts.isEmpty(finalData)) {
+        return {
+          status: "empty",
+          data: finalData,
+          fetched_at: fetchedAt,
+          source: "mcp",
+          route
+        };
+      }
+      return {
+        status: "live",
+        data: finalData,
+        fetched_at: fetchedAt,
+        source: "mcp",
+        route
+      };
+    } catch (err) {
+      return failOrStale(null, (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar MCP");
+    }
+  }
+  return {
+    mcpUrl,
+    callTool,
+    /** 1. user_get_profile (saldo e dados da conta) */
+    getProfile: (opts) => callTool("user_get_profile", {}, {
+      cacheKey: "user_profile",
+      bypassCache: opts == null ? void 0 : opts.bypassCache,
+      transform: (raw) => {
+        const u = (raw == null ? void 0 : raw.user) && typeof raw.user === "object" ? raw.user : raw || {};
+        return {
+          id: typeof u.id === "number" ? u.id : void 0,
+          username: u.username || u.name || void 0,
+          email: u.email || void 0,
+          balance: typeof u.balance === "number" ? u.balance : void 0,
+          role: u.role || void 0,
+          status: u.status || void 0,
+          allowed_groups: Array.isArray(u.allowed_groups) ? u.allowed_groups : void 0,
+          concurrency: typeof u.concurrency === "number" ? u.concurrency : void 0
+        };
+      }
+    }),
+    /** 2. user_get_dashboard (totais de hoje e acumulados) */
+    getDashboard: (opts) => callTool("user_get_dashboard", {}, {
+      cacheKey: "user_dashboard",
+      bypassCache: opts == null ? void 0 : opts.bypassCache,
+      transform: (raw) => {
+        const d = raw && typeof raw === "object" ? raw : {};
+        return {
+          total_api_keys: toFiniteNumber$1(d.total_api_keys),
+          active_api_keys: toFiniteNumber$1(d.active_api_keys),
+          total_requests: toFiniteNumber$1(d.total_requests),
+          total_input_tokens: toFiniteNumber$1(d.total_input_tokens),
+          total_output_tokens: toFiniteNumber$1(d.total_output_tokens),
+          total_cache_creation_tokens: toFiniteNumber$1(d.total_cache_creation_tokens),
+          total_cache_read_tokens: toFiniteNumber$1(d.total_cache_read_tokens),
+          total_cache_tokens: toFiniteNumber$1(d.total_cache_tokens),
+          total_tokens: toFiniteNumber$1(d.total_tokens),
+          total_cost: toFiniteNumber$1(d.total_cost),
+          total_actual_cost: toFiniteNumber$1(d.total_actual_cost, toFiniteNumber$1(d.total_cost)),
+          today_requests: toFiniteNumber$1(d.today_requests),
+          today_input_tokens: toFiniteNumber$1(d.today_input_tokens),
+          today_output_tokens: toFiniteNumber$1(d.today_output_tokens),
+          today_cache_creation_tokens: toFiniteNumber$1(d.today_cache_creation_tokens),
+          today_cache_read_tokens: toFiniteNumber$1(d.today_cache_read_tokens),
+          today_cache_tokens: toFiniteNumber$1(d.today_cache_tokens),
+          today_tokens: toFiniteNumber$1(d.today_tokens),
+          today_cost: toFiniteNumber$1(d.today_cost),
+          today_actual_cost: toFiniteNumber$1(d.today_actual_cost, toFiniteNumber$1(d.today_cost)),
+          average_duration_ms: toFiniteNumber$1(d.average_duration_ms),
+          rpm: toFiniteNumber$1(d.rpm),
+          tpm: toFiniteNumber$1(d.tpm)
+        };
+      }
+    }),
+    /** 3. user_get_usage_stats (totais agregados para um intervalo start_date..end_date) */
+    getUsageStats: (params = {}, opts) => {
+      const query = cleanQueryObject({
+        api_key_id: params.api_key_id,
+        group_id: params.group_id,
+        model: params.model,
+        start_date: params.start_date,
+        end_date: params.end_date,
+        timezone: params.timezone,
+        period: params.period,
+        stream: params.stream
+      });
+      const cacheSuffix = JSON.stringify(query);
+      return callTool(
+        "user_get_usage_stats",
+        Object.keys(query).length > 0 ? { query } : {},
+        {
+          cacheKey: `usage_stats:${cacheSuffix}`,
+          bypassCache: opts == null ? void 0 : opts.bypassCache,
+          transform: (raw) => {
+            const d = raw && typeof raw === "object" ? raw : {};
+            const totalCost = toFiniteNumber$1(d.total_cost ?? d.cost);
+            const totalActualCost = toFiniteNumber$1(d.total_actual_cost ?? d.actual_cost, totalCost);
+            return {
+              ...d,
+              total_requests: toFiniteNumber$1(d.total_requests ?? d.requests),
+              total_input_tokens: toFiniteNumber$1(d.total_input_tokens ?? d.input_tokens),
+              total_output_tokens: toFiniteNumber$1(d.total_output_tokens ?? d.output_tokens),
+              total_cache_tokens: toFiniteNumber$1(d.total_cache_tokens ?? d.cache_tokens),
+              total_tokens: toFiniteNumber$1(d.total_tokens ?? d.tokens),
+              total_cost: totalCost,
+              total_actual_cost: totalActualCost,
+              average_duration_ms: toFiniteNumber$1(d.average_duration_ms ?? d.avg_duration_ms)
+            };
+          },
+          isEmpty: (d) => toFiniteNumber$1(d.total_requests) === 0 && toFiniteNumber$1(d.total_tokens) === 0 && toFiniteNumber$1(d.total_actual_cost) === 0
+        }
+      );
+    },
+    /** 4. user_list_usage (página única de logs de uso) */
+    listUsage: (params = {}, opts) => {
+      const safePageSize = Math.min(MCP_MAX_PAGE_SIZE, Math.max(1, Number(params.page_size || 100)));
+      const query = cleanQueryObject({
+        page: params.page ?? 1,
+        page_size: safePageSize,
+        api_key_id: params.api_key_id,
+        group_id: params.group_id,
+        model: params.model,
+        start_date: params.start_date,
+        end_date: params.end_date,
+        timezone: params.timezone,
+        period: params.period,
+        stream: params.stream
+      });
+      return callTool(
+        "user_list_usage",
+        { query },
+        {
+          cacheKey: `usage_list:${JSON.stringify(query)}`,
+          bypassCache: opts == null ? void 0 : opts.bypassCache,
+          transform: (raw) => {
+            const items = Array.isArray(raw) ? raw : Array.isArray(raw == null ? void 0 : raw.items) ? raw.items : Array.isArray(raw == null ? void 0 : raw.data) ? raw.data : [];
+            const total = toFiniteNumber$1(raw == null ? void 0 : raw.total, items.length);
+            const pageSizeNum = toFiniteNumber$1(raw == null ? void 0 : raw.page_size, safePageSize) || safePageSize;
+            return {
+              items,
+              total,
+              page: toFiniteNumber$1(raw == null ? void 0 : raw.page, Number(params.page || 1)),
+              page_size: pageSizeNum,
+              pages: (raw == null ? void 0 : raw.pages) !== void 0 ? toFiniteNumber$1(raw.pages) : Math.max(1, Math.ceil(total / pageSizeNum))
+            };
+          },
+          isEmpty: (d) => !Array.isArray(d.items) || d.items.length === 0
+        }
+      );
+    },
+    /** 5. user_list_api_keys */
+    listApiKeys: (params = {}, opts) => {
+      const safePageSize = Math.min(MCP_MAX_PAGE_SIZE, Math.max(1, Number(params.page_size || 100)));
+      const query = cleanQueryObject({
+        page: params.page ?? 1,
+        page_size: safePageSize,
+        search: params.search,
+        status: params.status,
+        group_id: params.group_id
+      });
+      return callTool(
+        "user_list_api_keys",
+        { query },
+        {
+          cacheKey: `api_keys:${JSON.stringify(query)}`,
+          bypassCache: opts == null ? void 0 : opts.bypassCache,
+          transform: (raw) => {
+            const items = Array.isArray(raw) ? raw : Array.isArray(raw == null ? void 0 : raw.items) ? raw.items : Array.isArray(raw == null ? void 0 : raw.keys) ? raw.keys : Array.isArray(raw == null ? void 0 : raw.data) ? raw.data : [];
+            const total = toFiniteNumber$1(raw == null ? void 0 : raw.total, items.length);
+            const pageSizeNum = toFiniteNumber$1(raw == null ? void 0 : raw.page_size, safePageSize) || safePageSize;
+            return {
+              items,
+              total,
+              page: toFiniteNumber$1(raw == null ? void 0 : raw.page, Number(params.page || 1)),
+              page_size: pageSizeNum,
+              pages: (raw == null ? void 0 : raw.pages) !== void 0 ? toFiniteNumber$1(raw.pages) : Math.max(1, Math.ceil(total / pageSizeNum))
+            };
+          },
+          isEmpty: (d) => !Array.isArray(d.items) || d.items.length === 0
+        }
+      );
+    },
+    /** 6. user_list_groups */
+    listGroups: (opts) => callTool("user_list_groups", {}, {
+      cacheKey: "user_groups",
+      bypassCache: opts == null ? void 0 : opts.bypassCache,
+      transform: (raw) => {
+        if (Array.isArray(raw)) return raw;
+        if (Array.isArray(raw == null ? void 0 : raw.groups)) return raw.groups;
+        if (Array.isArray(raw == null ? void 0 : raw.items)) return raw.items;
+        if (Array.isArray(raw == null ? void 0 : raw.data)) return raw.data;
+        return [];
+      },
+      isEmpty: (arr) => !Array.isArray(arr) || arr.length === 0
+    }),
+    /** 7. user_get_platform_quotas */
+    getPlatformQuotas: (opts) => callTool("user_get_platform_quotas", {}, {
+      cacheKey: "platform_quotas",
+      bypassCache: opts == null ? void 0 : opts.bypassCache,
+      transform: (raw) => {
+        if (Array.isArray(raw)) return { platform_quotas: raw, quotas: raw };
+        const obj = raw && typeof raw === "object" ? raw : {};
+        const list = Array.isArray(obj.platform_quotas) ? obj.platform_quotas : Array.isArray(obj.quotas) ? obj.quotas : Array.isArray(obj.items) ? obj.items : [];
+        return { ...obj, platform_quotas: list };
+      }
+    }),
+    /**
+     * Curva diária de 7 ou 30 dias usando `user_get_usage_stats` (1 chamada por dia),
+     * concorrência máxima de 6 em paralelo e cache permanente em localStorage por dia fechado.
+     */
+    fetchDailyUsageCurve: async (params) => {
+      const route = "mcp:user_get_usage_stats(daily_curve)";
+      const days = enumerateDateRange(params.start_date, params.end_date);
+      if (days.length === 0) {
+        return {
+          status: "empty",
+          data: {
+            trend: [],
+            start_date: params.start_date,
+            end_date: params.end_date,
+            granularity: "day"
+          },
+          fetched_at: new Date(nowFn()).toISOString(),
+          source: "mcp",
+          route
+        };
+      }
+      const todayKey = params.todayDateKey || getTodayDateKey(nowFn());
+      const concurrency = Math.min(
+        MCP_DEFAULT_MAX_CONCURRENCY,
+        Math.max(1, Number(params.concurrency ?? MCP_DEFAULT_MAX_CONCURRENCY))
+      );
+      const scopeSuffix = [
+        params.api_key_id ? `k${params.api_key_id}` : "",
+        params.group_id ? `g${params.group_id}` : "",
+        params.model ? `m${params.model}` : "",
+        params.timezone ? `tz${params.timezone}` : ""
+      ].filter(Boolean).join("|");
+      let unauthorizedError = null;
+      let anyLive = false;
+      let anyCache = false;
+      let anyError = null;
+      let latestFetchedAt = null;
+      const dayResults = await runWithConcurrencyLimit(days, concurrency, async (day) => {
+        var _a, _b;
+        const isClosedDay = day < todayKey;
+        const dayCacheKey = `${NEXUSMIND_MCP_DAY_CACHE_PREFIX}${scopeSuffix ? `${scopeSuffix}:` : ""}${day}`;
+        if (isClosedDay && !params.bypassCache) {
+          const cachedDay = readCache(storage, dayCacheKey);
+          if (cachedDay == null ? void 0 : cachedDay.data) {
+            anyCache = true;
+            if (!latestFetchedAt || cachedDay.fetched_at > latestFetchedAt) {
+              latestFetchedAt = cachedDay.fetched_at;
+            }
+            return { ok: true, point: cachedDay.data };
+          }
+        }
+        if (unauthorizedError) {
+          return { ok: false, error: unauthorizedError };
+        }
+        const query = cleanQueryObject({
+          start_date: day,
+          end_date: day,
+          timezone: params.timezone,
+          api_key_id: params.api_key_id,
+          group_id: params.group_id,
+          model: params.model
+        });
+        const res = await callTool("user_get_usage_stats", { query }, {
+          bypassCache: true
+        });
+        if (res.status === "error") {
+          if (((_a = res.error) == null ? void 0 : _a.http_status) === 401) {
+            unauthorizedError = res.error;
+          } else if (!anyError && res.error) {
+            anyError = res.error;
+          }
+          if (((_b = res.error) == null ? void 0 : _b.http_status) !== 401) {
+            const staleDay = readCache(storage, dayCacheKey);
+            if (staleDay == null ? void 0 : staleDay.data) {
+              anyCache = true;
+              return { ok: true, point: staleDay.data };
+            }
+          }
+          return { ok: false, error: res.error || { http_status: null, message: "Erro ao consultar dia" } };
+        }
+        const stats = res.data || {};
+        const point = {
+          date: day,
+          requests: toFiniteNumber$1(stats.total_requests),
+          input_tokens: toFiniteNumber$1(stats.total_input_tokens),
+          output_tokens: toFiniteNumber$1(stats.total_output_tokens),
+          cache_creation_tokens: toFiniteNumber$1(stats.total_cache_creation_tokens),
+          cache_read_tokens: toFiniteNumber$1(stats.total_cache_read_tokens, toFiniteNumber$1(stats.total_cache_tokens)),
+          total_tokens: toFiniteNumber$1(stats.total_tokens),
+          cost: toFiniteNumber$1(stats.total_cost),
+          actual_cost: toFiniteNumber$1(stats.total_actual_cost, toFiniteNumber$1(stats.total_cost))
+        };
+        const fetchedAt2 = res.fetched_at || new Date(nowFn()).toISOString();
+        anyLive = true;
+        if (!latestFetchedAt || fetchedAt2 > latestFetchedAt) {
+          latestFetchedAt = fetchedAt2;
+        }
+        writeCache(storage, dayCacheKey, {
+          fetched_at: fetchedAt2,
+          data: point,
+          route
+        });
+        return { ok: true, point };
+      });
+      if (unauthorizedError) {
+        return {
+          status: "error",
+          data: null,
+          fetched_at: null,
+          source: "none",
+          route,
+          error: unauthorizedError
+        };
+      }
+      const points = [];
+      let failedDays = 0;
+      for (const r of dayResults) {
+        if (r.ok) {
+          points.push(r.point);
+        } else {
+          failedDays += 1;
+        }
+      }
+      if (points.length === 0) {
+        return {
+          status: "error",
+          data: null,
+          fetched_at: null,
+          source: "none",
+          route,
+          error: anyError || { http_status: null, message: "Não foi possível carregar a curva de uso via MCP." }
+        };
+      }
+      const trendDto = {
+        trend: points,
+        start_date: params.start_date,
+        end_date: params.end_date,
+        granularity: "day"
+      };
+      const hasAnyValue = points.some((p) => p.requests > 0 || p.total_tokens > 0 || p.actual_cost > 0);
+      const fetchedAt = latestFetchedAt || new Date(nowFn()).toISOString();
+      if (failedDays > 0 && !anyLive) {
+        return {
+          status: "stale",
+          data: trendDto,
+          fetched_at: fetchedAt,
+          source: "cache",
+          route,
+          error: anyError || void 0
+        };
+      }
+      return {
+        status: hasAnyValue ? "live" : "empty",
+        data: trendDto,
+        fetched_at: fetchedAt,
+        source: anyLive ? "mcp" : anyCache ? "cache" : "mcp",
+        route,
+        ...anyError && failedDays > 0 ? { error: anyError } : {}
+      };
+    },
+    /**
+     * Pagina `user_list_usage` até `maxPages` páginas e agrega por modelo, grupo, chave e agente.
+     * Quando truncado pelo limite de páginas, expõe `notice: "amostra das últimas N requisições"`.
+     */
+    fetchPaginatedUsageLogs: async (params = {}, groupNameById = {}) => {
+      var _a, _b, _c, _d;
+      const route = "mcp:user_list_usage(paginated)";
+      const pageSize = Math.min(MCP_MAX_PAGE_SIZE, Math.max(1, Number(params.pageSize ?? MCP_MAX_PAGE_SIZE)));
+      const maxPages = Math.max(1, Number(params.maxPages ?? MCP_DEFAULT_USAGE_MAX_PAGES));
+      const allItems = [];
+      let totalReported = 0;
+      let pagesFetched = 0;
+      let truncated = false;
+      let latestFetchedAt = null;
+      let anyCache = false;
+      for (let page = 1; page <= maxPages; page++) {
+        const res = await callTool(
+          "user_list_usage",
+          {
+            query: cleanQueryObject({
+              page,
+              page_size: pageSize,
+              start_date: params.start_date,
+              end_date: params.end_date,
+              timezone: params.timezone,
+              period: params.period,
+              api_key_id: params.api_key_id,
+              group_id: params.group_id,
+              model: params.model,
+              stream: params.stream
+            })
+          },
+          {
+            cacheKey: `usage_list_p${page}_${pageSize}_${params.start_date || ""}_${params.end_date || ""}_${params.model || ""}_${params.api_key_id || ""}_${params.group_id || ""}`,
+            bypassCache: params.bypassCache,
+            transform: (raw) => {
+              const items = Array.isArray(raw) ? raw : Array.isArray(raw == null ? void 0 : raw.items) ? raw.items : Array.isArray(raw == null ? void 0 : raw.data) ? raw.data : [];
+              const total = toFiniteNumber$1(raw == null ? void 0 : raw.total, items.length);
+              const pageSizeNum = toFiniteNumber$1(raw == null ? void 0 : raw.page_size, pageSize) || pageSize;
+              return {
+                items,
+                total,
+                page: toFiniteNumber$1(raw == null ? void 0 : raw.page, page),
+                page_size: pageSizeNum,
+                pages: (raw == null ? void 0 : raw.pages) !== void 0 ? toFiniteNumber$1(raw.pages) : Math.max(1, Math.ceil(total / pageSizeNum))
+              };
+            }
+          }
+        );
+        if (res.status === "error") {
+          if (page === 1 || ((_a = res.error) == null ? void 0 : _a.http_status) === 401) {
+            return {
+              status: "error",
+              data: null,
+              fetched_at: null,
+              source: "none",
+              route,
+              error: res.error
+            };
+          }
+          truncated = true;
+          break;
+        }
+        if (res.status === "stale") anyCache = true;
+        if (res.fetched_at) latestFetchedAt = res.fetched_at;
+        const pageItems = Array.isArray((_b = res.data) == null ? void 0 : _b.items) ? res.data.items : [];
+        allItems.push(...pageItems);
+        pagesFetched = page;
+        if (typeof ((_c = res.data) == null ? void 0 : _c.total) === "number" && res.data.total > totalReported) {
+          totalReported = res.data.total;
+        }
+        const totalPagesKnown = typeof ((_d = res.data) == null ? void 0 : _d.pages) === "number" && res.data.pages > 0 ? res.data.pages : totalReported > 0 ? Math.ceil(totalReported / pageSize) : null;
+        if (pageItems.length < pageSize) {
+          break;
+        }
+        if (totalPagesKnown !== null && page >= totalPagesKnown) {
+          break;
+        }
+        if (page === maxPages) {
+          if (totalReported > allItems.length || totalPagesKnown !== null && totalPagesKnown > maxPages || pageItems.length === pageSize) {
+            truncated = true;
+          }
+        }
+      }
+      const finalTotal = Math.max(totalReported, allItems.length);
+      if (finalTotal > allItems.length) {
+        truncated = true;
+      }
+      const result = {
+        items: allItems,
+        total: finalTotal,
+        pagesFetched,
+        maxPages,
+        pageSize,
+        truncated,
+        sampleSize: allItems.length,
+        notice: truncated && allItems.length > 0 ? formatTruncationNotice(allItems.length) : null,
+        byModel: aggregateUsageLogsByModel(allItems),
+        byGroup: aggregateUsageLogsByGroup(allItems, groupNameById),
+        byApiKey: aggregateUsageLogsByApiKey(allItems),
+        byAgent: aggregateUsageByAgent(allItems)
+      };
+      const fetchedAt = latestFetchedAt || new Date(nowFn()).toISOString();
+      if (allItems.length === 0) {
+        return {
+          status: "empty",
+          data: result,
+          fetched_at: fetchedAt,
+          source: anyCache ? "cache" : "mcp",
+          route
+        };
+      }
+      return {
+        status: anyCache ? "stale" : "live",
+        data: result,
+        fetched_at: fetchedAt,
+        source: anyCache ? "cache" : "mcp",
+        route
+      };
+    }
+  };
+}
+function formatLocalProviderLabel(rawProvider) {
+  const clean = String(rawProvider || "").trim().toLowerCase();
+  if (!clean) return "Roteador local";
+  if (clean.includes("openai")) return "OpenAI";
+  if (clean.includes("anthropic") || clean.includes("claude")) return "Claude";
+  if (clean.includes("antigravity")) return "Antigravity";
+  if (clean.includes("gemini")) return "Gemini";
+  if (clean.includes("grok")) return "Grok";
+  return rawProvider.replace(/^nexusmind_/, "");
+}
+function medianOf(nums) {
+  if (nums.length === 0) return null;
+  const sorted = [...nums].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+async function loadLocalGroupHealth(ctx, opts = {}) {
+  const nowFn = opts.now ?? (() => Date.now());
+  const route = "local:router-telemetry";
+  const buckets = /* @__PURE__ */ new Map();
+  try {
+    const metrics = await getRouterMetrics(ctx);
+    const events = Array.isArray(metrics == null ? void 0 : metrics.recent_events) ? metrics.recent_events : [];
+    for (const ev of events) {
+      const providerKey = String(ev.provider || "nexusmind_router").trim() || "nexusmind_router";
+      let b = buckets.get(providerKey);
+      if (!b) {
+        b = {
+          id: providerKey,
+          label: formatLocalProviderLabel(providerKey),
+          ok: 0,
+          total: 0,
+          latencies: [],
+          source: "local_router"
+        };
+        buckets.set(providerKey, b);
+      }
+      b.total += 1;
+      if (Number(ev.status) >= 200 && Number(ev.status) < 300) {
+        b.ok += 1;
+      }
+      const lat = Number(ev.latency_ms);
+      if (Number.isFinite(lat) && lat > 0) {
+        b.latencies.push(lat);
+      }
+    }
+  } catch {
+  }
+  try {
+    const bench = opts.qualityBench ?? loadSavedQualityBench();
+    for (const entry of Object.values(bench || {})) {
+      if (!entry || typeof entry !== "object") continue;
+      const providerKey = String(entry.group || "quality_bench").trim() || "quality_bench";
+      let b = buckets.get(providerKey);
+      if (!b) {
+        b = {
+          id: providerKey,
+          label: formatLocalProviderLabel(providerKey),
+          ok: 0,
+          total: 0,
+          latencies: [],
+          source: "quality_bench"
+        };
+        buckets.set(providerKey, b);
+      }
+      b.total += 1;
+      if (entry.online && entry.toolCallOk !== false) {
+        b.ok += 1;
+      }
+      if (typeof entry.latencyMs === "number" && Number.isFinite(entry.latencyMs) && entry.latencyMs > 0) {
+        b.latencies.push(entry.latencyMs);
+      }
+    }
+  } catch {
+  }
+  const samples = Array.from(buckets.values()).filter((b) => b.total > 0).map((b) => ({
+    id: b.id,
+    label: b.label,
+    availabilityPct: Math.round(b.ok / b.total * 1e3) / 10,
+    p50Ms: medianOf(b.latencies),
+    requests: b.total,
+    source: b.source
+  })).sort((a, b) => b.requests - a.requests);
+  const fetchedAt = new Date(nowFn()).toISOString();
+  if (samples.length === 0) {
+    return {
+      status: "empty",
+      data: [],
+      fetched_at: fetchedAt,
+      source: "none",
+      route
+    };
+  }
+  return {
+    status: "live",
+    data: samples,
+    fetched_at: fetchedAt,
+    source: "mcp",
+    route
+  };
+}
 const MONTHS_PT_BR = [
   "janeiro",
   "fevereiro",
@@ -9248,13 +10210,16 @@ function addUtcDaysToDateKey(dateKey, deltaDays) {
 }
 function formatBlockErrorMessage(blockName, error) {
   const status = (error == null ? void 0 : error.http_status) ?? null;
-  if (status === 401 || status === 403) {
-    return `Não foi possível carregar ${blockName}: HTTP ${status}. Reconecte a conta.`;
+  const msg = String((error == null ? void 0 : error.message) || "").trim();
+  if (isMcpUnauthorizedError(status, msg) || msg === MCP_SESSION_EXPIRED_MESSAGE) {
+    return MCP_SESSION_EXPIRED_MESSAGE;
+  }
+  if (status === 403) {
+    return `Não foi possível carregar ${blockName}: sem permissão (HTTP 403).`;
   }
   if (typeof status === "number" && status > 0) {
     return `Não foi possível carregar ${blockName}: HTTP ${status}.`;
   }
-  const msg = String((error == null ? void 0 : error.message) || "").trim();
   if (msg) {
     return `Não foi possível carregar ${blockName}: ${msg}.`;
   }
@@ -9659,12 +10624,227 @@ function mapState(state, transform) {
     error: state.error
   };
 }
+function mapLocalHealthSamplesToRows(samples) {
+  return samples.map((s) => {
+    const avail = s.availabilityPct;
+    const tone = avail === null ? "ok" : avail < 95 ? "err" : avail < 99 ? "warn" : "ok";
+    const errRatePct = avail !== null ? Math.max(0, Math.round((100 - avail) * 10) / 10) : null;
+    return {
+      id: s.id,
+      name: s.label,
+      tone,
+      statusLabel: toneToLabelPt(tone),
+      availabilityPct: avail,
+      ttftP50Ms: s.p50Ms,
+      errorRatePct: errRatePct,
+      cause: tone !== "ok" && errRatePct !== null ? `Taxa de erro local de ${formatPercentPtBr(errRatePct, 1)}` : null
+    };
+  });
+}
+async function loadOverviewDataViaMcp(ctx, opts, nowMs, todayDateKey, startDate30d, token) {
+  var _a, _b, _c, _d;
+  const mcp = createNexusMindMcpClient(ctx, {
+    mcpUrl: opts.mcpUrl,
+    getToken: () => token,
+    storage: opts.storage,
+    now: () => nowMs,
+    userAgent: "BuzzDesktop/3.0"
+  });
+  const [profileRes, dashboardRes, curveRes, groupsRes, keysRes, logsRes, localHealthRes] = await Promise.all([
+    mcp.getProfile().catch((e) => toBlockError("mcp:user_get_profile", e)),
+    mcp.getDashboard().catch((e) => toBlockError("mcp:user_get_dashboard", e)),
+    mcp.fetchDailyUsageCurve({
+      start_date: startDate30d,
+      end_date: todayDateKey,
+      todayDateKey
+    }).catch((e) => toBlockError("mcp:user_get_usage_stats", e)),
+    mcp.listGroups().catch((e) => toBlockError("mcp:user_list_groups", e)),
+    mcp.listApiKeys({ page: 1, page_size: 100 }).catch((e) => toBlockError("mcp:user_list_api_keys", e)),
+    mcp.fetchPaginatedUsageLogs({
+      start_date: startDate30d,
+      end_date: todayDateKey,
+      maxPages: opts.usageMaxPages ?? 5,
+      pageSize: 100
+    }).catch((e) => toBlockError("mcp:user_list_usage", e)),
+    loadLocalGroupHealth(ctx, { now: () => nowMs }).catch(
+      (e) => toBlockError("local:router-telemetry", e)
+    )
+  ]);
+  const profBalance = toFiniteNumber((_a = profileRes.data) == null ? void 0 : _a.balance);
+  const balanceBlock = profBalance !== null && profileRes.data ? mapState(profileRes, (u) => {
+    var _a2;
+    return {
+      balanceUsd: profBalance,
+      username: u.username ?? null,
+      email: u.email ?? null,
+      activeApiKeys: toFiniteNumber(((_a2 = dashboardRes.data) == null ? void 0 : _a2.active_api_keys) ?? u.active_api_keys)
+    };
+  }) : profileRes.status === "error" ? {
+    status: "error",
+    data: null,
+    fetched_at: profileRes.fetched_at,
+    source: profileRes.source,
+    route: profileRes.route,
+    error: profileRes.error
+  } : {
+    status: "empty",
+    data: { balanceUsd: null, username: null, email: null, activeApiKeys: null },
+    fetched_at: profileRes.fetched_at,
+    source: profileRes.source,
+    route: "mcp:user_get_profile"
+  };
+  const normalizedTrend = normalizeTrendPoints((_b = curveRes.data) == null ? void 0 : _b.trend, todayDateKey);
+  const average7d = computeAverageDailySpend(normalizedTrend, todayDateKey, 7);
+  const runway = computeBalanceRunway(((_c = balanceBlock.data) == null ? void 0 : _c.balanceUsd) ?? null, average7d.avgDailyCost, nowMs);
+  const trendBlock = curveRes.status === "error" && normalizedTrend.length === 0 ? {
+    status: "error",
+    data: null,
+    fetched_at: curveRes.fetched_at,
+    source: curveRes.source,
+    route: curveRes.route,
+    error: curveRes.error
+  } : {
+    status: normalizedTrend.length === 0 && curveRes.status === "live" ? "empty" : curveRes.status,
+    data: { points: normalizedTrend, average7d, runway },
+    fetched_at: curveRes.fetched_at,
+    source: curveRes.source,
+    route: curveRes.route,
+    error: curveRes.error
+  };
+  const todayPoint = normalizedTrend.find((p) => p.isPartialToday) ?? null;
+  const todayBlock = dashboardRes.status === "error" && !todayPoint ? {
+    status: "error",
+    data: null,
+    fetched_at: dashboardRes.fetched_at,
+    source: dashboardRes.source,
+    route: dashboardRes.route,
+    error: dashboardRes.error
+  } : (() => {
+    const s = dashboardRes.data;
+    const costUsd = toFiniteNumber(s == null ? void 0 : s.today_actual_cost) ?? toFiniteNumber(s == null ? void 0 : s.today_cost) ?? (todayPoint ? todayPoint.cost : null);
+    const tokens = toFiniteNumber(s == null ? void 0 : s.today_tokens) ?? (todayPoint ? todayPoint.tokens : null);
+    const requests = toFiniteNumber(s == null ? void 0 : s.today_requests) ?? (todayPoint ? todayPoint.requests : null);
+    const ttftMs = toFiniteNumber(s == null ? void 0 : s.average_duration_ms);
+    return {
+      status: dashboardRes.status === "error" ? "stale" : dashboardRes.status,
+      data: {
+        costUsd,
+        tokens,
+        requests,
+        ttftMs,
+        costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true, nowMs),
+        tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true, nowMs),
+        requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true, nowMs)
+      },
+      fetched_at: dashboardRes.fetched_at ?? trendBlock.fetched_at,
+      source: dashboardRes.source,
+      route: dashboardRes.route,
+      error: dashboardRes.error
+    };
+  })();
+  const groupNameById = {};
+  const availableChannels = [];
+  for (const g of Array.isArray(groupsRes.data) ? groupsRes.data : []) {
+    if (g && typeof g.id === "number" && g.name) groupNameById[g.id] = String(g.name);
+    if (g && (g.name || g.platform)) {
+      availableChannels.push({
+        name: String(g.name || g.platform),
+        description: String(g.description || ""),
+        platforms: []
+      });
+    }
+  }
+  const apiKeysList = Array.isArray((_d = keysRes.data) == null ? void 0 : _d.items) ? keysRes.data.items : [];
+  const logsData = logsRes.data;
+  const snapshotGroups = ((logsData == null ? void 0 : logsData.byGroup) || []).map((g) => ({
+    group_id: g.group_id ?? 0,
+    group_name: g.group_id && groupNameById[g.group_id] || g.group_name,
+    requests: g.requests,
+    total_tokens: g.total_tokens,
+    cost: g.cost,
+    actual_cost: g.actual_cost
+  }));
+  const snapshotModels = (logsData == null ? void 0 : logsData.byModel) || [];
+  const moneyDistribution = {
+    ...aggregateMoneyDistribution({
+      snapshotGroups,
+      snapshotModels,
+      apiKeys: apiKeysList,
+      availableChannels
+    }),
+    sampleNotice: (logsData == null ? void 0 : logsData.notice) ?? null
+  };
+  const moneyHasData = moneyDistribution.groups.length > 0 || moneyDistribution.models.length > 0;
+  const moneyBlock = logsRes.status === "error" && !moneyHasData ? {
+    status: "error",
+    data: null,
+    fetched_at: logsRes.fetched_at,
+    source: logsRes.source,
+    route: logsRes.route,
+    error: logsRes.error
+  } : {
+    status: !moneyHasData ? "empty" : logsRes.status === "error" ? "stale" : logsRes.status,
+    data: moneyDistribution,
+    fetched_at: logsRes.fetched_at ?? groupsRes.fetched_at,
+    source: logsRes.source !== "none" ? logsRes.source : groupsRes.source,
+    route: "mcp:user_list_usage",
+    error: logsRes.error
+  };
+  const localSamples = Array.isArray(localHealthRes.data) ? localHealthRes.data : [];
+  const healthRows = mapLocalHealthSamplesToRows(localSamples);
+  const healthBlock = {
+    status: healthRows.length > 0 ? "live" : "empty",
+    data: healthRows,
+    fetched_at: localHealthRes.fetched_at,
+    source: healthRows.length > 0 ? "mcp" : "none",
+    route: "local:router-telemetry"
+  };
+  let agentsBlock;
+  if (logsRes.status === "error" && !logsData) {
+    agentsBlock = {
+      status: "error",
+      data: null,
+      fetched_at: logsRes.fetched_at,
+      source: logsRes.source,
+      route: logsRes.route,
+      error: logsRes.error
+    };
+  } else {
+    const report = (logsData == null ? void 0 : logsData.byAgent) ?? aggregateUsageByAgent([]);
+    const hasAttributedAgents = report.totals.attributed_requests > 0;
+    agentsBlock = {
+      status: hasAttributedAgents ? logsRes.status === "stale" ? "stale" : "live" : "empty",
+      data: {
+        report,
+        hasAttributedAgents,
+        sampleNotice: (logsData == null ? void 0 : logsData.notice) ?? null
+      },
+      fetched_at: logsRes.fetched_at,
+      source: logsRes.source,
+      route: "mcp:user_list_usage",
+      error: logsRes.error
+    };
+  }
+  return {
+    generatedAt: new Date(nowMs).toISOString(),
+    todayDateKey,
+    balance: balanceBlock,
+    trend: trendBlock,
+    today: todayBlock,
+    money: moneyBlock,
+    health: healthBlock,
+    agents: agentsBlock
+  };
+}
 async function loadOverviewData(ctx, opts) {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
   const nowMs = opts.nowMs ?? Date.now();
   const todayDateKey = toUtcDateKey(nowMs);
   const startDate30d = addUtcDaysToDateKey(todayDateKey, -29);
   const token = String(opts.token || "").trim();
+  if (!opts.client && shouldUseMcp(token, opts.preferMcp)) {
+    return loadOverviewDataViaMcp(ctx, opts, nowMs, todayDateKey, startDate30d, token);
+  }
   const client = opts.client ?? createNexusMindApiClient(ctx, {
     getToken: () => token,
     baseUrl: opts.baseUrl,
@@ -10576,7 +11756,7 @@ function createOverviewTabComponent(ctx) {
     });
   }
   return function OverviewTab(props) {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f;
     const [snapshot, setSnapshot] = React.useState(
       () => props.initialSnapshot ?? null
     );
@@ -10827,7 +12007,11 @@ function createOverviewTabComponent(ctx) {
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "2px" } },
           h("h2", { className: "ov-section-title" }, "Para onde vai o dinheiro"),
-          h("span", { className: "ov-hint" }, "Últimos 30 dias")
+          h(
+            "span",
+            { className: "ov-hint" },
+            ((_f = moneyBlock == null ? void 0 : moneyBlock.data) == null ? void 0 : _f.sampleNotice) ? `Últimos 30 dias (${moneyBlock.data.sampleNotice})` : "Últimos 30 dias"
+          )
         ),
         h(
           "div",
@@ -10929,7 +12113,7 @@ function createOverviewTabComponent(ctx) {
       ) : healthRows.length === 0 ? h(
         "div",
         { style: { fontSize: "12.5px", color: "var(--ov-fg-ter)", padding: "8px 0" } },
-        "Sem amostras de disponibilidade nas últimas 24 horas."
+        "Sem medição de saúde ainda"
       ) : h(
         "div",
         { className: "ov-health-list" },
@@ -10978,7 +12162,11 @@ function createOverviewTabComponent(ctx) {
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "2px" } },
           h("h2", { className: "ov-section-title" }, "Gasto por agente"),
-          h("span", { className: "ov-hint" }, "Quem do Buzz está consumindo o saldo")
+          h(
+            "span",
+            { className: "ov-hint" },
+            (agentsData == null ? void 0 : agentsData.sampleNotice) ? `Quem do Buzz está consumindo o saldo (${agentsData.sampleNotice})` : "Quem do Buzz está consumindo o saldo"
+          )
         ),
         h(BlockMeta, { block: agentsBlock, sourceLabel: "usage", nowMs })
       ),
@@ -11799,6 +12987,47 @@ function createModelsTabComponent(ctx) {
         }
         if (!tok || cancelled) return;
         const { start_date, end_date } = getLast30DaysRange();
+        if (shouldUseMcp(tok)) {
+          const mcpClient = createNexusMindMcpClient(ctx, { getToken: () => tok });
+          const [logsAgg, routerMetrics] = await Promise.all([
+            mcpClient.fetchPaginatedUsageLogs({ start_date, end_date, pageSize: 100, maxPages: 5 }).catch(() => null),
+            getRouterMetrics(ctx).catch(() => null)
+          ]);
+          if (cancelled) return;
+          if ((logsAgg == null ? void 0 : logsAgg.data) && Array.isArray(logsAgg.data.byModel)) {
+            const nextSpend = {};
+            for (const entry of logsAgg.data.byModel) {
+              if (!(entry == null ? void 0 : entry.model)) continue;
+              const val = typeof entry.actual_cost === "number" ? entry.actual_cost : entry.cost;
+              if (typeof val === "number" && Number.isFinite(val)) {
+                nextSpend[entry.model] = val;
+              }
+            }
+            setSpendByModel(nextSpend);
+            if (logsAgg.data.notice) {
+              setTelemetryNote(`Gasto de 30 dias (${logsAgg.data.notice})`);
+            } else if (logsAgg.status === "stale") {
+              setTelemetryNote("Gasto de 30 dias em cache local");
+            }
+          }
+          const routerByModel = routerMetrics == null ? void 0 : routerMetrics.by_model;
+          if (routerByModel && typeof routerByModel === "object") {
+            const nextMon = {};
+            for (const [mid, m] of Object.entries(routerByModel)) {
+              const p50 = typeof (m == null ? void 0 : m.p50_latency_ms) === "number" ? m.p50_latency_ms : null;
+              const total = typeof (m == null ? void 0 : m.total) === "number" ? m.total : 0;
+              const ok = typeof (m == null ? void 0 : m.ok) === "number" ? m.ok : total;
+              const errRate = total > 0 ? Math.max(0, (total - ok) / total) : null;
+              nextMon[mid] = {
+                p50Ms: p50,
+                health: errRate !== null && errRate >= 0.05 ? "degraded" : "healthy",
+                errorRate: errRate
+              };
+            }
+            setMonitorByModel(nextMon);
+          }
+          return;
+        }
         const apiClient = createNexusMindApiClient(ctx, { getToken: () => tok });
         const wrappedCtx = wrapHostContextForChannelMonitor(ctx);
         const [modelsSpendRes, monitorModelsRes] = await Promise.all([
@@ -13389,12 +14618,15 @@ function formatUsagePeriodLabelPtBr(startDate, endDate) {
   return `${s.day} de ${sMonth} de ${s.year} a ${e.day} de ${eMonth} de ${e.year}`;
 }
 function formatUsageErrorTag(state) {
-  var _a, _b;
+  var _a, _b, _c, _d;
   if (!state || state.status !== "error") return null;
-  if ((_a = state.error) == null ? void 0 : _a.http_status) {
+  if (isMcpUnauthorizedError((_a = state.error) == null ? void 0 : _a.http_status, (_b = state.error) == null ? void 0 : _b.message)) {
+    return MCP_SESSION_EXPIRED_MESSAGE;
+  }
+  if ((_c = state.error) == null ? void 0 : _c.http_status) {
     return `erro: ${state.error.http_status}`;
   }
-  return `erro: ${((_b = state.error) == null ? void 0 : _b.message) || "indisponível"}`;
+  return `erro: ${((_d = state.error) == null ? void 0 : _d.message) || "indisponível"}`;
 }
 function mapResourceStateToDataAge(state) {
   if (!state) return "stale";
@@ -13572,7 +14804,116 @@ async function fetchUsageTabBundle(client, period, options) {
     apiKeys,
     apiKeysUsage,
     errors,
-    logs
+    logs,
+    logsNotice: null
+  };
+}
+async function fetchUsageTabBundleViaMcp(ctx, period, options) {
+  var _a, _b, _c, _d, _e, _f, _g, _h;
+  const now = (options == null ? void 0 : options.now) || /* @__PURE__ */ new Date();
+  const range = resolveUsagePeriodRange(period, now, options == null ? void 0 : options.timezone);
+  const granularity = (options == null ? void 0 : options.granularity) || range.granularity;
+  const mcp = (options == null ? void 0 : options.mcpClient) || createNexusMindMcpClient(ctx, {
+    getToken: (options == null ? void 0 : options.getToken) || (() => null),
+    now: () => now.getTime()
+  });
+  const filterParams = {
+    start_date: range.start_date,
+    end_date: range.end_date,
+    timezone: range.timezone
+  };
+  const todayKey = getTodayDateKey(now.getTime());
+  const [stats, curve, logsAgg, apiKeys] = await Promise.all([
+    mcp.getUsageStats(filterParams),
+    mcp.fetchDailyUsageCurve({
+      start_date: range.start_date,
+      end_date: range.end_date,
+      timezone: range.timezone,
+      concurrency: (options == null ? void 0 : options.maxConcurrency) ?? 6,
+      todayDateKey: todayKey
+    }),
+    mcp.fetchPaginatedUsageLogs({
+      ...filterParams,
+      pageSize: 100,
+      maxPages: (options == null ? void 0 : options.maxLogPages) ?? 5
+    }),
+    mcp.listApiKeys({ page: 1, page_size: 100 })
+  ]);
+  const trendPoints = ((_a = curve.data) == null ? void 0 : _a.trend) || [];
+  const modelStats = ((_b = logsAgg.data) == null ? void 0 : _b.byModel) || [];
+  const snapshotStatus = curve.status === "error" && logsAgg.status === "error" ? "error" : curve.status === "stale" || logsAgg.status === "stale" ? "stale" : trendPoints.length > 0 || modelStats.length > 0 ? "live" : "empty";
+  const snapshot = {
+    status: snapshotStatus,
+    data: snapshotStatus === "error" ? null : {
+      generated_at: curve.fetched_at || logsAgg.fetched_at || now.toISOString(),
+      start_date: range.start_date,
+      end_date: range.end_date,
+      granularity,
+      trend: trendPoints,
+      models: modelStats
+    },
+    fetched_at: curve.fetched_at || logsAgg.fetched_at || stats.fetched_at,
+    source: curve.source !== "none" ? curve.source : logsAgg.source,
+    route: "mcp:user_get_usage_stats+user_list_usage",
+    error: snapshotStatus === "error" ? curve.error || logsAgg.error : void 0
+  };
+  const apiKeysUsageStats = {};
+  const byApiKey = ((_c = logsAgg.data) == null ? void 0 : _c.byApiKey) || {};
+  for (const [keyId, entry] of Object.entries(byApiKey)) {
+    apiKeysUsageStats[keyId] = {
+      api_key_id: Number(keyId),
+      today_actual_cost: entry.actual_cost,
+      total_actual_cost: entry.actual_cost
+    };
+  }
+  const apiKeysUsage = {
+    status: apiKeys.status === "error" ? "error" : Object.keys(apiKeysUsageStats).length > 0 ? logsAgg.status === "stale" ? "stale" : "live" : "empty",
+    data: apiKeys.status === "error" ? null : { stats: apiKeysUsageStats },
+    fetched_at: logsAgg.fetched_at || apiKeys.fetched_at,
+    source: logsAgg.source,
+    route: "mcp:user_list_usage",
+    error: apiKeys.status === "error" ? apiKeys.error : void 0
+  };
+  const errors = {
+    status: "empty",
+    data: { items: [], total: 0, page: 1, page_size: 100, pages: 0 },
+    fetched_at: stats.fetched_at,
+    source: stats.source,
+    route: "mcp:unavailable"
+  };
+  const logsState = logsAgg.status === "error" ? {
+    status: "error",
+    data: null,
+    fetched_at: logsAgg.fetched_at,
+    source: logsAgg.source,
+    route: logsAgg.route,
+    error: logsAgg.error
+  } : {
+    status: logsAgg.status,
+    data: {
+      items: ((_d = logsAgg.data) == null ? void 0 : _d.items) || [],
+      total: ((_e = logsAgg.data) == null ? void 0 : _e.total) || 0,
+      page: 1,
+      page_size: ((_f = logsAgg.data) == null ? void 0 : _f.pageSize) || 100,
+      pages: ((_g = logsAgg.data) == null ? void 0 : _g.pagesFetched) || 1
+    },
+    fetched_at: logsAgg.fetched_at,
+    source: logsAgg.source,
+    route: logsAgg.route,
+    error: logsAgg.error
+  };
+  return {
+    period,
+    granularity,
+    range,
+    stats,
+    snapshot,
+    trendFallback: null,
+    apiKeys,
+    apiKeysUsage,
+    errors,
+    logs: logsState,
+    logsNotice: ((_h = logsAgg.data) == null ? void 0 : _h.notice) ?? null
   };
 }
 function createUsageTabComponent(ctx) {
@@ -13580,43 +14921,51 @@ function createUsageTabComponent(ctx) {
   const SharedTrendAreaChart = createTrendAreaChartComponent(React);
   return function UsageTab(props) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-    const { token, loadToken, hostUI = null, apiClient, onNotify } = props;
+    const { token, loadToken, hostUI = null, apiClient } = props;
     const [period, setPeriod] = React.useState("7d");
     const [granularityOverride, setGranularityOverride] = React.useState(null);
     const [trendMetric, setTrendMetric] = React.useState("actual_cost");
     const [bundle, setBundle] = React.useState(null);
     const [loading, setLoading] = React.useState(false);
     const effectiveGranularity = granularityOverride || (period === "today" ? "hour" : "day");
+    const resolveToken = React.useCallback(async () => {
+      if (token && token.trim()) return token.trim();
+      if (loadToken) return loadToken();
+      return null;
+    }, [token, loadToken]);
     const clientRef = React.useRef(null);
     if (!clientRef.current) {
       clientRef.current = apiClient || createNexusMindApiClient(ctx, {
-        getToken: async () => {
-          if (token && token.trim()) return token.trim();
-          if (loadToken) return loadToken();
-          return null;
-        }
+        getToken: resolveToken
       });
     } else if (apiClient && clientRef.current !== apiClient) {
       clientRef.current = apiClient;
     }
     const loadBundle = React.useCallback(
       async (targetPeriod, targetGranularity) => {
-        if (!clientRef.current) return;
         setLoading(true);
         try {
+          if (!apiClient) {
+            const tok = await resolveToken();
+            if (shouldUseMcp(tok)) {
+              const next2 = await fetchUsageTabBundleViaMcp(ctx, targetPeriod, {
+                granularity: targetGranularity,
+                getToken: () => tok
+              });
+              setBundle(next2);
+              return;
+            }
+          }
+          if (!clientRef.current) return;
           const next = await fetchUsageTabBundle(clientRef.current, targetPeriod, {
             granularity: targetGranularity
           });
           setBundle(next);
-          if (next.stats.status === "error" && onNotify) {
-            const errTag = formatUsageErrorTag(next.stats);
-            if (errTag) onNotify(`Uso: ${errTag}`);
-          }
         } finally {
           setLoading(false);
         }
       },
-      [onNotify]
+      [apiClient, resolveToken]
     );
     React.useEffect(() => {
       loadBundle(period, effectiveGranularity);
@@ -13883,7 +15232,12 @@ function createUsageTabComponent(ctx) {
       React.createElement(
         "div",
         { className: "ut-section-head" },
-        React.createElement("h4", { className: "ut-section-title" }, "Ranking de modelos"),
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          React.createElement("h4", { className: "ut-section-title" }, "Ranking de modelos"),
+          (bundle == null ? void 0 : bundle.logsNotice) ? React.createElement("span", { className: "nm-pill" }, bundle.logsNotice) : null
+        ),
         renderUsageMeta(React, {
           source: "snapshot-v2",
           updatedAt: (snapshotState == null ? void 0 : snapshotState.fetched_at) || null,
@@ -14125,6 +15479,7 @@ function createUsageTabComponent(ctx) {
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
           React.createElement("h4", { className: "ut-section-title" }, "Por agente"),
           React.createElement("span", { className: "nm-pill nm-mono" }, `${SESSION_ID_PREFIX}<slug>`),
+          (bundle == null ? void 0 : bundle.logsNotice) ? React.createElement("span", { className: "nm-pill" }, bundle.logsNotice) : null,
           logsErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, logsErrorTag) : null
         ),
         renderUsageMeta(React, {
@@ -15591,21 +16946,45 @@ function accountGroupsToMap(groups) {
 }
 async function loadAccountGroups(ctx, options) {
   var _a;
-  const client = createNexusMindApiClient(ctx, {
-    baseUrl: options.baseUrl,
-    getToken: options.getToken,
-    storage: options.storage,
-    timeoutMs: options.timeoutMs,
-    now: options.now
-  });
-  const [groupsRes, keysRes, ratesRes] = await Promise.all([
-    client.listAvailableGroups(),
-    client.listApiKeys({ page: 1, page_size: 100 }),
-    client.getUserGroupRates()
-  ]);
+  const resolvedToken = await options.getToken();
+  const useMcp = shouldUseMcp(resolvedToken, options.preferMcp);
+  let groupsRes;
+  let keysRes;
+  let ratesRes = null;
+  if (useMcp) {
+    const mcpClient = createNexusMindMcpClient(ctx, {
+      mcpUrl: options.mcpUrl,
+      getToken: () => resolvedToken,
+      storage: options.storage,
+      timeoutMs: options.timeoutMs,
+      now: options.now ? () => options.now().getTime() : void 0
+    });
+    const [gRes, kRes] = await Promise.all([
+      mcpClient.listGroups(),
+      mcpClient.listApiKeys({ page: 1, page_size: 100 })
+    ]);
+    groupsRes = gRes;
+    keysRes = kRes;
+  } else {
+    const client = createNexusMindApiClient(ctx, {
+      baseUrl: options.baseUrl,
+      getToken: () => resolvedToken,
+      storage: options.storage,
+      timeoutMs: options.timeoutMs,
+      now: options.now
+    });
+    const [gRes, kRes, rRes] = await Promise.all([
+      client.listAvailableGroups(),
+      client.listApiKeys({ page: 1, page_size: 100 }),
+      client.getUserGroupRates()
+    ]);
+    groupsRes = gRes;
+    keysRes = kRes;
+    ratesRes = rRes;
+  }
   const rawGroups = Array.isArray(groupsRes.data) ? groupsRes.data : [];
   const rawKeys = Array.isArray((_a = keysRes.data) == null ? void 0 : _a.items) ? keysRes.data.items : [];
-  const rawRates = ratesRes.data && typeof ratesRes.data === "object" ? ratesRes.data : null;
+  const rawRates = (ratesRes == null ? void 0 : ratesRes.data) && typeof ratesRes.data === "object" ? ratesRes.data : null;
   const bothFailed = (groupsRes.status === "error" || groupsRes.status === "empty") && rawGroups.length === 0 && rawKeys.length === 0;
   if (bothFailed) {
     return {
@@ -15613,7 +16992,7 @@ async function loadAccountGroups(ctx, options) {
       data: null,
       fetched_at: groupsRes.fetched_at || keysRes.fetched_at || null,
       source: groupsRes.source,
-      route: "/groups/available",
+      route: useMcp ? "mcp:user_list_groups" : "/groups/available",
       error: groupsRes.error || keysRes.error
     };
   }
@@ -15630,7 +17009,7 @@ async function loadAccountGroups(ctx, options) {
     data: built,
     fetched_at: groupsRes.fetched_at || keysRes.fetched_at || (options.now ? options.now() : /* @__PURE__ */ new Date()).toISOString(),
     source: groupsRes.source !== "none" ? groupsRes.source : keysRes.source,
-    route: "/groups/available",
+    route: useMcp ? "mcp:user_list_groups" : "/groups/available",
     ...groupsRes.error || keysRes.error ? { error: groupsRes.error || keysRes.error } : {}
   };
 }
@@ -16587,6 +17966,22 @@ function apply(ctx) {
       if (!activeToken || activeToken === "connected") return;
       const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({}));
       const runFetch = async (tok) => {
+        if (shouldUseMcp(tok)) {
+          const mcp = createNexusMindMcpClient(ctx, {
+            getToken: () => tok,
+            userAgent: "BuzzDesktop/2.3"
+          });
+          const [profRes2, dashRes2, groupsRes2] = await Promise.all([
+            mcp.getProfile(),
+            mcp.getDashboard(),
+            loadAccountGroups(ctx, {
+              getToken: () => tok,
+              localKeys,
+              preferMcp: true
+            })
+          ]);
+          return { profRes: profRes2, dashRes: dashRes2, groupsRes: groupsRes2 };
+        }
         const client = createNexusMindApiClient(ctx, {
           getToken: () => tok,
           userAgent: "BuzzDesktop/2.3"
@@ -18086,12 +19481,15 @@ print("SYNC_SUCCESS", json.dumps(res))
     const queryQuota = async (tok) => {
       var _a2, _b2, _c2;
       const t0 = performance.now();
-      const client = createNexusMindApiClient(ctx, {
+      const res = shouldUseMcp(tok) ? await createNexusMindMcpClient(ctx, {
         getToken: () => tok,
         storage: null,
         userAgent: "BuzzDesktop/NexusMindPlugin"
-      });
-      const res = await client.getUserProfile();
+      }).getProfile() : await createNexusMindApiClient(ctx, {
+        getToken: () => tok,
+        storage: null,
+        userAgent: "BuzzDesktop/NexusMindPlugin"
+      }).getUserProfile();
       const latencyMs = Math.round(performance.now() - t0);
       if (res.status === "live" && res.data) {
         const u = res.data;
@@ -18652,11 +20050,14 @@ export {
   GOOSE_SECRETS_MERGE_PY,
   HOST_UI_AUDIT,
   LOCAL_ROUTER_BASE_URL,
+  MCP_EMPTY_HEALTH_MESSAGE,
+  MCP_SESSION_EXPIRED_MESSAGE,
   MODELS_TAB_BULK_ACTIONS,
   MODELS_TAB_CSS,
   NEXUSMIND_API_BASE_URL,
   NEXUSMIND_AUTH_JSON_PATHS,
   NEXUSMIND_CACHE_PREFIX,
+  NEXUSMIND_MCP_API_URL,
   NEXUSMIND_MCP_ENDPOINT,
   NEXUSMIND_RECHARGE_URL,
   NEXUSMIND_THEME_CSS,
@@ -18674,6 +20075,9 @@ export {
   accountGroupsToMap,
   aggregateMoneyDistribution,
   aggregateUsageByAgent,
+  aggregateUsageLogsByApiKey,
+  aggregateUsageLogsByGroup,
+  aggregateUsageLogsByModel,
   apply,
   applyBestModelToAgent,
   applyQuickVipPreset,
@@ -18696,6 +20100,7 @@ export {
   createModelsTabComponent,
   createNexusMindApiClient,
   createNexusMindDecisionProvider,
+  createNexusMindMcpClient,
   createOverviewTabComponent,
   createQualityTabComponent,
   createRoutingTabComponent,
@@ -18703,6 +20108,7 @@ export {
   createUsageTabComponent,
   deriveGatewayHealth,
   deriveProviderIdForGroup,
+  enumerateDateRange,
   executeAgentFailover,
   extractAgentFromSessionId,
   extractHttpStatusFromText,
@@ -18716,6 +20122,7 @@ export {
   fetchChannelMonitorModels,
   fetchChannelMonitorSnapshot,
   fetchUsageTabBundle,
+  fetchUsageTabBundleViaMcp,
   formatAvailabilityPct,
   formatBlockErrorMessage,
   formatCompactTokensPtBr,
@@ -18737,6 +20144,7 @@ export {
   formatRelativeAge$1 as formatRelativeAge,
   formatResourceStatusLabel,
   formatTelemetryErrorCause,
+  formatTruncationNotice,
   formatUsageCostUsd,
   formatUsageDateTimeShort,
   formatUsageDurationMs,
@@ -18751,6 +20159,7 @@ export {
   getModelGroups,
   getOfflineFallbackGroups,
   getPlatformPresentation,
+  getTodayDateKey,
   groupUsageErrorsByStatus,
   hydrateCanonicalGroupKeys,
   inferCanonicalGroupForModel,
@@ -18758,10 +20167,12 @@ export {
   isDevShowcaseEnabled,
   isLocalRouterTierModel,
   isMcpToken,
+  isMcpUnauthorizedError,
   isUsageLogError,
   isVipAgent,
   loadAccountGroups,
   loadGatewayUsageByModel,
+  loadLocalGroupHealth,
   loadOverviewData,
   loadPersistedAccountToken,
   loadQuarantines,
@@ -18771,8 +20182,10 @@ export {
   mergeApiKeysWithUsage,
   mergeModelsWithQualityBench,
   nextTrendGradientId,
+  normalizeMcpErrorMessage,
   normalizePlatformKey,
   normalizeTrendPoints,
+  parseMcpToolResponse,
   parseVipLadderInput,
   persistModelRankingSnapshot,
   pickFailoverCandidate,
@@ -18803,6 +20216,7 @@ export {
   resolveUsagePeriodRange,
   runBatchQualityBench,
   runModelQualityProbe,
+  runWithConcurrencyLimit,
   saveVipLadderToControlPlane,
   saveVipPolicy,
   scanLiveAgentErrors,
@@ -18811,6 +20225,7 @@ export {
   selectTopGooseModelsByGroup,
   setActiveAccountGroups,
   setModelAccessMode,
+  shouldUseMcp,
   sliceDecisionContext,
   slugifyGroupSegment,
   toggleVipAgent,
