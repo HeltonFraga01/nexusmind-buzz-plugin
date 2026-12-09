@@ -315,8 +315,15 @@ export const NEXUSMIND_THEME_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
   gap: var(--nm-space-2);
+}
+
+.nm-routing-subnav::-webkit-scrollbar {
+  display: none;
 }
 
 .nm-shell-body {
@@ -767,12 +774,19 @@ export const NEXUSMIND_THEME_CSS = `
 .nm-segmented {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 2px;
   padding: 2px;
   border-radius: var(--nm-radius-control);
   border: 1px solid var(--nm-border);
   background: var(--nm-card);
   max-width: 100%;
+}
+
+.nm-segmented::-webkit-scrollbar {
+  display: none;
 }
 
 .nm-seg-btn {

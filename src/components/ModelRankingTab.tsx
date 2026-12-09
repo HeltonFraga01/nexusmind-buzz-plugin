@@ -34,24 +34,44 @@ import type { QuarantineEntry } from "../services/agentic-failover";
 
 const TIER_OPTIONS: Array<{ id: RankingTier; label: string }> = [
   { id: "geral", label: "Geral" },
-  { id: "tier1_fast", label: "Tier 1 · Rápido" },
-  { id: "tier2_balanced", label: "Tier 2 · Código" },
-  { id: "tier3_frontier", label: "Tier 3 · Frontier" },
+  { id: "tier1_fast", label: "Tier 1 Rápido" },
+  { id: "tier2_balanced", label: "Tier 2 Código" },
+  { id: "tier3_frontier", label: "Tier 3 Frontier" },
   { id: "reasoning", label: "Raciocínio" },
-  { id: "decision", label: "Decision" },
+  { id: "decision", label: "Decisão" },
 ];
 
 const STRATEGY_OPTIONS: Array<{ id: RoutingStrategy; label: string }> = [
   { id: "balanced", label: "Balanceado" },
   { id: "speed", label: "Velocidade" },
-  { id: "quality", label: "Máxima Qualidade" },
-  { id: "cost", label: "Menor Custo" },
+  { id: "quality", label: "Máxima qualidade" },
+  { id: "cost", label: "Menor custo" },
 ];
+
+function safeCount(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val)) return Math.max(0, Math.round(val));
+  return null;
+}
+
+export function formatControlPlaneSummaryBreakdown(summary: Record<string, unknown> | null | undefined): string {
+  if (!summary || typeof summary !== "object") return "0 auto, 0 VIP, 0 bloq.";
+  const autoCount = safeCount(summary.autoEligibleCount);
+  const vipCount = safeCount(summary.vipCount);
+  const blockedCount = safeCount(summary.blockedCount);
+  const parts: string[] = [];
+  if (autoCount !== null) parts.push(`${autoCount} auto`);
+  if (vipCount !== null) parts.push(`${vipCount} VIP`);
+  if (blockedCount !== null) parts.push(`${blockedCount} bloq.`);
+  if (parts.length === 0) return "Sem classificação ainda";
+  return parts.join(", ");
+}
 
 function fmtMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.round(ms)}ms`;
+  if (ms >= 1000) {
+    return `${(ms / 1000).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+  }
+  return `${Math.round(ms)} ms`;
 }
 
 function fmtUsdPtBr(val: number, decimals: number): string {
@@ -92,6 +112,7 @@ export function createModelRankingTabComponent(
     qualityBench,
     onUpdateQualityBench,
     quarantines,
+    initialControlPlane,
   }: {
     models: any[];
     disabledModels: string[];
@@ -104,6 +125,7 @@ export function createModelRankingTabComponent(
     qualityBench?: Record<string, QualityProbeResult>;
     onUpdateQualityBench?: (next: Record<string, QualityProbeResult>) => void;
     quarantines?: Record<string, QuarantineEntry>;
+    initialControlPlane?: any;
   }) {
     const [selectedTier, setSelectedTier] = React.useState<RankingTier>("geral");
     const [policy, setPolicy] = React.useState<RoutingPolicy>(() => loadSavedRoutingPolicy());
@@ -116,7 +138,7 @@ export function createModelRankingTabComponent(
     const [applyingModel, setApplyingModel] = React.useState<string | null>(null);
     const [onlyAutoEligible, setOnlyAutoEligible] = React.useState<boolean>(false);
     const [searchFilter, setSearchFilter] = React.useState<string>("");
-    const [controlPlane, setControlPlane] = React.useState<any>(null);
+    const [controlPlane, setControlPlane] = React.useState<any>(() => initialControlPlane ?? null);
 
     const refreshControlPlane = React.useCallback(async () => {
       const host = (ctx as any)?.host;
@@ -338,26 +360,28 @@ export function createModelRankingTabComponent(
             { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" } },
             [
               {
-                label: "Aprovados no Eval (Hard Gate)",
-                val: `${cpSummary.approvedCount}/${cpSummary.totalEvaluated}`,
-                sub: `${cpSummary.autoEligibleCount} Auto · ${cpSummary.vipCount} VIP · ${cpSummary.blockedCount} Bloq.`,
+                label: "Aprovados no eval",
+                val: `${safeCount(cpSummary.approvedCount) ?? 0}/${safeCount(cpSummary.totalEvaluated) ?? 0}`,
+                sub: formatControlPlaneSummaryBreakdown(cpSummary),
                 tone: "ok",
               },
               {
-                label: "Sucesso Real 24h (sessions.db)",
-                val: typeof cpSummary.prodSuccessRate24hPct === "number" ? `${cpSummary.prodSuccessRate24hPct.toFixed(1)}%` : "—",
-                sub: `${Number(cpSummary.prodTurns24h || 0).toLocaleString("pt-BR")} turnos · ${cpSummary.prodErrors24h || 0} erros`,
+                label: "Sucesso real em 24h",
+                val: typeof cpSummary.prodSuccessRate24hPct === "number" && Number.isFinite(cpSummary.prodSuccessRate24hPct)
+                  ? `${cpSummary.prodSuccessRate24hPct.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+                  : "—",
+                sub: `${(safeCount(cpSummary.prodTurns24h) ?? 0).toLocaleString("pt-BR")} turnos, ${safeCount(cpSummary.prodErrors24h) ?? 0} erros`,
                 tone: (cpSummary.prodSuccessRate24hPct ?? 100) >= 95 ? "ok" : "warn",
               },
               {
-                label: "Latência Média (Aprovados)",
+                label: "Latência média (aprovados)",
                 val: fmtMs(avgApprovedLat),
-                sub: `12 tools · schema fidelity ≥ 80%`,
+                sub: "12 ferramentas, schema ≥ 80%",
                 tone: "neutral",
               },
               {
-                label: "Roteamento & Decision API",
-                val: hasDecisionApi ? "Decision API ✓" : "Eval-First ✓",
+                label: "Roteamento e decisão",
+                val: hasDecisionApi ? "Decision API" : "Eval-First",
                 sub: policy.forceFree ? "Modo :free ativo" : `Auto #1: ${controlPlane?.bestByTier?.geral || "—"}`,
                 tone: "accent",
               },
@@ -410,7 +434,7 @@ export function createModelRankingTabComponent(
                     h(
                       "text",
                       { x: 348, y: y + 12, fill: "var(--text-primary, var(--nm-fg))", fontSize: "10", style: { fontFamily: "inherit", fontVariantNumeric: "tabular-nums" } },
-                      `${score.toFixed(1)} · ${fmtMs(m.latencyMs)}${typeof prodPct === "number" ? ` · ${Math.round(prodPct)}%` : ""}`
+                      `${score.toFixed(1)}, ${fmtMs(m.latencyMs)}${typeof prodPct === "number" ? `, ${Math.round(prodPct)}%` : ""}`
                     )
                   );
                 })
@@ -436,7 +460,7 @@ export function createModelRankingTabComponent(
                     "div",
                     { style: { display: "flex", justifyContent: "space-between", fontSize: "11.5px" } },
                     h("span", { style: { fontWeight: 600 } }, String(p.provider || "").replace("nexusmind_", "")),
-                    h("span", { className: "nm-num", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${p.approved}/${p.total} aprov. · ${p.online} online · ${fmtMs(p.avgLatencyMs)}`)
+                    h("span", { className: "nm-num", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${safeCount(p.approved) ?? 0}/${safeCount(p.total) ?? 0} aprov., ${safeCount(p.online) ?? 0} online, ${fmtMs(p.avgLatencyMs)}`)
                   ),
                   h(
                     "div",
@@ -468,7 +492,7 @@ export function createModelRankingTabComponent(
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
           h(
             "div",
-            { className: "nm-segmented", style: { flexWrap: "wrap" } },
+            { className: "nm-segmented", style: { flexWrap: "nowrap", overflowX: "auto", maxWidth: "100%" } },
             TIER_OPTIONS.map((t) => {
               const active = selectedTier === t.id;
               return h(
@@ -736,7 +760,7 @@ export function createModelRankingTabComponent(
                   fontSize: "11.5px",
                 },
               },
-              ["#", "Modelo", "Auto-designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map((col) =>
+              ["#", "Modelo", "Auto-designação", "Score", "Na escada", "Estado", "Chamadas", "Latência p50", "Custo", "Ações"].map((col) =>
                 h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
               )
             )
@@ -756,14 +780,27 @@ export function createModelRankingTabComponent(
                 )
               : visibleRows.map((row, idx) => {
                   const isPinned = pinnedForTier === row.model;
-                  const healthLabel =
-                    row.online === true
-                      ? `OK (${fmtMs(row.pingLatencyMs)})`
-                      : row.online === false
-                      ? "Erro"
-                      : "—";
-                  const healthColor =
-                    row.online === true ? "var(--nm-ok)" : row.online === false ? "var(--nm-danger)" : "var(--text-secondary, var(--nm-muted))";
+                  const ledTone = row.quarantined
+                    ? "danger"
+                    : row.online === true
+                    ? "ok"
+                    : row.online === false
+                    ? "danger"
+                    : "idle";
+                  const healthLabel = row.quarantined
+                    ? "Quarentena"
+                    : row.online === true
+                    ? "Online"
+                    : row.online === false
+                    ? "Erro"
+                    : "Sem teste";
+                  const healthColor = row.quarantined
+                    ? "var(--nm-danger)"
+                    : row.online === true
+                    ? "var(--nm-ok)"
+                    : row.online === false
+                    ? "var(--nm-danger)"
+                    : "var(--text-secondary, var(--nm-muted))";
 
                   return h(
                     "tr",
@@ -906,8 +943,13 @@ export function createModelRankingTabComponent(
                     ),
                     h(
                       "td",
-                      { className: "nm-num", style: { padding: "8px 12px", fontSize: "11.5px", color: row.quarantined ? "var(--nm-danger)" : healthColor } },
-                      row.quarantined ? "Quarentena" : healthLabel
+                      { className: "nm-num", style: { padding: "8px 12px", fontSize: "11.5px", color: healthColor, whiteSpace: "nowrap" } },
+                      h(
+                        "span",
+                        { style: { display: "inline-flex", alignItems: "center", gap: "6px" } },
+                        h("span", { className: "nm-led", "data-tone": ledTone === "idle" ? undefined : ledTone }),
+                        healthLabel
+                      )
                     ),
                     h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-fg-secondary))" } }, row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"),
                     h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtMs(row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs)),

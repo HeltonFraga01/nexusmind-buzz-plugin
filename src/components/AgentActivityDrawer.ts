@@ -131,7 +131,7 @@ export function createNexusAgentActivityDrawer(ctx: Context) {
     const ActivityTabComponent = resolved?.ActivityTabComponent || null;
     const displayName = rawAgent?.name || target.name || target.agentKey || "Agente";
     const modelLabel = rawAgent?.config?.model
-      ? `${rawAgent?.config?.provider || "goose"} · ${rawAgent.config.model}`
+      ? `${rawAgent?.config?.provider || "goose"} / ${rawAgent.config.model}`
       : "";
     const resetKey = `${rawAgent?.key || target.agentKey || ""}:${target.channelId || ""}:${target.opening}`;
 
@@ -201,20 +201,32 @@ export function createNexusAgentActivityDrawer(ctx: Context) {
                 src: rawAgent.picture,
                 alt: displayName,
                 style: {
-                  width: "26px",
-                  height: "26px",
-                  borderRadius: "6px",
-                  objectFit: "cover",
-                  border: "1px solid var(--nm-border)",
+                  width: "28px",
+                  height: "28px",
+                  objectFit: "contain",
+                  display: "block",
                   flexShrink: 0,
                 },
               })
-            : h("span", { className: "nm-brand-icon", style: { width: "26px", height: "26px", fontSize: "11px" } }, displayName.charAt(0).toUpperCase()),
+            : h(
+                "span",
+                {
+                  style: {
+                    width: "28px",
+                    textAlign: "center",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: "var(--text-secondary, var(--nm-fg-secondary))",
+                    flexShrink: 0,
+                  },
+                },
+                displayName.slice(0, 2).toUpperCase()
+              ),
           h(
             "div",
             { style: { flex: 1, minWidth: 0 } },
-            h("div", { style: { fontWeight: 600, fontSize: "13px", color: "var(--nm-fg)" } }, `${displayName} · Atividade`),
-            modelLabel && h("div", { className: "nm-mono", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, modelLabel)
+            h("div", { style: { fontWeight: 600, fontSize: "13px", color: "var(--nm-fg)" } }, `Atividade de ${displayName}`),
+            modelLabel && h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, modelLabel)
           ),
           h(
             "button",

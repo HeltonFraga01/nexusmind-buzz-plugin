@@ -93,6 +93,7 @@ export interface QualityTabProps {
   qualityBench?: Record<string, QualityProbeResult>;
   initialBundle?: ChannelMonitorBundle | null;
   onNotify?: (msg: { type: "success" | "error" | "info"; text: string }) => void;
+  onMeasureNow?: (onProgress: (text: string) => void) => Promise<void>;
 }
 
 function resolveAggregateStatus(bundle: ChannelMonitorBundle | null): {
@@ -179,8 +180,15 @@ export function createQualityTabComponent(ctx: Context) {
     platforms: Array<{ value: string; label: string }>;
     onChangePlatform: (next: string) => void;
     loading: boolean;
+    measuring: boolean;
+    measureProgress: string | null;
+    onMeasureNow: () => void;
     onRefresh: () => void;
     aggStatus: ReturnType<typeof resolveAggregateStatus>;
+    measuredCount: number;
+    approvedCount: number;
+    rejectedCount: number;
+    lastMeasuredIso: string | null;
   }) {
     const { aggStatus } = props;
     const tone = statusToTone(aggStatus.status);
@@ -213,7 +221,7 @@ export function createQualityTabComponent(ctx: Context) {
           h(
             "span",
             { style: { fontSize: "14px", fontWeight: 600, color: "var(--text-primary)" } },
-            "Qualidade do Gateway"
+            "Qualidade do gateway"
           ),
           h(SemanticBadge, {
             tone,
@@ -223,16 +231,15 @@ export function createQualityTabComponent(ctx: Context) {
           h(
             "span",
             {
+              "data-quality-summary-meta": "true",
               title: "Fonte: /api/v1/channel-monitor-v2",
               style: {
-                fontSize: "11px",
+                fontSize: "11.5px",
                 color: "var(--text-secondary)",
                 ...TABULAR_STYLE,
               },
             },
-            aggStatus.fetched_at
-              ? `Atualizado ${formatRelativeAge(aggStatus.fetched_at)}`
-              : "Monitor de canais"
+            `${props.measuredCount} ${props.measuredCount === 1 ? "modelo medido" : "modelos medidos"}, última medição ${props.lastMeasuredIso ? formatRelativeAge(props.lastMeasuredIso) : "nunca"}, ${props.approvedCount} aprovados e ${props.rejectedCount} reprovados`
           )
         ),
         h(
@@ -245,6 +252,9 @@ export function createQualityTabComponent(ctx: Context) {
               "aria-label": "Período",
               style: {
                 display: "inline-flex",
+                flexWrap: "nowrap",
+                overflowX: "auto",
+                maxWidth: "100%",
                 backgroundColor: "var(--surface-inset)",
                 border: "1px solid var(--border-primary)",
                 borderRadius: "8px",
@@ -270,6 +280,7 @@ export function createQualityTabComponent(ctx: Context) {
                     borderRadius: "6px",
                     border: "none",
                     cursor: "pointer",
+                    whiteSpace: "nowrap",
                     backgroundColor: active ? "var(--affordance-selected)" : "transparent",
                     color: active ? "var(--text-primary)" : "var(--text-secondary)",
                   },
@@ -304,7 +315,30 @@ export function createQualityTabComponent(ctx: Context) {
             "button",
             {
               type: "button",
-              disabled: props.loading,
+              "data-quality-measure-now": "true",
+              disabled: props.measuring || props.loading,
+              onClick: props.onMeasureNow,
+              style: {
+                fontFamily: "inherit",
+                fontSize: "11.5px",
+                fontWeight: 600,
+                padding: "5px 11px",
+                borderRadius: "8px",
+                border: "1px solid var(--affordance-accent-prominent, var(--border-primary))",
+                backgroundColor: "var(--affordance-accent-prominent, var(--affordance-selected))",
+                color: "var(--text-on-accent, var(--text-primary))",
+                cursor: props.measuring || props.loading ? "not-allowed" : "pointer",
+                opacity: props.measuring || props.loading ? 0.65 : 1,
+                whiteSpace: "nowrap",
+              },
+            },
+            props.measuring ? (props.measureProgress || "Medindo...") : "Medir agora"
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: props.loading || props.measuring,
               onClick: props.onRefresh,
               style: {
                 fontFamily: "inherit",
@@ -315,7 +349,7 @@ export function createQualityTabComponent(ctx: Context) {
                 border: "1px solid var(--border-primary)",
                 backgroundColor: "var(--affordance-subtle)",
                 color: "var(--text-primary)",
-                cursor: props.loading ? "not-allowed" : "pointer",
+                cursor: props.loading || props.measuring ? "not-allowed" : "pointer",
               },
             },
             props.loading ? "Atualizando..." : "Atualizar"
@@ -463,6 +497,9 @@ export function createQualityTabComponent(ctx: Context) {
   function QualityModelsTable(props: {
     rows: MergedQualityModelRow[];
     modelsState: ChannelMonitorState<any> | null;
+    measuring: boolean;
+    measureProgress: string | null;
+    onMeasureNow: () => void;
   }) {
     return h(
       "div",
@@ -495,16 +532,53 @@ export function createQualityTabComponent(ctx: Context) {
         h(
           "span",
           { style: { fontSize: "11px", color: "var(--text-secondary)" } },
-          "Gateway (disponibilidade & latência real) + Benchmark local (Tool-calling)"
+          "Disponibilidade e latência do gateway com benchmark local de tool-calling"
         )
       ),
       props.rows.length === 0
         ? h(
             "div",
-            { style: { fontSize: "12px", color: "var(--text-secondary)", padding: "12px 0" } },
-            props.modelsState?.status === "error"
-              ? "Sem dados de modelos do gateway e nenhum benchmark local salvo."
-              : "Nenhum modelo medido no período selecionado."
+            {
+              "data-quality-empty-state": "true",
+              style: {
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "10px",
+                padding: "24px 16px",
+                borderRadius: "12px",
+                backgroundColor: "var(--surface-inset)",
+                border: "1px dashed var(--border-primary)",
+                textAlign: "center",
+              },
+            },
+            h(
+              "span",
+              { style: { fontSize: "13px", fontWeight: 500, color: "var(--text-primary)" } },
+              "Nenhuma medição ainda. Medir agora leva ~1 min."
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                "data-quality-empty-measure": "true",
+                disabled: props.measuring,
+                onClick: props.onMeasureNow,
+                style: {
+                  fontFamily: "inherit",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  padding: "6px 14px",
+                  borderRadius: "8px",
+                  border: "1px solid var(--affordance-accent-prominent, var(--border-primary))",
+                  backgroundColor: "var(--affordance-accent-prominent, var(--affordance-selected))",
+                  color: "var(--text-on-accent, var(--text-primary))",
+                  cursor: props.measuring ? "not-allowed" : "pointer",
+                },
+              },
+              props.measuring ? (props.measureProgress || "Medindo...") : "Medir agora"
+            )
           )
         : h(
             "div",
@@ -534,6 +608,7 @@ export function createQualityTabComponent(ctx: Context) {
                   [
                     "Modelo",
                     "Canal",
+                    "Score",
                     "Disponibilidade",
                     "TTFT p50 / p95",
                     "Duração p50 / p95",
@@ -574,6 +649,20 @@ export function createQualityTabComponent(ctx: Context) {
                     : bench.toolCallOk
                     ? `OK (${bench.qualityScore}/100)`
                     : `Falha (${bench.qualityScore}/100)`;
+                  const barScore = typeof bench?.qualityScore === "number"
+                    ? Math.max(0, Math.min(100, Math.round(bench.qualityScore)))
+                    : typeof row.healthScore === "number"
+                    ? Math.max(0, Math.min(100, Math.round(row.healthScore)))
+                    : typeof row.availabilityPct === "number"
+                    ? Math.max(0, Math.min(100, Math.round(row.availabilityPct)))
+                    : null;
+                  const barTone: SemanticTone = barScore === null
+                    ? "neutral"
+                    : barScore >= 80
+                    ? "ok"
+                    : barScore >= 50
+                    ? "warn"
+                    : "error";
 
                   return h(
                     "tr",
@@ -604,7 +693,43 @@ export function createQualityTabComponent(ctx: Context) {
                           whiteSpace: "nowrap",
                         },
                       },
-                      row.platform
+                      row.platform || "—"
+                    ),
+                    h(
+                      "td",
+                      { style: { padding: "8px", whiteSpace: "nowrap", minWidth: "116px" } },
+                      h(
+                        "div",
+                        { style: { display: "flex", alignItems: "center", gap: "8px" } },
+                        h(
+                          "div",
+                          {
+                            "data-quality-score-bar": "true",
+                            style: {
+                              width: "64px",
+                              height: "5px",
+                              borderRadius: "999px",
+                              backgroundColor: "var(--surface-inset)",
+                              overflow: "hidden",
+                              flexShrink: 0,
+                            },
+                          },
+                          barScore !== null &&
+                            h("div", {
+                              style: {
+                                width: `${Math.max(4, barScore)}%`,
+                                height: "100%",
+                                borderRadius: "999px",
+                                backgroundColor: toneColor(barTone),
+                              },
+                            })
+                        ),
+                        h(
+                          "span",
+                          { style: { fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" } },
+                          barScore !== null ? `${barScore}` : "—"
+                        )
+                      )
                     ),
                     h(
                       "td",
@@ -992,6 +1117,8 @@ export function createQualityTabComponent(ctx: Context) {
     const [platform, setPlatform] = React.useState<string>("all");
     const [groupBy, setGroupBy] = React.useState<ChannelMonitorV2GroupBy>("platform_model");
     const [loading, setLoading] = React.useState<boolean>(false);
+    const [measuring, setMeasuring] = React.useState<boolean>(false);
+    const [measureProgress, setMeasureProgress] = React.useState<string | null>(null);
     const [bundle, setBundle] = React.useState<ChannelMonitorBundle | null>(
       () => props.initialBundle ?? null
     );
@@ -1014,6 +1141,21 @@ export function createQualityTabComponent(ctx: Context) {
         setLoading(false);
       }
     }, [range, platform, groupBy, props.token]);
+
+    const handleMeasureNow = React.useCallback(async () => {
+      if (measuring) return;
+      setMeasuring(true);
+      setMeasureProgress("Medindo...");
+      try {
+        if (typeof props.onMeasureNow === "function") {
+          await props.onMeasureNow((msg: string) => setMeasureProgress(msg));
+        }
+        await refresh();
+      } finally {
+        setMeasuring(false);
+        setMeasureProgress(null);
+      }
+    }, [measuring, props.onMeasureNow, refresh]);
 
     React.useEffect(() => {
       if (props.initialBundle) return;
@@ -1038,6 +1180,41 @@ export function createQualityTabComponent(ctx: Context) {
 
     const aggStatus = React.useMemo(() => resolveAggregateStatus(bundle), [bundle]);
 
+    const summaryStats = React.useMemo(() => {
+      let approved = 0;
+      let rejected = 0;
+      let latestMs = 0;
+      let latestIso: string | null = aggStatus.fetched_at || null;
+      if (latestIso) {
+        const t = Date.parse(latestIso);
+        if (Number.isFinite(t)) latestMs = t;
+      }
+      for (const row of mergedRows) {
+        const b = row.bench;
+        if (b?.testedAt) {
+          const t = Date.parse(b.testedAt);
+          if (Number.isFinite(t) && t > latestMs) {
+            latestMs = t;
+            latestIso = b.testedAt;
+          }
+        }
+        if (b) {
+          if (b.online && b.toolCallOk) approved += 1;
+          else rejected += 1;
+        } else {
+          const tone = healthToTone(row.healthBand);
+          if (tone === "ok") approved += 1;
+          else if (tone === "error") rejected += 1;
+        }
+      }
+      return {
+        measuredCount: mergedRows.length,
+        approvedCount: approved,
+        rejectedCount: rejected,
+        lastMeasuredIso: latestIso,
+      };
+    }, [mergedRows, aggStatus.fetched_at]);
+
     return h(
       "div",
       {
@@ -1056,11 +1233,24 @@ export function createQualityTabComponent(ctx: Context) {
         platforms,
         onChangePlatform: setPlatform,
         loading,
+        measuring,
+        measureProgress,
+        onMeasureNow: () => void handleMeasureNow(),
         onRefresh: () => void refresh(),
         aggStatus,
+        measuredCount: summaryStats.measuredCount,
+        approvedCount: summaryStats.approvedCount,
+        rejectedCount: summaryStats.rejectedCount,
+        lastMeasuredIso: summaryStats.lastMeasuredIso,
       }),
       h(QualityKpiStrip, { snapshot: bundle?.snapshot ?? null }),
-      h(QualityModelsTable, { rows: mergedRows, modelsState: bundle?.models ?? null }),
+      h(QualityModelsTable, {
+        rows: mergedRows,
+        modelsState: bundle?.models ?? null,
+        measuring,
+        measureProgress,
+        onMeasureNow: () => void handleMeasureNow(),
+      }),
       h(QualityMatrixGrid, {
         matrixState: bundle?.matrix ?? null,
         groupBy,
