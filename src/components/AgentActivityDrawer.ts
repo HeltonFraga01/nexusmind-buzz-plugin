@@ -225,8 +225,36 @@ export function createNexusAgentActivityDrawer(ctx: Context) {
           h(
             "div",
             { style: { flex: 1, minWidth: 0 } },
-            h("div", { style: { fontWeight: 600, fontSize: "13px", color: "var(--nm-fg)" } }, `Atividade de ${displayName}`),
-            modelLabel && h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, modelLabel)
+            h(
+              "div",
+              {
+                title: `Atividade de ${displayName}`,
+                style: {
+                  fontWeight: 600,
+                  fontSize: "13px",
+                  color: "var(--nm-fg)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                },
+              },
+              `Atividade de ${displayName}`
+            ),
+            modelLabel &&
+              h(
+                "div",
+                {
+                  title: modelLabel,
+                  style: {
+                    fontSize: "11px",
+                    color: "var(--nm-muted)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  },
+                },
+                modelLabel
+              )
           ),
           h(
             "button",
