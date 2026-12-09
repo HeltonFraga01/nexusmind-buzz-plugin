@@ -3611,7 +3611,25 @@ ${ICON_ACTION_CSS}
   min-width: 0;
   max-width: 100%;
   font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
   color: var(--nm-fg);
+}
+
+[data-routing-ranking="true"] .nm-btn,
+[data-routing-ranking="true"] .nm-select,
+[data-routing-ranking="true"] .nm-input {
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  height: 30px;
+}
+
+[data-routing-ranking="true"] .nm-seg-btn {
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  height: 28px;
 }
 
 [data-routing-ranking="true"] * {
@@ -3987,12 +4005,15 @@ ${ICON_ACTION_CSS}
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  height: 30px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--nm-border);
   background: var(--nm-inset);
   color: var(--nm-fg-secondary);
+  font-family: inherit;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -4035,7 +4056,7 @@ ${ICON_ACTION_CSS}
 }
 
 .rt-field-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--nm-muted);
   font-weight: 500;
 }
@@ -4058,8 +4079,11 @@ ${ICON_ACTION_CSS}
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
-  padding: 5px 9px;
+  height: 30px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  padding: 0 10px;
   border-radius: 8px;
   cursor: pointer;
   border: 1px solid var(--nm-border);
@@ -4120,8 +4144,27 @@ ${ICON_ACTION_CSS}
   min-width: 0;
 }
 
+.rt-winner-agent-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rt-winner-agent-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-inset);
+  flex-shrink: 0;
+}
+
 .rt-winner-apply select {
-  max-width: 220px;
+  max-width: 200px;
   min-width: 0;
 }
 
@@ -4142,12 +4185,12 @@ ${ICON_ACTION_CSS}
   font-variant-numeric: tabular-nums;
 }
 
-.rt-table col.rt-col-rank { width: 32px; }
+.rt-table col.rt-col-rank { width: 30px; }
 .rt-table col.rt-col-model { width: auto; }
-.rt-table col.rt-col-score { width: 54px; }
-.rt-table col.rt-col-lat { width: 72px; }
-.rt-table col.rt-col-calls { width: 66px; }
-.rt-table col.rt-col-cost { width: 78px; }
+.rt-table col.rt-col-score { width: 52px; }
+.rt-table col.rt-col-lat { width: 96px; }
+.rt-table col.rt-col-calls { width: 72px; }
+.rt-table col.rt-col-cost { width: 76px; }
 .rt-table col.rt-col-mode { width: 100px; }
 .rt-table col.rt-col-actions { width: 96px; }
 
@@ -5446,36 +5489,58 @@ function createModelRankingTabComponent(ctx, groups) {
             `nota ${fmtScorePtBr(activeWinner.score)}, ${activeWinner.calls.toLocaleString("pt-BR")} reqs, ${fmtCost(activeWinner.avgCostUsd)}`
           )
         ),
-        agentsList.length > 0 && h(
-          "div",
-          { className: "rt-winner-apply" },
-          h(
-            "select",
-            {
-              className: "nm-select",
-              "aria-label": "Selecionar agente para aplicar modelo",
-              value: selectedAgentKey,
-              onChange: (e) => setSelectedAgentKey(e.target.value)
-            },
-            agentsList.map(
-              (a) => {
-                var _a2;
-                return h("option", { key: a.key, value: a.key }, `${a.name || a.key} (${sanitizeDisplayModelName(String(((_a2 = a.config) == null ? void 0 : _a2.model) || "padrão"))})`);
-              }
+        agentsList.length > 0 && (() => {
+          var _a2, _b2;
+          const selectedAgent = agentsList.find((a) => a.key === selectedAgentKey) || agentsList[0];
+          const selectedAgentModel = String(((_a2 = selectedAgent == null ? void 0 : selectedAgent.config) == null ? void 0 : _a2.model) || "").trim();
+          const selectedAgentProvider = String(((_b2 = selectedAgent == null ? void 0 : selectedAgent.config) == null ? void 0 : _b2.provider) || "").trim();
+          return h(
+            "div",
+            { className: "rt-winner-apply" },
+            h(
+              "div",
+              { className: "rt-winner-agent-wrap" },
+              h(
+                "span",
+                {
+                  className: "rt-winner-agent-brand",
+                  "data-selected-agent-model-icon": "true",
+                  title: selectedAgentModel ? `Modelo atual: ${selectedAgentModel}` : "Modelo padrão"
+                },
+                renderBrandIcon(React, {
+                  model: selectedAgentModel || void 0,
+                  groupId: selectedAgentProvider || void 0,
+                  size: 16,
+                  hostIcons
+                })
+              ),
+              h(
+                "select",
+                {
+                  className: "nm-select",
+                  "data-winner-agent-select": "true",
+                  "aria-label": "Selecionar agente para aplicar modelo",
+                  value: selectedAgentKey,
+                  onChange: (e) => setSelectedAgentKey(e.target.value)
+                },
+                agentsList.map(
+                  (a) => h("option", { key: a.key, value: a.key }, a.name || a.key)
+                )
+              )
+            ),
+            activeWinner && h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "soft",
+                onClick: () => handleApplyModel(activeWinner.model, activeWinner.group),
+                disabled: applyingModel !== null
+              },
+              "Aplicar #1"
             )
-          ),
-          activeWinner && h(
-            "button",
-            {
-              type: "button",
-              className: "nm-btn",
-              "data-variant": "soft",
-              onClick: () => handleApplyModel(activeWinner.model, activeWinner.group),
-              disabled: applyingModel !== null
-            },
-            "Aplicar #1"
-          )
-        )
+          );
+        })()
       ),
       // 4. Tabela de duas camadas sem rolagem horizontal (cartões abaixo de 720 px)
       h(
@@ -13816,7 +13881,16 @@ function renderRoutingSubnav(React, props) {
             "aria-selected": active ? "true" : "false",
             "data-active": active ? "true" : "false",
             onClick: () => props.onChange(item.value),
-            style: { whiteSpace: "nowrap", flexShrink: 0 }
+            style: {
+              display: "inline-flex",
+              alignItems: "center",
+              height: "28px",
+              fontFamily: "inherit",
+              fontSize: "12px",
+              lineHeight: 1.2,
+              whiteSpace: "nowrap",
+              flexShrink: 0
+            }
           },
           item.label
         );
@@ -18649,6 +18723,8 @@ const NEXUSMIND_THEME_CSS = `
 
   color: var(--nm-fg);
   font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
   box-sizing: border-box;
   -webkit-font-smoothing: antialiased;
 }
@@ -18659,10 +18735,7 @@ const NEXUSMIND_THEME_CSS = `
   box-sizing: border-box;
 }
 
-[data-nexusmind-root="true"] button,
-[data-nexusmind-root="true"] input,
-[data-nexusmind-root="true"] select,
-[data-nexusmind-root="true"] textarea {
+:where([data-nexusmind-root="true"]) :where(button, input, select, textarea) {
   font-family: inherit;
   font-size: inherit;
 }
@@ -19375,12 +19448,18 @@ const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-seg-btn {
-  padding: 5px 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--nm-muted);
+  font-family: inherit;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -19402,14 +19481,18 @@ const NEXUSMIND_THEME_CSS = `
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  height: 30px;
+  padding: 0 12px;
   border-radius: 8px;
   border: 1px solid var(--nm-border);
   background: var(--nm-surface);
   color: var(--nm-fg);
+  font-family: inherit;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
 
@@ -19467,12 +19550,15 @@ const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-input, .nm-select {
+  height: 30px;
   border-radius: 8px;
   background: var(--nm-inset);
   border: 1px solid var(--nm-border);
   color: var(--nm-fg);
+  font-family: inherit;
   font-size: 12px;
-  padding: 5px 10px;
+  line-height: 1.2;
+  padding: 0 10px;
   outline: none;
   transition: border-color 0.12s ease;
 }

@@ -304,7 +304,25 @@ ${ICON_ACTION_CSS}
   min-width: 0;
   max-width: 100%;
   font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
   color: var(--nm-fg);
+}
+
+[data-routing-ranking="true"] .nm-btn,
+[data-routing-ranking="true"] .nm-select,
+[data-routing-ranking="true"] .nm-input {
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  height: 30px;
+}
+
+[data-routing-ranking="true"] .nm-seg-btn {
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  height: 28px;
 }
 
 [data-routing-ranking="true"] * {
@@ -680,12 +698,15 @@ ${ICON_ACTION_CSS}
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  height: 30px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--nm-border);
   background: var(--nm-inset);
   color: var(--nm-fg-secondary);
+  font-family: inherit;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -728,7 +749,7 @@ ${ICON_ACTION_CSS}
 }
 
 .rt-field-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--nm-muted);
   font-weight: 500;
 }
@@ -751,8 +772,11 @@ ${ICON_ACTION_CSS}
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
-  padding: 5px 9px;
+  height: 30px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  padding: 0 10px;
   border-radius: 8px;
   cursor: pointer;
   border: 1px solid var(--nm-border);
@@ -813,8 +837,27 @@ ${ICON_ACTION_CSS}
   min-width: 0;
 }
 
+.rt-winner-agent-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rt-winner-agent-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-inset);
+  flex-shrink: 0;
+}
+
 .rt-winner-apply select {
-  max-width: 220px;
+  max-width: 200px;
   min-width: 0;
 }
 
@@ -835,12 +878,12 @@ ${ICON_ACTION_CSS}
   font-variant-numeric: tabular-nums;
 }
 
-.rt-table col.rt-col-rank { width: 32px; }
+.rt-table col.rt-col-rank { width: 30px; }
 .rt-table col.rt-col-model { width: auto; }
-.rt-table col.rt-col-score { width: 54px; }
-.rt-table col.rt-col-lat { width: 72px; }
-.rt-table col.rt-col-calls { width: 66px; }
-.rt-table col.rt-col-cost { width: 78px; }
+.rt-table col.rt-col-score { width: 52px; }
+.rt-table col.rt-col-lat { width: 96px; }
+.rt-table col.rt-col-calls { width: 72px; }
+.rt-table col.rt-col-cost { width: 76px; }
 .rt-table col.rt-col-mode { width: 100px; }
 .rt-table col.rt-col-actions { width: 96px; }
 
@@ -2256,34 +2299,60 @@ export function createModelRankingTabComponent(
             )
         ),
         agentsList.length > 0 &&
-          h(
-            "div",
-            { className: "rt-winner-apply" },
-            h(
-              "select",
-              {
-                className: "nm-select",
-                "aria-label": "Selecionar agente para aplicar modelo",
-                value: selectedAgentKey,
-                onChange: (e: any) => setSelectedAgentKey(e.target.value),
-              },
-              agentsList.map((a) =>
-                h("option", { key: a.key, value: a.key }, `${a.name || a.key} (${sanitizeDisplayModelName(String(a.config?.model || "padrão"))})`)
-              )
-            ),
-            activeWinner &&
+          (() => {
+            const selectedAgent = agentsList.find((a) => a.key === selectedAgentKey) || agentsList[0];
+            const selectedAgentModel = String(selectedAgent?.config?.model || "").trim();
+            const selectedAgentProvider = String(selectedAgent?.config?.provider || "").trim();
+            return h(
+              "div",
+              { className: "rt-winner-apply" },
               h(
-                "button",
-                {
-                  type: "button",
-                  className: "nm-btn",
-                  "data-variant": "soft",
-                  onClick: () => handleApplyModel(activeWinner.model, activeWinner.group),
-                  disabled: applyingModel !== null,
-                },
-                "Aplicar #1"
-              )
-          )
+                "div",
+                { className: "rt-winner-agent-wrap" },
+                h(
+                  "span",
+                  {
+                    className: "rt-winner-agent-brand",
+                    "data-selected-agent-model-icon": "true",
+                    title: selectedAgentModel
+                      ? `Modelo atual: ${selectedAgentModel}`
+                      : "Modelo padrão",
+                  },
+                  renderBrandIcon(React, {
+                    model: selectedAgentModel || undefined,
+                    groupId: selectedAgentProvider || undefined,
+                    size: 16,
+                    hostIcons,
+                  })
+                ),
+                h(
+                  "select",
+                  {
+                    className: "nm-select",
+                    "data-winner-agent-select": "true",
+                    "aria-label": "Selecionar agente para aplicar modelo",
+                    value: selectedAgentKey,
+                    onChange: (e: any) => setSelectedAgentKey(e.target.value),
+                  },
+                  agentsList.map((a) =>
+                    h("option", { key: a.key, value: a.key }, a.name || a.key)
+                  )
+                )
+              ),
+              activeWinner &&
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "nm-btn",
+                    "data-variant": "soft",
+                    onClick: () => handleApplyModel(activeWinner.model, activeWinner.group),
+                    disabled: applyingModel !== null,
+                  },
+                  "Aplicar #1"
+                )
+            );
+          })()
       ),
 
       // 4. Tabela de duas camadas sem rolagem horizontal (cartões abaixo de 720 px)

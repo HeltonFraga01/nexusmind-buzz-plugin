@@ -109,7 +109,16 @@ export function renderRoutingSubnav(React: any, props: RoutingSubnavProps) {
             "aria-selected": active ? "true" : "false",
             "data-active": active ? "true" : "false",
             onClick: () => props.onChange(item.value),
-            style: { whiteSpace: "nowrap", flexShrink: 0 },
+            style: {
+              display: "inline-flex",
+              alignItems: "center",
+              height: "28px",
+              fontFamily: "inherit",
+              fontSize: "12px",
+              lineHeight: 1.2,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+            },
           },
           item.label
         );

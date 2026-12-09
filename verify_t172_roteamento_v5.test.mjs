@@ -434,3 +434,90 @@ test("T172: higiene estática — zero hex fora de semântico, zero ponto médio
   const rankingSrc = fs.readFileSync(path.join(__dirname, "src/components/ModelRankingTab.tsx"), "utf8");
   assert.match(rankingSrc, /TODO\(T171\).*FilterBar/i, "ModelRankingTab deve documentar TODO para trocar para FilterBar da T171");
 });
+
+test("T172b: tipografia e altura uniformes (corpo 13px, controles 12px, altura 28-32px) sem reset de especificidade alta", async () => {
+  const { NEXUSMIND_THEME_CSS, ROUTING_RANKING_CSS } = await import("./plugin.js");
+
+  assert.match(
+    NEXUSMIND_THEME_CSS,
+    /:where\(\[data-nexusmind-root="true"\]\)\s*:where\(button,\s*input,\s*select,\s*textarea\)/,
+    "Reset global de controles deve usar :where(...) para especificidade 0"
+  );
+  assert.match(NEXUSMIND_THEME_CSS, /\[data-nexusmind-root="true"\][\s\S]*?font-size:\s*13px;/);
+  assert.match(NEXUSMIND_THEME_CSS, /\.nm-seg-btn\s*\{[\s\S]*?height:\s*28px;[\s\S]*?font-size:\s*12px;/);
+  assert.match(NEXUSMIND_THEME_CSS, /\.nm-btn\s*\{[\s\S]*?height:\s*30px;[\s\S]*?font-size:\s*12px;/);
+  assert.match(NEXUSMIND_THEME_CSS, /\.nm-input,\s*\.nm-select\s*\{[\s\S]*?height:\s*30px;[\s\S]*?font-size:\s*12px;/);
+
+  assert.match(ROUTING_RANKING_CSS, /\[data-routing-ranking="true"\][\s\S]*?font-size:\s*13px;/);
+  assert.match(ROUTING_RANKING_CSS, /\.rt-chip\s*\{[\s\S]*?height:\s*30px;[\s\S]*?font-size:\s*12px;/);
+  assert.match(ROUTING_RANKING_CSS, /\.rt-toggle-pill\s*\{[\s\S]*?height:\s*30px;[\s\S]*?font-size:\s*12px;/);
+});
+
+test("T172b: cabeçalho 'Latência p50' tem largura suficiente (>= 90px) para não truncar", async () => {
+  const { ROUTING_RANKING_CSS } = await import("./plugin.js");
+  const match = ROUTING_RANKING_CSS.match(/\.rt-table\s+col\.rt-col-lat\s*\{\s*width:\s*(\d+)px;/);
+  assert.ok(match, "Deve definir largura explícita para col.rt-col-lat");
+  const widthPx = Number(match[1]);
+  assert.ok(widthPx >= 90, `col.rt-col-lat deve ter >= 90px para caber 'Latência p50' sem corte (atual: ${widthPx}px)`);
+});
+
+test("T172b: seletor de agente em 'Auto #1' exibe apenas o nome do agente e mostra BrandIcon do modelo atual ao lado", async () => {
+  installMockStorage({
+    nexusmind_routing_control_plane_cache_v1: JSON.stringify({
+      cachedAt: THREE_MIN_AGO_ISO,
+      data: CONTROL_PLANE_FIXTURE,
+    }),
+  });
+  const { createModelRankingTabComponent } = await import("./plugin.js");
+  const { React, renderTree } = createMockReact();
+  const ctx = {
+    react: React,
+    host: {},
+    agents: {
+      snapshot: () => ({
+        agents: [
+          {
+            key: "orgfy-iris",
+            name: "OrgFy Iris",
+            config: { model: "claude-sonnet-4-6", provider: "nexusmind_anthropic" },
+          },
+          {
+            key: "orgfy-teo",
+            name: "OrgFy Teo",
+            config: { model: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", provider: "nexusmind_openai" },
+          },
+        ],
+        running: [],
+      }),
+    },
+  };
+
+  const ModelRankingTab = createModelRankingTabComponent(ctx, GROUPS_FIXTURE);
+  const { root } = renderTree(ModelRankingTab, {
+    models: MODELS_FIXTURE,
+    disabledModels: [],
+    modelTests: {},
+    onTestSingleModel: () => {},
+    onNotify: () => {},
+  });
+
+  const winnerBar = findAll(root, (n) => n.props?.["data-routing-winner"] === "true")[0];
+  assert.ok(winnerBar, "Faixa Auto #1 deve existir");
+
+  const agentSelect = findAll(winnerBar, (n) => n.props?.["data-winner-agent-select"] === "true")[0];
+  assert.ok(agentSelect, "Select de agente deve existir na faixa Auto #1");
+
+  const options = findAll(agentSelect, (n) => n.type === "option");
+  assert.deepEqual(
+    options.map((o) => collectText(o).trim()),
+    ["OrgFy Iris", "OrgFy Teo"],
+    "Opções do select devem mostrar apenas o nome do agente, sem parênteses ou ID truncado do modelo"
+  );
+
+  const brandWrap = findAll(winnerBar, (n) => n.props?.["data-selected-agent-model-icon"] === "true")[0];
+  assert.ok(brandWrap, "Ícone de marca do modelo atual do agente selecionado deve aparecer ao lado do select");
+  assert.match(String(brandWrap.props?.title || ""), /claude-sonnet-4-6/);
+  const brandSvg = findAll(brandWrap, (n) => Boolean(n.props?.["data-brand"]))[0];
+  assert.ok(brandSvg, "Deve renderizar BrandIcon para o modelo atual do agente");
+  assert.equal(brandSvg.props["data-brand"], "claude");
+});
