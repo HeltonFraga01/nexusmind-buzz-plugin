@@ -27,7 +27,24 @@ import {
   resetRouterCircuits,
   testRouterTier,
 } from "./services/local-router";
-import { NEXUSMIND_THEME_CSS } from "./styles/nexusmind-theme";
+import { NEXUSMIND_THEME_CSS, SEMANTIC_HEX_ALLOWLIST } from "./styles/nexusmind-theme";
+import {
+  HOST_UI_AUDIT,
+  resolveHostUI,
+  renderAppShell,
+  renderKpiTile,
+  renderSparkline,
+  renderAreaChart,
+  renderBarList,
+  renderMetricChip,
+  renderStatusBorder,
+  renderDataAge,
+  renderEmptyState,
+  renderSkeleton,
+  createDevShowcaseTabComponent,
+  isDevShowcaseEnabled,
+  type AppShellTab,
+} from "./ui";
 import {
   type ModelAccessMode,
   type VipPolicyConfig,
@@ -98,6 +115,21 @@ export {
   loadGatewayUsageByModel,
   persistModelRankingSnapshot,
   NEXUSMIND_THEME_CSS,
+  SEMANTIC_HEX_ALLOWLIST,
+  HOST_UI_AUDIT,
+  resolveHostUI,
+  renderAppShell,
+  renderKpiTile,
+  renderSparkline,
+  renderAreaChart,
+  renderBarList,
+  renderMetricChip,
+  renderStatusBorder,
+  renderDataAge,
+  renderEmptyState,
+  renderSkeleton,
+  createDevShowcaseTabComponent,
+  isDevShowcaseEnabled,
   loadVipPolicy,
   saveVipPolicy,
   getModelAccessMode,
@@ -903,8 +935,11 @@ export function apply(ctx: Context) {
       >
     >({});
 
-    // Primary Workspace Section (Modelos | Ranking & Roteamento | Roteador Local | Autopiloto & VIP | Agentes Buzz)
-    const [activeSection, setActiveSection] = React.useState<"catalog" | "ranking" | "router" | "autopilot" | "agents">("catalog");
+    // Primary Workspace Section (Modelos | Ranking & Roteamento | Roteador Local | Autopiloto & VIP | Agentes Buzz [+ Vitrine dev])
+    type WorkspaceSection = "catalog" | "ranking" | "router" | "autopilot" | "agents" | "showcase";
+    const [activeSection, setActiveSection] = React.useState<WorkspaceSection>("catalog");
+    const hostUI = React.useMemo(() => resolveHostUI(ctx), [ctx]);
+    const devShowcaseEnabled = React.useMemo(() => isDevShowcaseEnabled(), []);
     const [showGatewayDetails, setShowGatewayDetails] = React.useState<boolean>(false);
     const [vipPolicy, setVipPolicy] = React.useState<VipPolicyConfig>(() => loadVipPolicy());
     const [autopilotCfg, setAutopilotCfg] = React.useState<AutopilotConfig>(() => loadAutopilotConfig());
@@ -929,6 +964,10 @@ export function apply(ctx: Context) {
     );
     const AutopilotFailoverTab = React.useMemo(
       () => createAutopilotFailoverTabComponent(ctx, CANONICAL_GROUPS as any),
+      []
+    );
+    const DevShowcaseTab = React.useMemo(
+      () => createDevShowcaseTabComponent(React),
       []
     );
 
@@ -2466,66 +2505,24 @@ print("SYNC_SUCCESS")
         : h(
             "div",
             { className: "nm-container" },
+            // 1. APPSHELL NATIVO DO BUZZ 1.0.14 (PanelHeader + Tabs + ações no topo)
+            (() => {
+              const shellTabs: AppShellTab<WorkspaceSection>[] = [
+                { id: "catalog", label: "Modelos" },
+                { id: "ranking", label: "Ranking & Roteamento" },
+                { id: "router", label: "Roteador Local" },
+                {
+                  id: "autopilot",
+                  label:
+                    Object.keys(quarantines).length > 0
+                      ? `Autopiloto (${Object.keys(quarantines).length})`
+                      : "Autopiloto & VIP",
+                },
+                { id: "agents", label: buzzAgentsCount > 0 ? `Agentes (${buzzAgentsCount})` : "Agentes" },
+                ...(devShowcaseEnabled ? [{ id: "showcase" as WorkspaceSection, label: "Vitrine (dev)" }] : []),
+              ];
 
-            // 1. HEADER CODEDEN + BUZZ THEME (herda acento e fonte do Buzz Desktop)
-            h(
-              "div",
-              { className: "nm-header" },
-              h(
-                "div",
-                { style: { display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" } },
-                h(
-                  "div",
-                  { style: { display: "flex", alignItems: "center", gap: "9px" } },
-                  h("span", { className: "nm-brand-icon" }, SVG_ICONS.dashboard({ h, width: 14, height: 14 })),
-                  h(
-                    "h1",
-                    {
-                      style: {
-                        fontSize: "15px",
-                        fontWeight: "700",
-                        margin: 0,
-                        color: "var(--nm-fg)",
-                        letterSpacing: "-0.015em",
-                      },
-                    },
-                    "NexusMind Gateway"
-                  ),
-                  h("span", { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } }, "Online")
-                ),
-                h(
-                  "div",
-                  { className: "nm-segmented" },
-                  [
-                    { id: "catalog", label: "Modelos" },
-                    { id: "ranking", label: "Ranking & Roteamento" },
-                    { id: "router", label: "Roteador Local" },
-                    {
-                      id: "autopilot",
-                      label:
-                        Object.keys(quarantines).length > 0
-                          ? `Autopiloto (${Object.keys(quarantines).length})`
-                          : "Autopiloto & VIP",
-                    },
-                    { id: "agents", label: buzzAgentsCount > 0 ? `Agentes (${buzzAgentsCount})` : "Agentes" },
-                  ].map((tab) => {
-                    const active = activeSection === tab.id;
-                    return h(
-                      "button",
-                      {
-                        key: tab.id,
-                        type: "button",
-                        className: "nm-seg-btn",
-                        "data-active": active ? "true" : "false",
-                        onClick: () => setActiveSection(tab.id as "catalog" | "ranking" | "router" | "autopilot" | "agents"),
-                      },
-                      tab.label
-                    );
-                  })
-                )
-              ),
-
-              h(
+              const shellActions = h(
                 "div",
                 { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
                 h(
@@ -2595,107 +2592,111 @@ print("SYNC_SUCCESS")
                     "✕"
                   )
                 )
-              )
-            ),
+              );
 
-            // 2. STATUS TOAST BANNER (COMPACT & FLAT)
-            statusMessage &&
-              h(
-                "div",
-                {
-                  style: {
-                    padding: "9px 14px",
-                    borderRadius: "8px",
-                    fontSize: "12px",
-                    fontWeight: "500",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    backgroundColor: "var(--bg-panel, #1a1a1a)",
-                    border: `1px solid ${
-                      statusMessage.type === "success"
-                        ? "var(--green-11, #3dd68c)"
-                        : statusMessage.type === "error"
-                        ? "var(--red-11, #ff9592)"
-                        : "var(--border-primary, #333333)"
-                    }`,
-                    color:
-                      statusMessage.type === "success"
-                        ? "var(--green-11, #3dd68c)"
-                        : statusMessage.type === "error"
-                        ? "var(--red-11, #ff9592)"
-                        : "var(--text-secondary, #c7c7c7)",
-                  },
-                },
-                h("span", null, statusMessage.text),
-                h(
-                  "button",
-                  {
-                    onClick: () => setStatusMessage(null),
-                    style: {
-                      background: "none",
-                      border: "none",
-                      color: "inherit",
-                      cursor: "pointer",
-                      fontSize: "12px",
+              // 2. STATUS TOAST BANNER (COMPACT & FLAT)
+              const statusBanner = statusMessage
+                ? h(
+                    "div",
+                    {
+                      className: "ui-card",
+                      style: {
+                        padding: "9px 14px",
+                        borderRadius: "12px",
+                        fontSize: "12px",
+                        fontWeight: "500",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        borderColor:
+                          statusMessage.type === "success"
+                            ? "var(--nm-ok-border)"
+                            : statusMessage.type === "error"
+                            ? "var(--nm-danger-border)"
+                            : "var(--nm-border)",
+                        color:
+                          statusMessage.type === "success"
+                            ? "var(--nm-ok)"
+                            : statusMessage.type === "error"
+                            ? "var(--nm-danger)"
+                            : "var(--nm-fg-secondary)",
+                      },
                     },
-                  },
-                  "✕"
-                )
-              ),
+                    h("span", null, statusMessage.text),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        onClick: () => setStatusMessage(null),
+                        style: {
+                          background: "none",
+                          border: "none",
+                          color: "inherit",
+                          cursor: "pointer",
+                          fontSize: "12px",
+                        },
+                      },
+                      "✕"
+                    )
+                  )
+                : null;
 
-            activeSection === "ranking"
-              ? h(ModelRankingTab, {
-                  models,
-                  disabledModels,
-                  modelTests,
-                  onTestSingleModel: handleTestSingleModel,
-                  onNotify: setStatusMessage,
-                  vipPolicy,
-                  onSetModelAccessMode: handleSetModelAccessMode,
-                  onQuickProtectVips: handleQuickProtectVips,
-                  qualityBench,
-                  onUpdateQualityBench: setQualityBench,
-                  quarantines,
-                })
-              : activeSection === "router"
-              ? h(LocalRouterTab, {
-                  models,
-                  onNotify: setStatusMessage,
-                })
-              : activeSection === "autopilot"
-              ? h(AutopilotFailoverTab, {
-                  models,
-                  disabledModels,
-                  vipPolicy,
-                  onUpdateVipPolicy: handleUpdateVipPolicy,
-                  autopilotCfg,
-                  onUpdateAutopilotCfg: (next: AutopilotConfig) => {
-                    setAutopilotCfg(next);
-                    saveAutopilotConfig(next);
-                  },
-                  quarantines,
-                  onRefreshQuarantines: () => setQuarantines(loadQuarantines()),
-                  qualityBench,
-                  onUpdateQualityBench: setQualityBench,
-                  failoverLog,
-                  onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
-                  rankingSnapshot: liveRankingSnapshot,
-                  onNotify: setStatusMessage,
-                })
-              : activeSection === "agents"
-              ? h(NexusMindAgentsTab, {
-                  models,
-                  disabledModels,
-                  modelTests,
-                  onNotify: setStatusMessage,
-                  vipPolicy,
-                  onToggleVipAgent: handleToggleVipAgent,
-                  onFailoverAgent: (agentKey: string) => handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual"),
-                })
-              : h(
-                  React.Fragment,
-                  null,
+              const sectionBody =
+                activeSection === "showcase" && devShowcaseEnabled
+                  ? h(DevShowcaseTab, { hostUI })
+                  : activeSection === "ranking"
+                  ? h(ModelRankingTab, {
+                      models,
+                      disabledModels,
+                      modelTests,
+                      onTestSingleModel: handleTestSingleModel,
+                      onNotify: setStatusMessage,
+                      vipPolicy,
+                      onSetModelAccessMode: handleSetModelAccessMode,
+                      onQuickProtectVips: handleQuickProtectVips,
+                      qualityBench,
+                      onUpdateQualityBench: setQualityBench,
+                      quarantines,
+                    })
+                  : activeSection === "router"
+                  ? h(LocalRouterTab, {
+                      models,
+                      onNotify: setStatusMessage,
+                    })
+                  : activeSection === "autopilot"
+                  ? h(AutopilotFailoverTab, {
+                      models,
+                      disabledModels,
+                      vipPolicy,
+                      onUpdateVipPolicy: handleUpdateVipPolicy,
+                      autopilotCfg,
+                      onUpdateAutopilotCfg: (next: AutopilotConfig) => {
+                        setAutopilotCfg(next);
+                        saveAutopilotConfig(next);
+                      },
+                      quarantines,
+                      onRefreshQuarantines: () => setQuarantines(loadQuarantines()),
+                      qualityBench,
+                      onUpdateQualityBench: setQualityBench,
+                      failoverLog,
+                      onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
+                      rankingSnapshot: liveRankingSnapshot,
+                      onNotify: setStatusMessage,
+                    })
+                  : activeSection === "agents"
+                  ? h(NexusMindAgentsTab, {
+                      models,
+                      disabledModels,
+                      modelTests,
+                      onNotify: setStatusMessage,
+                      vipPolicy,
+                      onToggleVipAgent: handleToggleVipAgent,
+                      onFailoverAgent: (agentKey: string) =>
+                        handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual"),
+                    })
+                  : h(
+                      React.Fragment,
+                      null,
             // 3. KPI STRIP 4 CARDS (CodeDen Style + Buzz Accent Progress Bar)
             (() => {
               const activeCount = models.filter((m: any) => !disabledModels.includes(m.id)).length;
@@ -3661,7 +3662,27 @@ print("SYNC_SUCCESS")
                 )
               )
             )
-                )
+                    );
+
+              return renderAppShell(React, {
+                title: "NexusMind Gateway",
+                icon: SVG_ICONS.dashboard({ h, width: 14, height: 14 }),
+                statusBadge: h(
+                  "span",
+                  { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } },
+                  "Online"
+                ),
+                tabs: shellTabs,
+                activeTab: activeSection,
+                onTabChange: (tab) => setActiveSection(tab),
+                tabVariant: "segmented",
+                navLabel: "Navegação do NexusMind Gateway",
+                actions: shellActions,
+                banner: statusBanner,
+                hostUI,
+                children: sectionBody,
+              });
+            })()
           )
     );
   }

@@ -1,46 +1,64 @@
-// Design System nativo do NexusMind Gateway alinhado ao OrgFy Factory (CodeDen + Buzz Desktop).
-// Regra canônica (docs/BUZZ_THEME_INHERITANCE.md):
-//   - Herda 100% do tema claro/escuro e acento personalizado do Buzz Desktop
-//     (--affordance-accent-prominent, --text-on-accent, --accent-3, --accent-7, --accent-link).
-//   - Herda 100% da tipografia padrão do Buzz (font-family: inherit em container e controles).
+// Design System nativo do NexusMind Gateway v2 — alinhado ao Buzz Desktop 1.0.14.
+// Regras canônicas (T146):
+//   - 100% tokens do host Buzz (--affordance-accent-prominent*, --accent-3, --accent-7,
+//     --bg-app, --bg-panel, --surface-inset, --text-*, --border-*, --space-panel-inset, --space-2).
+//   - font-family: inherit em container e controles; tabular-nums em todos os números.
+//   - ui-card com border-radius: 16px, gutters de 12px, responsivo até 360px com scroll interno.
+//   - Cores hex fixas APENAS para os 4 estados semânticos (ok / warn / danger / info).
 //   - Escopado em [data-nexusmind-root="true"] para nunca vazar estilos para o host.
+
+export const SEMANTIC_HEX_ALLOWLIST = Object.freeze({
+  ok: "#3dd68c",
+  warn: "#fbbf24",
+  danger: "#f87171",
+  info: "#60a5fa",
+} as const);
 
 export const NEXUSMIND_THEME_CSS = `
 [data-nexusmind-root="true"] {
-  --nm-bg: var(--bg-app, var(--surface-base, #101010));
-  --nm-fg: var(--text-primary, var(--text-standard, #f3f4f6));
-  --nm-fg-secondary: var(--text-secondary, var(--text-subtle, #c7c7c7));
-  --nm-muted: var(--text-tertiary, var(--text-metadata, #9ca3af));
-  --nm-card: var(--bg-panel, var(--surface-panel, #18181b));
-  --nm-surface: var(--affordance-subtle, var(--surface-inset, #202024));
-  --nm-surface-hover: var(--affordance-subtle-hover, #2a2a30);
-  --nm-inset: var(--surface-inset, var(--bg-app, #121215));
-  --nm-selected: var(--affordance-selected, #2c2c32);
-  --nm-border: var(--border-primary, var(--border-standard, rgba(255, 255, 255, 0.09)));
-  --nm-border-strong: var(--border-prominent, var(--border-control, rgba(255, 255, 255, 0.16)));
+  /* Superfícies & texto 100% herdados do Buzz Desktop (sem hex fixos) */
+  --nm-bg: var(--bg-app, var(--surface-base, Canvas));
+  --nm-fg: var(--text-primary, var(--text-standard, CanvasText));
+  --nm-fg-secondary: var(--text-secondary, var(--text-subtle, color-mix(in srgb, currentColor 76%, transparent)));
+  --nm-muted: var(--text-tertiary, var(--text-metadata, color-mix(in srgb, currentColor 54%, transparent)));
+  --nm-card: var(--bg-panel, var(--surface-panel, var(--nm-bg)));
+  --nm-surface: var(--affordance-subtle, var(--surface-inset, color-mix(in srgb, currentColor 6%, transparent)));
+  --nm-surface-hover: var(--affordance-subtle-hover, color-mix(in srgb, currentColor 10%, transparent));
+  --nm-inset: var(--surface-inset, var(--bg-app, color-mix(in srgb, currentColor 4%, transparent)));
+  --nm-selected: var(--affordance-selected, color-mix(in srgb, currentColor 12%, transparent));
+  --nm-border: var(--border-primary, var(--border-standard, color-mix(in srgb, currentColor 12%, transparent)));
+  --nm-border-strong: var(--border-prominent, var(--border-control, color-mix(in srgb, currentColor 22%, transparent)));
 
   /* Acento 100% herdado do Buzz Desktop (Bee, Citrus, Cobalt, Iris, Magenta, Mono) */
-  --nm-primary: var(--affordance-accent-prominent, var(--accent-9, #3dd68c));
+  --nm-primary: var(--affordance-accent-prominent, var(--accent-9, AccentColor));
   --nm-primary-hover: var(--affordance-accent-prominent-hover, var(--accent-10, var(--nm-primary)));
   --nm-primary-pressed: var(--affordance-accent-prominent-pressed, var(--accent-pressed, var(--nm-primary)));
-  --nm-primary-fg: var(--text-on-accent, var(--accent-contrast, #08120c));
+  --nm-primary-fg: var(--text-on-accent, var(--accent-contrast, Canvas));
   --nm-primary-soft: var(--accent-3, color-mix(in srgb, var(--nm-primary) 14%, transparent));
   --nm-primary-border: var(--accent-7, color-mix(in srgb, var(--nm-primary) 42%, transparent));
   --nm-primary-text: var(--accent-link, var(--accent-11, var(--nm-primary)));
 
-  /* Semânticos */
-  --nm-ok: var(--green-11, #3dd68c);
-  --nm-ok-soft: var(--green-3, rgba(61, 214, 140, 0.13));
-  --nm-ok-border: var(--green-7, rgba(61, 214, 140, 0.35));
-  --nm-warn: var(--amber-11, #fbbf24);
-  --nm-warn-soft: var(--amber-3, rgba(245, 158, 11, 0.13));
-  --nm-warn-border: var(--amber-7, rgba(245, 158, 11, 0.38));
-  --nm-danger: var(--red-11, #f87171);
-  --nm-danger-soft: var(--red-3, rgba(239, 68, 68, 0.14));
-  --nm-danger-border: var(--red-7, rgba(239, 68, 68, 0.42));
-  --nm-info: var(--blue-11, #60a5fa);
-  --nm-info-soft: var(--blue-3, rgba(56, 189, 248, 0.13));
-  --nm-info-border: var(--blue-7, rgba(56, 189, 248, 0.35));
+  /* Estados semânticos (únicas cores hex fixas permitidas como fallback) */
+  --nm-ok: var(--green-11, ${SEMANTIC_HEX_ALLOWLIST.ok});
+  --nm-ok-soft: var(--green-3, color-mix(in srgb, var(--nm-ok) 14%, transparent));
+  --nm-ok-border: var(--green-7, color-mix(in srgb, var(--nm-ok) 38%, transparent));
+  --nm-warn: var(--amber-11, ${SEMANTIC_HEX_ALLOWLIST.warn});
+  --nm-warn-soft: var(--amber-3, color-mix(in srgb, var(--nm-warn) 14%, transparent));
+  --nm-warn-border: var(--amber-7, color-mix(in srgb, var(--nm-warn) 38%, transparent));
+  --nm-danger: var(--red-11, ${SEMANTIC_HEX_ALLOWLIST.danger});
+  --nm-danger-soft: var(--red-3, color-mix(in srgb, var(--nm-danger) 14%, transparent));
+  --nm-danger-border: var(--red-7, color-mix(in srgb, var(--nm-danger) 42%, transparent));
+  --nm-info: var(--blue-11, ${SEMANTIC_HEX_ALLOWLIST.info});
+  --nm-info-soft: var(--blue-3, color-mix(in srgb, var(--nm-info) 14%, transparent));
+  --nm-info-border: var(--blue-7, color-mix(in srgb, var(--nm-info) 38%, transparent));
+
+  /* Geometria & espaçamento nativos do Buzz 1.0.14 */
+  --nm-panel-inset: var(--space-panel-inset, 16px);
+  --nm-space-2: var(--space-2, 8px);
+  --nm-gutter: 12px;
+  --nm-radius-card: 16px;
+  --nm-radius-control: 10px;
+  --nm-radius-pill: 9999px;
 
   --nm-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -64,10 +82,12 @@ export const NEXUSMIND_THEME_CSS = `
   font-size: inherit;
 }
 
+/* ── Workspace & AppShell ────────────────────────────────────────────────── */
 .nm-workspace {
   width: 100%;
   height: 100%;
   min-height: 100%;
+  min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -77,20 +97,91 @@ export const NEXUSMIND_THEME_CSS = `
 .nm-container {
   width: 100%;
   max-width: 1180px;
+  min-width: 0;
   margin: 0 auto;
-  padding: 20px 26px 48px;
+  padding: var(--nm-panel-inset) var(--nm-panel-inset) 40px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--nm-gutter);
 }
 
+.nm-shell {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-gutter);
+}
+
+.nm-shell-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-space-2);
+  padding-bottom: var(--nm-gutter);
+  border-bottom: 1px solid var(--nm-border);
+}
+
+.nm-shell-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nm-gutter);
+  min-width: 0;
+}
+
+.nm-shell-title-group {
+  display: flex;
+  align-items: center;
+  gap: var(--nm-space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.nm-shell-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--nm-fg);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.nm-shell-nav-wrap {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.nm-shell-nav-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.nm-shell-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--nm-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nm-shell-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-gutter);
+  min-width: 0;
+}
+
+/* Compatibilidade com cabeçalho anterior */
 .nm-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  padding-bottom: 14px;
+  gap: var(--nm-gutter);
+  padding-bottom: var(--nm-gutter);
   border-bottom: 1px solid var(--nm-border);
 }
 
@@ -107,73 +198,422 @@ export const NEXUSMIND_THEME_CSS = `
   flex-shrink: 0;
 }
 
+/* ── Cards nativos (ui-card + 16px radius) ───────────────────────────────── */
+.ui-card,
 .nm-card {
   background: var(--nm-card);
   border: 1px solid var(--nm-border);
-  border-radius: 12px;
+  border-radius: var(--nm-radius-card);
   overflow: hidden;
+  min-width: 0;
 }
 
+.ui-card-pad,
 .nm-card-pad {
   background: var(--nm-card);
   border: 1px solid var(--nm-border);
-  border-radius: 12px;
-  padding: 14px 16px;
+  border-radius: var(--nm-radius-card);
+  padding: var(--nm-panel-inset);
+  min-width: 0;
 }
 
 .nm-surface {
   background: var(--nm-surface);
   border: 1px solid var(--nm-border);
-  border-radius: 9px;
+  border-radius: var(--nm-radius-control);
 }
 
+/* ── Grid & KpiTile ──────────────────────────────────────────────────────── */
 .nm-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--nm-gutter);
 }
 
-.nm-kpi-card {
+.nm-kpi-card,
+.nm-kpi-tile {
   background: var(--nm-card);
   border: 1px solid var(--nm-border);
-  border-radius: 10px;
-  padding: 11px 14px;
+  border-radius: var(--nm-radius-card);
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--nm-space-2);
+  min-width: 0;
   transition: border-color 0.14s ease;
 }
 
-.nm-kpi-card:hover {
+.nm-kpi-card:hover,
+.nm-kpi-tile:hover {
   border-color: var(--nm-border-strong);
 }
 
+.nm-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nm-space-2);
+  min-width: 0;
+}
+
 .nm-kpi-label {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--nm-muted);
 }
 
+.nm-kpi-val-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nm-space-2);
+  flex-wrap: wrap;
+}
+
 .nm-kpi-val {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--nm-fg);
+  line-height: 1.15;
 }
 
+.nm-kpi-delta {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: var(--nm-radius-pill);
+  border: 1px solid var(--nm-border);
+  background: var(--nm-surface);
+  color: var(--nm-fg-secondary);
+}
+
+.nm-kpi-delta[data-tone="ok"] {
+  background: var(--nm-ok-soft);
+  border-color: var(--nm-ok-border);
+  color: var(--nm-ok);
+}
+
+.nm-kpi-delta[data-tone="warn"] {
+  background: var(--nm-warn-soft);
+  border-color: var(--nm-warn-border);
+  color: var(--nm-warn);
+}
+
+.nm-kpi-delta[data-tone="danger"] {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+  color: var(--nm-danger);
+}
+
+.nm-kpi-delta[data-tone="info"] {
+  background: var(--nm-info-soft);
+  border-color: var(--nm-info-border);
+  color: var(--nm-info);
+}
+
+.nm-kpi-sub {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── StatusBorder (borda LED sutil inspirada no Hermes) ──────────────────── */
+.nm-status-border {
+  position: relative;
+  border-radius: var(--nm-radius-card);
+  border: 1px solid var(--nm-border);
+  border-left-width: 3px;
+  background: var(--nm-card);
+  min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.nm-status-border[data-status="ok"] {
+  border-left-color: var(--nm-ok);
+}
+
+.nm-status-border[data-status="degraded"] {
+  border-left-color: var(--nm-warn);
+}
+
+.nm-status-border[data-status="failover"] {
+  border-left-color: var(--nm-danger);
+}
+
+.nm-status-border[data-status="idle"] {
+  border-left-color: var(--nm-border-strong);
+}
+
+.nm-status-border[data-pulse="true"][data-status="failover"] {
+  box-shadow: inset 3px 0 10px -4px var(--nm-danger-soft);
+}
+
+/* ── DataAge (fonte + idade + estado live/stale/error) ───────────────────── */
+.nm-data-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nm-data-age-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nm-radius-pill);
+  flex-shrink: 0;
+  background: var(--nm-muted);
+}
+
+.nm-data-age[data-state="live"] .nm-data-age-dot {
+  background: var(--nm-ok);
+}
+
+.nm-data-age[data-state="stale"] .nm-data-age-dot {
+  background: var(--nm-warn);
+}
+
+.nm-data-age[data-state="error"] .nm-data-age-dot {
+  background: var(--nm-danger);
+}
+
+.nm-data-age-state {
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.nm-data-age[data-state="live"] .nm-data-age-state {
+  color: var(--nm-ok);
+}
+
+.nm-data-age[data-state="stale"] .nm-data-age-state {
+  color: var(--nm-warn);
+}
+
+.nm-data-age[data-state="error"] .nm-data-age-state {
+  color: var(--nm-danger);
+}
+
+/* ── MetricChip (latência / sucesso / custo) ─────────────────────────────── */
+.nm-metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--nm-radius-pill);
+  border: 1px solid var(--nm-border);
+  background: var(--nm-surface);
+  color: var(--nm-fg-secondary);
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.nm-metric-chip-label {
+  color: var(--nm-muted);
+  font-weight: 500;
+}
+
+.nm-metric-chip-val {
+  font-family: var(--nm-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
+.nm-metric-chip[data-tone="ok"] {
+  background: var(--nm-ok-soft);
+  border-color: var(--nm-ok-border);
+}
+
+.nm-metric-chip[data-tone="ok"] .nm-metric-chip-val {
+  color: var(--nm-ok);
+}
+
+.nm-metric-chip[data-tone="warn"] {
+  background: var(--nm-warn-soft);
+  border-color: var(--nm-warn-border);
+}
+
+.nm-metric-chip[data-tone="warn"] .nm-metric-chip-val {
+  color: var(--nm-warn);
+}
+
+.nm-metric-chip[data-tone="danger"] {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+}
+
+.nm-metric-chip[data-tone="danger"] .nm-metric-chip-val {
+  color: var(--nm-danger);
+}
+
+.nm-metric-chip[data-tone="info"] {
+  background: var(--nm-info-soft);
+  border-color: var(--nm-info-border);
+}
+
+.nm-metric-chip[data-tone="info"] .nm-metric-chip-val {
+  color: var(--nm-info);
+}
+
+.nm-metric-chip[data-tone="accent"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+}
+
+.nm-metric-chip[data-tone="accent"] .nm-metric-chip-val {
+  color: var(--nm-primary-text);
+}
+
+/* ── Gráficos SVG puros (Sparkline, AreaChart, BarList) ──────────────────── */
+.nm-sparkline {
+  display: block;
+  overflow: visible;
+}
+
+.nm-area-chart {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-space-2);
+  min-width: 0;
+}
+
+.nm-area-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.nm-area-chart-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nm-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.nm-bar-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nm-bar-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nm-space-2);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.nm-bar-list-label {
+  color: var(--nm-fg);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nm-bar-list-val {
+  color: var(--nm-fg-secondary);
+  font-family: var(--nm-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+/* ── EmptyState & Skeleton ───────────────────────────────────────────────── */
+.nm-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--nm-space-2);
+  padding: 28px 20px;
+  border-radius: var(--nm-radius-card);
+  border: 1px dashed var(--nm-border-strong);
+  background: var(--nm-inset);
+}
+
+.nm-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--nm-radius-control);
+  background: var(--nm-surface);
+  border: 1px solid var(--nm-border);
+  color: var(--nm-muted);
+}
+
+.nm-empty-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
+.nm-empty-desc {
+  margin: 0;
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--nm-muted);
+}
+
+@keyframes nm-shimmer {
+  0% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+  100% { opacity: 0.45; }
+}
+
+.nm-skeleton {
+  display: block;
+  background: var(--nm-surface);
+  border-radius: 8px;
+  animation: nm-shimmer 1.4s ease-in-out infinite;
+}
+
+/* ── Controles & Tabelas ─────────────────────────────────────────────────── */
 .nm-bar-track {
-  height: 4px;
-  border-radius: 9999px;
+  height: 5px;
+  border-radius: var(--nm-radius-pill);
   background: var(--nm-surface);
   overflow: hidden;
 }
 
 .nm-bar-fill {
   height: 100%;
-  border-radius: 9999px;
+  border-radius: var(--nm-radius-pill);
   background: var(--nm-primary);
   transition: width 0.25s ease;
 }
@@ -183,20 +623,22 @@ export const NEXUSMIND_THEME_CSS = `
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--nm-radius-control);
   border: 1px solid var(--nm-border);
   background: var(--nm-card);
+  max-width: 100%;
 }
 
 .nm-seg-btn {
   padding: 5px 11px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--nm-muted);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
@@ -280,7 +722,7 @@ export const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-input, .nm-select {
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--nm-inset);
   border: 1px solid var(--nm-border);
   color: var(--nm-fg);
@@ -299,10 +741,11 @@ export const NEXUSMIND_THEME_CSS = `
   align-items: center;
   gap: 5px;
   padding: 2px 7px;
-  border-radius: 9999px;
+  border-radius: var(--nm-radius-pill);
   font-size: 10.5px;
   font-weight: 600;
   font-family: var(--nm-font-mono);
+  font-variant-numeric: tabular-nums;
   border: 1px solid var(--nm-border);
   background: var(--nm-surface);
   color: var(--nm-fg-secondary);
@@ -361,6 +804,7 @@ export const NEXUSMIND_THEME_CSS = `
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .nm-table th {
@@ -438,6 +882,59 @@ export const NEXUSMIND_THEME_CSS = `
   font-weight: 600;
 }
 
+/* ── Dev Showcase (Vitrine) ──────────────────────────────────────────────── */
+.nm-showcase-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nm-gutter);
+  padding: 12px 16px;
+  border-radius: var(--nm-radius-card);
+  border: 1px solid var(--nm-warn-border);
+  background: var(--nm-warn-soft);
+  color: var(--nm-fg);
+  font-size: 12px;
+}
+
+.nm-showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--nm-gutter);
+}
+
 .nm-mono { font-family: var(--nm-font-mono); }
 .nm-num { font-variant-numeric: tabular-nums; }
+
+/* ── Responsividade até 360px com scroll interno ─────────────────────────── */
+@media (max-width: 640px) {
+  .nm-container {
+    padding: 12px 12px 32px;
+  }
+  .nm-shell-header-row {
+    align-items: flex-start;
+  }
+  .nm-kpi-grid,
+  .nm-showcase-grid {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .nm-container {
+    padding: 10px 10px 28px;
+    gap: 10px;
+  }
+  .nm-kpi-grid,
+  .nm-showcase-grid {
+    grid-template-columns: 1fr;
+  }
+  .nm-kpi-val {
+    font-size: 18px;
+  }
+  .nm-seg-btn {
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+}
 `;
