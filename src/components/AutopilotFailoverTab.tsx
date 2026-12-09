@@ -25,6 +25,7 @@ import {
 } from "../services/vip-policy";
 import {
   type QualityProbeResult,
+  isLocalRouterTierModel,
   runBatchQualityBench,
   runModelQualityProbe,
   saveQualityBench,
@@ -178,6 +179,18 @@ export function createAutopilotFailoverTabComponent(
     }, [models, buzzAgents]);
 
     const resolveGroupForModel = (modelId: string): CanonicalGroupDef => {
+      if (isLocalRouterTierModel(modelId)) {
+        return {
+          id: "nexusmind_router",
+          platformKey: "router",
+          groupName: "Roteador Local",
+          displayName: "NexusMind Local Router (4199)",
+          defaultKey: "local-router",
+          defaultModel: modelId,
+          defaultCtx: 131072,
+          defaultOut: 8192,
+        };
+      }
       const hinted = providerHintByModel.get(modelId.toLowerCase());
       if (hinted && groups[hinted]) return groups[hinted];
       // Evita jogar modelos OpenAI/OpenRouter (ex.: nous/...:free-high) para Antigravity por sufixo -high/-low
@@ -848,7 +861,9 @@ export function createAutopilotFailoverTabComponent(
                         h(
                           "span",
                           { style: { marginLeft: "6px", fontSize: "10px", color: "var(--nm-muted)" } },
-                          String(b.group || "").replace("nexusmind_", "")
+                          b.resolvedModel
+                            ? `→ ${b.resolvedModel}`
+                            : String(b.group || "").replace("nexusmind_", "")
                         )
                       ),
                       h(

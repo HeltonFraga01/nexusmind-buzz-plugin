@@ -397,6 +397,42 @@ export async function testRouterTier(ctx: any, tierId: string): Promise<TierProb
   }
 }
 
+export interface RouterQualityProbeResponse {
+  ok: boolean;
+  status: number;
+  body: any;
+  headers: Record<string, string>;
+  latencyMs: number;
+  error?: string;
+}
+
+export async function probeQualityTierViaRouter(
+  ctx: any,
+  tierId: string
+): Promise<RouterQualityProbeResponse> {
+  const t0 = Date.now();
+  const { stdout } = await runRouterCliArgs(ctx, ["--probe-quality-tier", tierId]);
+  const wrap = parseJsonSafe(stdout);
+  if (!wrap || typeof wrap !== "object") {
+    return {
+      ok: false,
+      status: 0,
+      body: null,
+      headers: {},
+      latencyMs: Date.now() - t0,
+      error: stdout ? stdout.slice(0, 180) : "Resposta inválida do roteador local",
+    };
+  }
+  return {
+    ok: Boolean(wrap.ok && Number(wrap.status) >= 200 && Number(wrap.status) < 300),
+    status: Number(wrap.status || 0),
+    body: wrap.body,
+    headers: wrap.headers || {},
+    latencyMs: Number(wrap.latency_ms || Date.now() - t0),
+    error: wrap.error ? String(wrap.error) : undefined,
+  };
+}
+
 export async function saveManualTierLadder(
   ctx: any,
   groupKey: string,

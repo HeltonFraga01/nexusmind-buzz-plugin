@@ -25,6 +25,7 @@ import {
   qualifyModelForTier,
   registerRouterProviderViaPlugin,
   resetRouterCircuits,
+  testRouterTier,
 } from "./services/local-router";
 import { NEXUSMIND_THEME_CSS } from "./styles/nexusmind-theme";
 import {
@@ -40,8 +41,13 @@ import {
 } from "./services/vip-policy";
 import {
   type QualityProbeResult,
+  LOCAL_ROUTER_BASE_URL,
   classifyGatewayError,
+  extractHttpStatusFromText,
+  formatTelemetryErrorCause,
+  isLocalRouterTierModel,
   loadSavedQualityBench,
+  resolveQualityProbeEndpoint,
   runBatchQualityBench,
   runModelQualityProbe,
 } from "./services/quality-bench";
@@ -78,6 +84,11 @@ export {
   applyQuickVipPreset,
   isVipAgent,
   toggleVipAgent,
+  LOCAL_ROUTER_BASE_URL,
+  isLocalRouterTierModel,
+  resolveQualityProbeEndpoint,
+  extractHttpStatusFromText,
+  formatTelemetryErrorCause,
   classifyGatewayError,
   runModelQualityProbe,
   runBatchQualityBench,
@@ -1467,6 +1478,29 @@ subprocess.run([sys.executable, script_path])
     // MODEL HEALTHCHECK PING (ROTEAMENTO PRECISO POR GRUPO + ANTHROPIC /v1/messages)
     // ─────────────────────────────────────────────────────────────────────────
     const handleTestSingleModel = async (mid: string) => {
+      if (isLocalRouterTierModel(mid)) {
+        setModelTests((prev: any) => ({
+          ...prev,
+          [mid]: { status: "testing" },
+        }));
+        const res = await testRouterTier(ctx, mid);
+        if (res.ok) {
+          setModelTests((prev: any) => ({
+            ...prev,
+            [mid]: { status: "ok", latency: res.latencyMs },
+          }));
+        } else {
+          setModelTests((prev: any) => ({
+            ...prev,
+            [mid]: {
+              status: "error",
+              errorMsg: res.error || `HTTP ${res.status || "ERR"}`,
+              latency: res.latencyMs,
+            },
+          }));
+        }
+        return;
+      }
       const modelObj = models.find((m) => m.id === mid);
       const grps = getModelGroups(modelObj || mid);
 

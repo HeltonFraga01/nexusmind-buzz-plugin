@@ -2136,6 +2136,7 @@ def main() -> int:
     parser.add_argument("--metrics-json", action="store_true", help="Consulta /metrics do roteador local e imprime JSON")
     parser.add_argument("--reset-circuits", action="store_true", help="Reseta circuitos via POST /circuits/reset e imprime JSON")
     parser.add_argument("--probe-tier", default="", help="Envia probe de 4 tokens para o tier informado e imprime JSON")
+    parser.add_argument("--probe-quality-tier", default="", help="Envia sonda de Tool-Calling (Quality Bench) para o tier informado no roteador local e imprime JSON")
     parser.add_argument("--set-tier-ladder", nargs=2, metavar=("GROUP", "JSON"), help="Define escada manual (modelo+API+ordem) para um tier")
     parser.add_argument("--clear-tier-ladder", default="", metavar="GROUP", help="Remove escada manual de um tier (volta ao automático)")
     parser.add_argument("--qualify-model", nargs=2, metavar=("MODEL", "PROVIDER"), help="Roda teste real de qualificação (Tool-Calling + Schema + Score) em um modelo e atualiza os Tiers")
@@ -2206,6 +2207,43 @@ def main() -> int:
                 "model": args.probe_tier,
                 "messages": [{"role": "user", "content": "Responda apenas OK"}],
                 "max_tokens": 4,
+            },
+            timeout=25.0,
+        )
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    if args.probe_quality_tier:
+        res = _local_http_call(
+            args.host,
+            args.port,
+            "/v1/chat/completions",
+            "POST",
+            payload={
+                "model": args.probe_quality_tier,
+                "max_tokens": 120,
+                "temperature": 0,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": 'Chame a ferramenta check_status com {"service":"orgfy"} agora.',
+                    }
+                ],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "check_status",
+                            "description": "Verifica o status de um serviço da fábrica",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {"service": {"type": "string"}},
+                                "required": ["service"],
+                            },
+                        },
+                    }
+                ],
+                "tool_choice": "auto",
             },
             timeout=25.0,
         )

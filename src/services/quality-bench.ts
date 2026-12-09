@@ -10,6 +10,7 @@
 
 import type { Context } from "@buzz/author";
 import type { CanonicalGroupDef } from "./smart-router";
+import { probeQualityTierViaRouter } from "./local-router";
 
 export type GatewayErrorKind =
   | "ok"
@@ -23,6 +24,8 @@ export type GatewayErrorKind =
   | "timeout"
   | "unknown";
 
+export const LOCAL_ROUTER_BASE_URL = "http://127.0.0.1:4199";
+
 export interface QualityProbeResult {
   model: string;
   group: string;
@@ -35,8 +38,83 @@ export interface QualityProbeResult {
   inputTokens?: number;
   outputTokens?: number;
   estimatedCostUsd?: number | null;
+  httpStatus?: number;
+  endpoint?: string;
+  resolvedModel?: string | null;
+  resolvedProvider?: string | null;
   errorKind: GatewayErrorKind;
   errorMsg?: string;
+}
+
+export function isLocalRouterTierModel(modelId: string, groupId?: string): boolean {
+  const m = String(modelId || "").trim().toLowerCase();
+  const g = String(groupId || "").trim().toLowerCase();
+  return m.startsWith("tier/") || g === "nexusmind_router";
+}
+
+export function resolveQualityProbeEndpoint(
+  modelId: string,
+  group: CanonicalGroupDef
+): { url: string; isLocalRouter: boolean; isAnthropic: boolean; groupId: string } {
+  if (isLocalRouterTierModel(modelId, group?.id)) {
+    return {
+      url: `${LOCAL_ROUTER_BASE_URL}/v1/chat/completions`,
+      isLocalRouter: true,
+      isAnthropic: false,
+      groupId: "nexusmind_router",
+    };
+  }
+  const isAnthropic = group?.id === "nexusmind_anthropic";
+  return {
+    url: isAnthropic
+      ? "https://api.nexusmind.digital/v1/messages"
+      : "https://api.nexusmind.digital/v1/chat/completions",
+    isLocalRouter: false,
+    isAnthropic,
+    groupId: group?.id || "nexusmind_openai",
+  };
+}
+
+export function extractHttpStatusFromText(errorText?: string, explicitStatus?: number): number | undefined {
+  if (typeof explicitStatus === "number" && Number.isFinite(explicitStatus) && explicitStatus > 0) {
+    return explicitStatus;
+  }
+  const txt = String(errorText || "");
+  const m = txt.match(/\bHTTP\s*(\d{3})\b/i) || txt.match(/\((\d{3})\)/);
+  if (m) {
+    const code = Number(m[1]);
+    if (Number.isFinite(code) && code >= 100 && code <= 599) return code;
+  }
+  return undefined;
+}
+
+export function formatTelemetryErrorCause(
+  errorKind: GatewayErrorKind,
+  errorText?: string,
+  explicitStatus?: number
+): string {
+  const status = extractHttpStatusFromText(errorText, explicitStatus);
+  const cleanMsg = String(errorText || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+  const hasStatusInMsg = Boolean(status && new RegExp(`\\b(?:HTTP\\s*)?${status}\\b`, "i").test(cleanMsg));
+
+  if (errorKind !== "unknown" && errorKind !== "ok") {
+    const prefix = status ? `HTTP ${status} (${errorKind})` : errorKind;
+    if (!cleanMsg || cleanMsg.toLowerCase() === errorKind) return prefix;
+    return `${prefix} · ${cleanMsg}`;
+  }
+  if (status && cleanMsg) {
+    return hasStatusInMsg ? cleanMsg : `HTTP ${status} · ${cleanMsg}`;
+  }
+  if (status) {
+    return `HTTP ${status} · Erro retornado pelo gateway`;
+  }
+  if (cleanMsg) {
+    return cleanMsg;
+  }
+  return "Erro sem detalhes retornados pelo gateway";
 }
 
 export function estimateProbeCostUsd(modelId: string, inputTokens: number, outputTokens: number): number | null {
@@ -198,27 +276,47 @@ export async function runModelQualityProbe(
 ): Promise<QualityProbeResult> {
   const testedAt = new Date().toISOString();
   const host = (ctx as any)?.host;
-  if (typeof host?.request !== "function") {
+  const route = resolveQualityProbeEndpoint(modelId, group);
+  const { url, isLocalRouter, isAnthropic, groupId } = route;
+
+  if (isLocalRouter && typeof host?.spawn !== "function" && typeof host?.request !== "function") {
     return {
       model: modelId,
-      group: group.id,
+      group: groupId,
       testedAt,
       online: false,
       toolCallOk: false,
       streamOk: false,
       latencyMs: null,
       qualityScore: 0,
+      endpoint: url,
+      errorKind: "unknown",
+      errorMsg: "ctx.host.spawn e ctx.host.request indisponíveis para roteador local",
+    };
+  }
+  if (!isLocalRouter && typeof host?.request !== "function") {
+    return {
+      model: modelId,
+      group: groupId,
+      testedAt,
+      online: false,
+      toolCallOk: false,
+      streamOk: false,
+      latencyMs: null,
+      qualityScore: 0,
+      endpoint: url,
       errorKind: "unknown",
       errorMsg: "ctx.host.request indisponível",
     };
   }
 
-  const isAnthropic = group.id === "nexusmind_anthropic";
-  const url = isAnthropic
-    ? "https://api.nexusmind.digital/v1/messages"
-    : "https://api.nexusmind.digital/v1/chat/completions";
-
-  const headers: Record<string, string> = isAnthropic
+  const headers: Record<string, string> = isLocalRouter
+    ? {
+        Authorization: "Bearer local-router",
+        "Content-Type": "application/json",
+        "User-Agent": "BuzzDesktop/NexusMindQualityBench",
+      }
+    : isAnthropic
     ? {
         "x-api-key": group.defaultKey,
         Authorization: `Bearer ${group.defaultKey}`,
@@ -283,63 +381,103 @@ export async function runModelQualityProbe(
 
   const t0 = Date.now();
   try {
-    const res = await host.request({
-      url,
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      timeoutMs: 14000,
-    });
-    const latencyMs = Date.now() - t0;
-    const rawBody = String(res?.body || "");
+    let status = 0;
+    let rawBody = "";
+    let parsed: any = null;
+    let latencyMs = 0;
+    let resolvedModel: string | null = null;
+    let resolvedProvider: string | null = null;
 
-    if (!res || res.status < 200 || res.status >= 300) {
-      const errKind = classifyGatewayError(rawBody, res?.status);
+    if (isLocalRouter && typeof host?.spawn === "function") {
+      const localRes = await probeQualityTierViaRouter(ctx, modelId);
+      status = localRes.status;
+      latencyMs = localRes.latencyMs;
+      resolvedModel = localRes.headers?.["x-nexusmind-actual-model"] || null;
+      resolvedProvider = localRes.headers?.["x-nexusmind-provider"] || null;
+      if (localRes.body && typeof localRes.body === "object") {
+        parsed = localRes.body;
+        rawBody = JSON.stringify(localRes.body);
+      } else if (typeof localRes.body === "string") {
+        rawBody = localRes.body;
+      } else if (localRes.error) {
+        rawBody = localRes.error;
+      }
+    } else {
+      const res = await host.request({
+        url,
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        timeoutMs: isLocalRouter ? 25000 : 14000,
+      });
+      latencyMs = Date.now() - t0;
+      status = Number(res?.status || 0);
+      rawBody = String(res?.body || "");
+      const resHeaders = res?.headers || {};
+      resolvedModel = resHeaders["x-nexusmind-actual-model"] || resHeaders["X-NexusMind-Actual-Model"] || null;
+      resolvedProvider = resHeaders["x-nexusmind-provider"] || resHeaders["X-NexusMind-Provider"] || null;
+    }
+
+    if (!status || status < 200 || status >= 300) {
+      const errKind = classifyGatewayError(rawBody, status || undefined);
       return {
         model: modelId,
-        group: group.id,
+        group: groupId,
         testedAt,
         online: false,
         toolCallOk: false,
         streamOk: false,
         latencyMs,
         qualityScore: 0,
+        httpStatus: status || undefined,
+        endpoint: url,
+        resolvedModel,
+        resolvedProvider,
         errorKind: errKind,
-        errorMsg: `HTTP ${res?.status ?? "err"} · ${rawBody.slice(0, 120)}`,
+        errorMsg: `HTTP ${status || "err"} · ${rawBody.slice(0, 140)}`,
       };
     }
 
-    let parsed: any = null;
-    try {
-      parsed = JSON.parse(rawBody);
-    } catch {
-      return {
-        model: modelId,
-        group: group.id,
-        testedAt,
-        online: false,
-        toolCallOk: false,
-        streamOk: false,
-        latencyMs,
-        qualityScore: 0,
-        errorKind: "stream_cut",
-        errorMsg: "Resposta JSON truncada/inválida",
-      };
+    if (!parsed) {
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        return {
+          model: modelId,
+          group: groupId,
+          testedAt,
+          online: false,
+          toolCallOk: false,
+          streamOk: false,
+          latencyMs,
+          qualityScore: 0,
+          httpStatus: status,
+          endpoint: url,
+          resolvedModel,
+          resolvedProvider,
+          errorKind: "stream_cut",
+          errorMsg: "Resposta JSON truncada/inválida",
+        };
+      }
     }
 
     // Verifica erro embutido no payload mesmo com HTTP 200
     if (parsed?.error) {
       const errText = typeof parsed.error === "string" ? parsed.error : JSON.stringify(parsed.error);
-      const errKind = classifyGatewayError(errText, res.status);
+      const errKind = classifyGatewayError(errText, status);
       return {
         model: modelId,
-        group: group.id,
+        group: groupId,
         testedAt,
         online: false,
         toolCallOk: false,
         streamOk: false,
         latencyMs,
         qualityScore: 0,
+        httpStatus: status,
+        endpoint: url,
+        resolvedModel,
+        resolvedProvider,
         errorKind: errKind,
         errorMsg: errText.slice(0, 140),
       };
@@ -390,11 +528,11 @@ export async function runModelQualityProbe(
     const usage = parsed?.usage || {};
     const inputTokens = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
     const outputTokens = Number(usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
-    const estimatedCostUsd = estimateProbeCostUsd(modelId, inputTokens, outputTokens);
+    const estimatedCostUsd = estimateProbeCostUsd(resolvedModel || modelId, inputTokens, outputTokens);
 
     return {
       model: modelId,
-      group: group.id,
+      group: groupId,
       testedAt,
       online: true,
       toolCallOk,
@@ -404,22 +542,29 @@ export async function runModelQualityProbe(
       inputTokens,
       outputTokens,
       estimatedCostUsd,
+      httpStatus: status,
+      endpoint: url,
+      resolvedModel,
+      resolvedProvider,
       errorKind: "ok",
       ...(toolCallOk ? {} : { errorMsg: "Respondeu texto mas não executou tool_call estruturado" }),
     };
   } catch (err: any) {
     const latencyMs = Date.now() - t0;
     const msg = String(err?.message || err);
+    const httpStatus = extractHttpStatusFromText(msg);
     return {
       model: modelId,
-      group: group.id,
+      group: groupId,
       testedAt,
       online: false,
       toolCallOk: false,
       streamOk: false,
       latencyMs,
       qualityScore: 0,
-      errorKind: classifyGatewayError(msg),
+      httpStatus,
+      endpoint: url,
+      errorKind: classifyGatewayError(msg, httpStatus),
       errorMsg: msg.slice(0, 140),
     };
   }
