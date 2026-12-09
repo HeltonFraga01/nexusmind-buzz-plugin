@@ -60,7 +60,7 @@ O gerador de catálogo (T177) deve emitir `catalog.json` seguindo o roteamento r
 
 | Grupo NexusMind | Família / Modelo | `api` | `baseUrl` | `authEnvVars` sugerido | Evidência no gateway |
 | --- | --- | --- | --- | --- | --- |
-| `Gemini-Saldo` | Gemini | `google-generative-ai` | `<BASE>/v1beta` | `["NEXUSMIND_GEMINI_SALDO_API_KEY", "NEXUSMIND_API_KEY"]` | `gateway.go:339`, `gateway.go:349-352` (`r.Group("/v1beta")` → `POST /models/*modelAction`) |
+| `Gemini-Saldo` | Gemini | `google-generative-ai` | `<BASE>/v1beta` | `["NEXUSMIND_GEMINI_SALDO_API_KEY", "NEXUSMIND_API_KEY"]` | `gateway.go:339`, `gateway.go:350-353` (`r.Group("/v1beta")` → `POST /models/*modelAction`) |
 | `Antigravity-Saldo` | Gemini | `google-generative-ai` | `<BASE>/antigravity/v1beta` | `["NEXUSMIND_ANTIGRAVITY_SALDO_API_KEY", "NEXUSMIND_API_KEY"]` | `gateway.go:505`, `gateway.go:516-518` (`r.Group("/antigravity/v1beta")` → `POST /models/*modelAction`) |
 | `Antigravity-Saldo` | Claude | `anthropic-messages` (override por modelo) | `<BASE>/antigravity` (override por modelo) | `["NEXUSMIND_ANTIGRAVITY_SALDO_API_KEY", "NEXUSMIND_API_KEY"]` | `gateway.go:488`, `gateway.go:499` (`r.Group("/antigravity/v1")` → `POST /messages`) |
 | `Saldo Claude` | Claude | `anthropic-messages` | `<BASE>` (sem `/v1`) | `["NEXUSMIND_SALDO_CLAUDE_API_KEY", "NEXUSMIND_API_KEY"]` | `gateway.go:203`, `gateway.go:216` (`r.Group("/v1")` → `POST /messages`) |
