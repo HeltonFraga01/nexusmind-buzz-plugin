@@ -4100,6 +4100,539 @@ function aggregateUsageByAgent(logs) {
     }
   };
 }
+const OAUTH_TOKEN_URL = "https://nexusmind.digital/api/v1/mcp/oauth/token";
+const PROACTIVE_REFRESH_MARGIN_SEC = 90;
+const DEFAULT_TOKEN_LIFETIME_SEC = 600;
+const SESSION_EXPIRED_MESSAGE = "Sessão expirada. Clique em Conectar conta";
+const DEFAULT_ACCOUNT_LABEL = "Conta NexusMind";
+const SESSION_FILE_PATHS = [
+  "~/.buzz/.nexusmind_auth_session.json",
+  "/Users/heltonfraga/.buzz/.nexusmind_auth_session.json"
+];
+function extractAccountIdentity(sessionData) {
+  if (!sessionData || typeof sessionData !== "object") return null;
+  const src = sessionData.account && typeof sessionData.account === "object" ? sessionData.account : sessionData;
+  const id = typeof src.id === "number" && Number.isFinite(src.id) ? src.id : void 0;
+  const username = typeof src.username === "string" && src.username.trim().length > 0 ? src.username.trim() : void 0;
+  const email = typeof src.email === "string" && src.email.trim().length > 0 ? src.email.trim() : void 0;
+  const updated_at = typeof src.updated_at === "number" && Number.isFinite(src.updated_at) ? src.updated_at : void 0;
+  if (id === void 0 && !username && !email) return null;
+  return {
+    ...id !== void 0 ? { id } : {},
+    ...username ? { username } : {},
+    ...email ? { email } : {},
+    ...updated_at !== void 0 ? { updated_at } : {}
+  };
+}
+function resolveAccountDisplayLabel(profile, savedAccount) {
+  const candidates = [
+    profile == null ? void 0 : profile.username,
+    profile == null ? void 0 : profile.email,
+    savedAccount == null ? void 0 : savedAccount.username,
+    savedAccount == null ? void 0 : savedAccount.email
+  ];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim().length > 0) {
+      return c.trim();
+    }
+  }
+  return DEFAULT_ACCOUNT_LABEL;
+}
+async function readPrivateSessionFile(ctx) {
+  var _a;
+  if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile)) return null;
+  for (const p of SESSION_FILE_PATHS) {
+    try {
+      const raw = await ctx.host.readFile(p);
+      if (!raw) continue;
+      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+      const data = JSON.parse(text);
+      if (data && typeof data === "object") {
+        return { path: p, data };
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+async function writePrivateSessionData(ctx, sessionData) {
+  var _a, _b;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem("nexusmind_mcp_token");
+      localStorage.removeItem("nexusmind_auth_session");
+    }
+  } catch {
+  }
+  const serialized = JSON.stringify(sessionData, null, 2);
+  if ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.spawn) {
+    try {
+      const pyScript = `
+import os, json
+path = os.path.expanduser("~/.buzz/.nexusmind_auth_session.json")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+content = ${JSON.stringify(serialized)}
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(content)
+os.chmod(path, 0o600)
+`;
+      const proc = await ctx.host.spawn("python", { args: [pyScript] });
+      const code = await proc.exited;
+      if (code === 0) return true;
+    } catch {
+    }
+  }
+  for (const p of SESSION_FILE_PATHS) {
+    try {
+      if ((_b = ctx == null ? void 0 : ctx.host) == null ? void 0 : _b.writeFile) {
+        await ctx.host.writeFile(p, serialized);
+        return true;
+      }
+    } catch {
+    }
+  }
+  return false;
+}
+function getSessionAccessToken(sessionData) {
+  var _a;
+  const tok = (sessionData == null ? void 0 : sessionData.access_token) || (sessionData == null ? void 0 : sessionData.token) || ((_a = sessionData == null ? void 0 : sessionData.token_data) == null ? void 0 : _a.access_token);
+  return typeof tok === "string" ? tok.trim() : "";
+}
+function getSessionRefreshToken(sessionData) {
+  var _a;
+  const rt = ((_a = sessionData == null ? void 0 : sessionData.token_data) == null ? void 0 : _a.refresh_token) || (sessionData == null ? void 0 : sessionData.refresh_token);
+  return typeof rt === "string" ? rt.trim() : "";
+}
+function getSessionClientId(sessionData) {
+  var _a;
+  const cid = (sessionData == null ? void 0 : sessionData.client_id) || ((_a = sessionData == null ? void 0 : sessionData.token_data) == null ? void 0 : _a.client_id);
+  return typeof cid === "string" ? cid.trim() : "";
+}
+function getSessionUpdatedAtSec(sessionData) {
+  var _a;
+  const candidates = [
+    (_a = sessionData == null ? void 0 : sessionData.token_data) == null ? void 0 : _a.updated_at,
+    sessionData == null ? void 0 : sessionData.updated_at,
+    sessionData == null ? void 0 : sessionData.started_at
+  ];
+  for (const v of candidates) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+function getSessionExpiresInSec(sessionData) {
+  var _a;
+  const raw = ((_a = sessionData == null ? void 0 : sessionData.token_data) == null ? void 0 : _a.expires_in) ?? (sessionData == null ? void 0 : sessionData.expires_in);
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_TOKEN_LIFETIME_SEC;
+}
+function isInvalidGrantResponse(status, rawBody) {
+  if (status !== 400 && status !== 401) return false;
+  const text = String(rawBody || "").trim();
+  if (!text) return false;
+  try {
+    const parsed = JSON.parse(text);
+    const errCode = String((parsed == null ? void 0 : parsed.error) || (parsed == null ? void 0 : parsed.code) || "").toLowerCase();
+    const errDesc = String((parsed == null ? void 0 : parsed.error_description) || (parsed == null ? void 0 : parsed.message) || "").toLowerCase();
+    if (errCode === "invalid_grant" || errDesc.includes("invalid_grant")) {
+      return true;
+    }
+  } catch {
+  }
+  return text.toLowerCase().includes("invalid_grant");
+}
+function createAccountSessionManager(ctx, opts = {}) {
+  const tokenUrl = opts.tokenUrl || OAUTH_TOKEN_URL;
+  const proactiveMarginSec = opts.proactiveMarginSec ?? PROACTIVE_REFRESH_MARGIN_SEC;
+  const timeoutMs = opts.timeoutMs ?? 15e3;
+  const userAgent = opts.userAgent ?? "BuzzDesktop/NexusMindPlugin";
+  const nowMs = opts.now ?? (() => Date.now());
+  let inFlightRefresh = null;
+  let cachedSession = null;
+  let sessionExpired = false;
+  let expiredRefreshToken = null;
+  const consumedRefreshTokens = /* @__PURE__ */ new Set();
+  async function readLatestSession() {
+    const fromDisk = await readPrivateSessionFile(ctx);
+    const diskData = (fromDisk == null ? void 0 : fromDisk.data) ?? null;
+    if (diskData && cachedSession) {
+      const diskUpdated = getSessionUpdatedAtSec(diskData);
+      const cacheUpdated = getSessionUpdatedAtSec(cachedSession);
+      const diskRt = getSessionRefreshToken(diskData);
+      const cacheRt = getSessionRefreshToken(cachedSession);
+      if (diskUpdated > cacheUpdated || diskRt && diskRt !== cacheRt && !consumedRefreshTokens.has(diskRt)) {
+        cachedSession = diskData;
+      }
+      return cachedSession;
+    }
+    if (diskData) {
+      cachedSession = diskData;
+      return diskData;
+    }
+    return cachedSession;
+  }
+  function clearExpiredIfNewSession(sessionData) {
+    if (!sessionExpired || !sessionData) return;
+    const rt = getSessionRefreshToken(sessionData);
+    if (rt && rt !== expiredRefreshToken && !consumedRefreshTokens.has(rt)) {
+      sessionExpired = false;
+      expiredRefreshToken = null;
+    }
+  }
+  async function performSingleFlightRefresh(sessionData, refreshToken, clientId) {
+    var _a, _b;
+    const account = extractAccountIdentity(sessionData);
+    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
+      return {
+        token: null,
+        expired: false,
+        error: "ctx.host.request indisponível para renovar sessão",
+        transientError: true,
+        httpStatus: null,
+        refreshed: false,
+        account
+      };
+    }
+    const formBody = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      client_id: clientId
+    }).toString();
+    try {
+      const resp = await ctx.host.request({
+        url: tokenUrl,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+          "User-Agent": userAgent
+        },
+        body: formBody,
+        timeoutMs
+      });
+      if (resp.status >= 200 && resp.status < 300 && resp.body) {
+        let tokenInfo = null;
+        try {
+          tokenInfo = JSON.parse(resp.body);
+        } catch {
+          return {
+            token: null,
+            expired: false,
+            error: "Resposta inválida ao renovar token OAuth",
+            transientError: true,
+            httpStatus: resp.status,
+            refreshed: false,
+            account
+          };
+        }
+        const newAccessToken = typeof (tokenInfo == null ? void 0 : tokenInfo.access_token) === "string" ? tokenInfo.access_token.trim() : "";
+        if (!newAccessToken) {
+          return {
+            token: null,
+            expired: false,
+            error: "Servidor OAuth não retornou access_token",
+            transientError: true,
+            httpStatus: resp.status,
+            refreshed: false,
+            account
+          };
+        }
+        const newRefreshToken = typeof (tokenInfo == null ? void 0 : tokenInfo.refresh_token) === "string" && tokenInfo.refresh_token.trim().length > 0 ? tokenInfo.refresh_token.trim() : refreshToken;
+        const expiresIn = typeof (tokenInfo == null ? void 0 : tokenInfo.expires_in) === "number" && tokenInfo.expires_in > 0 ? tokenInfo.expires_in : getSessionExpiresInSec(sessionData);
+        const nowSec = Math.floor(nowMs() / 1e3);
+        if (newRefreshToken !== refreshToken) {
+          consumedRefreshTokens.add(refreshToken);
+        }
+        const nextSession = {
+          ...sessionData,
+          status: "authorized",
+          client_id: clientId,
+          access_token: newAccessToken,
+          token: newAccessToken,
+          updated_at: nowSec,
+          token_data: {
+            ...sessionData.token_data && typeof sessionData.token_data === "object" ? sessionData.token_data : {},
+            access_token: newAccessToken,
+            refresh_token: newRefreshToken,
+            expires_in: expiresIn,
+            token_type: (tokenInfo == null ? void 0 : tokenInfo.token_type) || ((_b = sessionData == null ? void 0 : sessionData.token_data) == null ? void 0 : _b.token_type) || "Bearer",
+            updated_at: nowSec
+          },
+          ...account ? { account } : {}
+        };
+        await writePrivateSessionData(ctx, nextSession);
+        cachedSession = nextSession;
+        sessionExpired = false;
+        expiredRefreshToken = null;
+        return {
+          token: newAccessToken,
+          expired: false,
+          error: null,
+          transientError: false,
+          httpStatus: resp.status,
+          refreshed: true,
+          account
+        };
+      }
+      if (isInvalidGrantResponse(resp.status, resp.body)) {
+        consumedRefreshTokens.add(refreshToken);
+        sessionExpired = true;
+        expiredRefreshToken = refreshToken;
+        return {
+          token: null,
+          expired: true,
+          error: SESSION_EXPIRED_MESSAGE,
+          transientError: false,
+          httpStatus: resp.status,
+          refreshed: false,
+          account
+        };
+      }
+      return {
+        token: null,
+        expired: false,
+        error: `Falha temporária ao renovar sessão (HTTP ${resp.status})`,
+        transientError: true,
+        httpStatus: resp.status,
+        refreshed: false,
+        account
+      };
+    } catch (err) {
+      return {
+        token: null,
+        expired: false,
+        error: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao renovar sessão",
+        transientError: true,
+        httpStatus: null,
+        refreshed: false,
+        account
+      };
+    }
+  }
+  async function getAccessTokenResult(reqOpts = {}) {
+    if (inFlightRefresh) {
+      return inFlightRefresh;
+    }
+    const sessionData = await readLatestSession();
+    clearExpiredIfNewSession(sessionData);
+    const account = extractAccountIdentity(sessionData);
+    if (sessionExpired) {
+      return {
+        token: null,
+        expired: true,
+        error: SESSION_EXPIRED_MESSAGE,
+        transientError: false,
+        httpStatus: 401,
+        refreshed: false,
+        account
+      };
+    }
+    if (!sessionData) {
+      return {
+        token: null,
+        expired: false,
+        error: null,
+        transientError: false,
+        httpStatus: null,
+        refreshed: false,
+        account: null
+      };
+    }
+    const accessToken = getSessionAccessToken(sessionData);
+    const refreshToken = getSessionRefreshToken(sessionData);
+    const clientId = getSessionClientId(sessionData);
+    const updatedAtSec = getSessionUpdatedAtSec(sessionData);
+    const expiresInSec = getSessionExpiresInSec(sessionData);
+    const nowSec = Math.floor(nowMs() / 1e3);
+    const remainingSec = expiresInSec - (nowSec - updatedAtSec);
+    const failedTok = typeof reqOpts.failedToken === "string" ? reqOpts.failedToken.trim() : "";
+    if (reqOpts.force && failedTok && accessToken && accessToken !== failedTok && remainingSec >= proactiveMarginSec) {
+      return {
+        token: accessToken,
+        expired: false,
+        error: null,
+        transientError: false,
+        httpStatus: null,
+        refreshed: true,
+        account
+      };
+    }
+    const canRefresh = Boolean(refreshToken && clientId);
+    const needsProactiveRefresh = canRefresh && remainingSec < proactiveMarginSec;
+    const shouldRefresh = Boolean(reqOpts.force || needsProactiveRefresh);
+    if (!shouldRefresh) {
+      return {
+        token: accessToken || null,
+        expired: false,
+        error: null,
+        transientError: false,
+        httpStatus: null,
+        refreshed: false,
+        account
+      };
+    }
+    if (!canRefresh) {
+      return {
+        token: reqOpts.force ? null : accessToken || null,
+        expired: false,
+        error: null,
+        transientError: false,
+        httpStatus: null,
+        refreshed: false,
+        account
+      };
+    }
+    if (consumedRefreshTokens.has(refreshToken)) {
+      return {
+        token: null,
+        expired: sessionExpired,
+        error: sessionExpired ? SESSION_EXPIRED_MESSAGE : "Refresh token já utilizado",
+        transientError: !sessionExpired,
+        httpStatus: sessionExpired ? 401 : null,
+        refreshed: false,
+        account
+      };
+    }
+    if (inFlightRefresh) {
+      return inFlightRefresh;
+    }
+    const pending = performSingleFlightRefresh(sessionData, refreshToken, clientId).finally(() => {
+      if (inFlightRefresh === pending) {
+        inFlightRefresh = null;
+      }
+    });
+    inFlightRefresh = pending;
+    return pending;
+  }
+  async function getAccessToken(reqOpts = {}) {
+    const res = await getAccessTokenResult(reqOpts);
+    return res.token;
+  }
+  async function saveAccountIdentity(profile) {
+    if (!profile || typeof profile !== "object") return false;
+    const nextId = typeof profile.id === "number" && Number.isFinite(profile.id) ? profile.id : void 0;
+    const nextUsername = typeof profile.username === "string" && profile.username.trim().length > 0 ? profile.username.trim() : void 0;
+    const nextEmail = typeof profile.email === "string" && profile.email.trim().length > 0 ? profile.email.trim() : void 0;
+    if (nextId === void 0 && !nextUsername && !nextEmail) return false;
+    if (inFlightRefresh) {
+      try {
+        await inFlightRefresh;
+      } catch {
+      }
+    }
+    const current = await readLatestSession();
+    if (!current || typeof current !== "object") return false;
+    const existing = extractAccountIdentity(current);
+    const mergedAccount = {
+      ...(existing == null ? void 0 : existing.id) !== void 0 ? { id: existing.id } : {},
+      ...(existing == null ? void 0 : existing.username) ? { username: existing.username } : {},
+      ...(existing == null ? void 0 : existing.email) ? { email: existing.email } : {},
+      ...nextId !== void 0 ? { id: nextId } : {},
+      ...nextUsername ? { username: nextUsername } : {},
+      ...nextEmail ? { email: nextEmail } : {},
+      updated_at: Math.floor(nowMs() / 1e3)
+    };
+    if (existing && existing.id === mergedAccount.id && existing.username === mergedAccount.username && existing.email === mergedAccount.email) {
+      return true;
+    }
+    const nextSession = {
+      ...current,
+      account: mergedAccount
+    };
+    const ok = await writePrivateSessionData(ctx, nextSession);
+    if (ok) {
+      cachedSession = nextSession;
+    }
+    return ok;
+  }
+  async function getSavedAccount() {
+    const sessionData = await readLatestSession();
+    return extractAccountIdentity(sessionData);
+  }
+  async function syncAuthorizedSession(partial) {
+    var _a;
+    if (inFlightRefresh) {
+      try {
+        await inFlightRefresh;
+      } catch {
+      }
+    }
+    const existing = ((_a = await readPrivateSessionFile(ctx)) == null ? void 0 : _a.data) || {};
+    const nowSec = Math.floor(nowMs() / 1e3);
+    const mergedTokenData = {
+      ...existing.token_data && typeof existing.token_data === "object" ? existing.token_data : {},
+      access_token: partial.access_token,
+      ...partial.refresh_token ? { refresh_token: partial.refresh_token } : {},
+      ...partial.expires_in ? { expires_in: partial.expires_in } : {},
+      updated_at: nowSec
+    };
+    const nextSession = {
+      ...existing,
+      status: "authorized",
+      access_token: partial.access_token,
+      token: partial.access_token,
+      ...partial.client_id ? { client_id: partial.client_id } : {},
+      ...partial.source ? { source: partial.source } : {},
+      updated_at: nowSec,
+      token_data: mergedTokenData
+    };
+    sessionExpired = false;
+    expiredRefreshToken = null;
+    consumedRefreshTokens.clear();
+    const ok = await writePrivateSessionData(ctx, nextSession);
+    cachedSession = nextSession;
+    return ok;
+  }
+  function reset() {
+    inFlightRefresh = null;
+    cachedSession = null;
+    sessionExpired = false;
+    expiredRefreshToken = null;
+    consumedRefreshTokens.clear();
+  }
+  function getState() {
+    return {
+      expired: sessionExpired,
+      error: sessionExpired ? SESSION_EXPIRED_MESSAGE : null,
+      inFlight: Boolean(inFlightRefresh)
+    };
+  }
+  return {
+    getAccessToken,
+    getAccessTokenResult,
+    saveAccountIdentity,
+    getSavedAccount,
+    syncAuthorizedSession,
+    reset,
+    getState
+  };
+}
+const _managersByCtx = /* @__PURE__ */ new WeakMap();
+function getAccountSessionManager(ctx, opts) {
+  if (ctx && (typeof ctx === "object" || typeof ctx === "function")) {
+    let existing = _managersByCtx.get(ctx);
+    if (!existing) {
+      existing = createAccountSessionManager(ctx, opts);
+      _managersByCtx.set(ctx, existing);
+    }
+    return existing;
+  }
+  return createAccountSessionManager(ctx, opts);
+}
+function resetAccountSessionManager(ctx) {
+  if (ctx && (typeof ctx === "object" || typeof ctx === "function")) {
+    const existing = _managersByCtx.get(ctx);
+    if (existing) {
+      existing.reset();
+    }
+    _managersByCtx.delete(ctx);
+  }
+}
+async function loadPersistedAccountToken(ctx) {
+  return getAccountSessionManager(ctx).getAccessToken();
+}
 const NEXUSMIND_MCP_API_URL = "https://api.nexusmind.digital/api/v1/mcp";
 const NEXUSMIND_MCP_CACHE_PREFIX = "nm_mcp_v1:";
 const NEXUSMIND_MCP_DAY_CACHE_PREFIX = "nm_mcp_day_v1:";
@@ -4392,10 +4925,21 @@ function createNexusMindMcpClient(ctx, options) {
   const timeoutMs = options.timeoutMs ?? 15e3;
   const userAgent = options.userAgent ?? "BuzzDesktop/2.3";
   const nowFn = options.now ?? (() => Date.now());
+  const sessionManager = options.sessionManager ?? getAccountSessionManager(ctx);
   let rpcCounter = 1;
   const resolveToken = async () => {
+    var _a;
     const tok = await options.getToken();
-    return typeof tok === "string" ? tok.trim() : "";
+    if (typeof tok === "string" && tok.trim().length > 0) {
+      return tok.trim();
+    }
+    if ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile) {
+      const fromSession = await sessionManager.getAccessToken().catch(() => null);
+      if (typeof fromSession === "string" && fromSession.trim().length > 0) {
+        return fromSession.trim();
+      }
+    }
+    return "";
   };
   async function callTool(toolName, args = {}, opts = {}) {
     var _a, _b;
@@ -4427,17 +4971,13 @@ function createNexusMindMcpClient(ctx, options) {
     if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
       return failOrStale(null, "ctx.host.request indisponível neste runtime");
     }
-    const token = await resolveToken();
-    if (!token) {
-      return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
-    }
-    try {
+    const sendRpcRequest = async (bearerToken) => {
       const rpcId = rpcCounter++;
-      const res = await ctx.host.request({
+      return ctx.host.request({
         url: mcpUrl,
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${bearerToken}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           "User-Agent": userAgent
@@ -4453,6 +4993,51 @@ function createNexusMindMcpClient(ctx, options) {
         }),
         timeoutMs
       });
+    };
+    let token = await resolveToken();
+    if (!token) {
+      return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+    }
+    try {
+      let didRefreshRetry = false;
+      let res = await sendRpcRequest(token);
+      const isResUnauthorized = (r) => {
+        if (r.status === 401) return true;
+        if (r.status >= 200 && r.status < 300) {
+          const p = parseMcpToolResponse(r.body);
+          if (!p.ok && p.isUnauthorized) return true;
+        }
+        return false;
+      };
+      if (isResUnauthorized(res) && !didRefreshRetry) {
+        didRefreshRetry = true;
+        if (options.refreshToken) {
+          const renewed = await options.refreshToken(token).catch(() => null);
+          if (typeof renewed === "string" && renewed.trim().length > 0 && renewed.trim() !== token) {
+            token = renewed.trim();
+            res = await sendRpcRequest(token);
+          } else {
+            return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+          }
+        } else {
+          const refreshRes = await sessionManager.getAccessTokenResult({ force: true, failedToken: token }).catch(() => null);
+          if (refreshRes == null ? void 0 : refreshRes.expired) {
+            return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+          }
+          if (refreshRes == null ? void 0 : refreshRes.transientError) {
+            return failOrStale(
+              refreshRes.httpStatus,
+              refreshRes.error || "Falha temporária ao renovar sessão"
+            );
+          }
+          if ((refreshRes == null ? void 0 : refreshRes.token) && refreshRes.token !== token) {
+            token = refreshRes.token;
+            res = await sendRpcRequest(token);
+          } else {
+            return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+          }
+        }
+      }
       if (res.status === 401) {
         return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
       }
@@ -4498,23 +5083,30 @@ function createNexusMindMcpClient(ctx, options) {
     mcpUrl,
     callTool,
     /** 1. user_get_profile (saldo e dados da conta) */
-    getProfile: (opts) => callTool("user_get_profile", {}, {
-      cacheKey: "user_profile",
-      bypassCache: opts == null ? void 0 : opts.bypassCache,
-      transform: (raw) => {
-        const u = (raw == null ? void 0 : raw.user) && typeof raw.user === "object" ? raw.user : raw || {};
-        return {
-          id: typeof u.id === "number" ? u.id : void 0,
-          username: u.username || u.name || void 0,
-          email: u.email || void 0,
-          balance: typeof u.balance === "number" ? u.balance : void 0,
-          role: u.role || void 0,
-          status: u.status || void 0,
-          allowed_groups: Array.isArray(u.allowed_groups) ? u.allowed_groups : void 0,
-          concurrency: typeof u.concurrency === "number" ? u.concurrency : void 0
-        };
+    getProfile: async (opts) => {
+      const profileRes = await callTool("user_get_profile", {}, {
+        cacheKey: "user_profile",
+        bypassCache: opts == null ? void 0 : opts.bypassCache,
+        transform: (raw) => {
+          const u = (raw == null ? void 0 : raw.user) && typeof raw.user === "object" ? raw.user : raw || {};
+          return {
+            id: typeof u.id === "number" ? u.id : void 0,
+            username: u.username || u.name || void 0,
+            email: u.email || void 0,
+            balance: typeof u.balance === "number" ? u.balance : void 0,
+            role: u.role || void 0,
+            status: u.status || void 0,
+            allowed_groups: Array.isArray(u.allowed_groups) ? u.allowed_groups : void 0,
+            concurrency: typeof u.concurrency === "number" ? u.concurrency : void 0
+          };
+        }
+      });
+      if (profileRes.status === "live" && profileRes.data) {
+        void sessionManager.saveAccountIdentity(profileRes.data).catch(() => {
+        });
       }
-    }),
+      return profileRes;
+    },
     /** 2. user_get_dashboard (totais de hoje e acumulados) */
     getDashboard: (opts) => callTool("user_get_dashboard", {}, {
       cacheKey: "user_dashboard",
@@ -18326,72 +18918,6 @@ function selectTopGooseModelsByGroup(params) {
   }
   return out;
 }
-const SESSION_FILE_PATHS = [
-  "~/.buzz/.nexusmind_auth_session.json",
-  "/Users/heltonfraga/.buzz/.nexusmind_auth_session.json"
-];
-async function readPrivateSessionFile(ctx) {
-  var _a;
-  if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile)) return null;
-  for (const p of SESSION_FILE_PATHS) {
-    try {
-      const raw = await ctx.host.readFile(p);
-      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-      const data = JSON.parse(text);
-      if (data && typeof data === "object") {
-        return { path: p, data };
-      }
-    } catch {
-    }
-  }
-  return null;
-}
-async function writePrivateSessionData(ctx, sessionData) {
-  var _a, _b;
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.removeItem("nexusmind_mcp_token");
-      localStorage.removeItem("nexusmind_auth_session");
-    }
-  } catch {
-  }
-  const serialized = JSON.stringify(sessionData, null, 2);
-  if ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.spawn) {
-    try {
-      const pyScript = `
-import os, json
-path = os.path.expanduser("~/.buzz/.nexusmind_auth_session.json")
-os.makedirs(os.path.dirname(path), exist_ok=True)
-content = ${JSON.stringify(serialized)}
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as f:
-    f.write(content)
-os.chmod(path, 0o600)
-`;
-      const proc = await ctx.host.spawn("python", { args: [pyScript] });
-      const code = await proc.exited;
-      if (code === 0) return true;
-    } catch {
-    }
-  }
-  for (const p of SESSION_FILE_PATHS) {
-    try {
-      if ((_b = ctx == null ? void 0 : ctx.host) == null ? void 0 : _b.writeFile) {
-        await ctx.host.writeFile(p, serialized);
-        return true;
-      }
-    } catch {
-    }
-  }
-  return false;
-}
-async function loadPersistedAccountToken(ctx) {
-  var _a;
-  const sess = await readPrivateSessionFile(ctx);
-  if (!(sess == null ? void 0 : sess.data)) return null;
-  const tok = sess.data.access_token || sess.data.token || ((_a = sess.data.token_data) == null ? void 0 : _a.access_token);
-  return typeof tok === "string" && tok.trim().length > 0 ? tok.trim() : null;
-}
 const GOOSE_SECRETS_MERGE_PY = `
 def _parse_yaml_scalar(raw_val):
     s = raw_val.strip()
@@ -18949,6 +19475,7 @@ function apply(ctx) {
     const [dashboardState, setDashboardState] = React.useState(
       () => createInitialResourceState("/usage/dashboard/stats", "dashboard_stats")
     );
+    const [savedAccount, setSavedAccount] = React.useState(null);
     const profileData = profileState.data;
     dashboardState.data;
     const [authInFlight, setAuthInFlight] = React.useState(false);
@@ -19208,18 +19735,20 @@ function apply(ctx) {
       var _a2, _b2, _c2, _d;
       let activeToken = tokenToUse.trim();
       if (!activeToken || activeToken === "connected") return;
+      const sessionMgr = getAccountSessionManager(ctx);
       const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({}));
       const runFetch = async (tok) => {
         if (shouldUseMcp(tok)) {
           const mcp = createNexusMindMcpClient(ctx, {
-            getToken: () => tok,
+            getToken: async () => await sessionMgr.getAccessToken() || tok,
+            sessionManager: sessionMgr,
             userAgent: "BuzzDesktop/2.3"
           });
           const [profRes2, dashRes2, groupsRes2] = await Promise.all([
             mcp.getProfile(),
             mcp.getDashboard(),
             loadAccountGroups(ctx, {
-              getToken: () => tok,
+              getToken: async () => await sessionMgr.getAccessToken() || tok,
               localKeys,
               preferMcp: true
             })
@@ -19242,16 +19771,23 @@ function apply(ctx) {
       };
       try {
         let { profRes, dashRes, groupsRes } = await runFetch(activeToken);
-        const got401 = ((_a2 = profRes.error) == null ? void 0 : _a2.http_status) === 401 || ((_b2 = dashRes.error) == null ? void 0 : _b2.http_status) === 401 || ((_c2 = groupsRes.error) == null ? void 0 : _c2.http_status) === 401;
-        if (got401) {
-          const renewed = await resolveLiveAccountToken(true).catch(() => null);
-          if (renewed && renewed !== activeToken) {
-            activeToken = renewed;
-            setMcpToken(renewed);
-            const retried = await runFetch(activeToken);
-            profRes = retried.profRes;
-            dashRes = retried.dashRes;
-            groupsRes = retried.groupsRes;
+        if (!shouldUseMcp(activeToken)) {
+          const got401 = ((_a2 = profRes.error) == null ? void 0 : _a2.http_status) === 401 || ((_b2 = dashRes.error) == null ? void 0 : _b2.http_status) === 401 || ((_c2 = groupsRes.error) == null ? void 0 : _c2.http_status) === 401;
+          if (got401) {
+            const renewed = await resolveLiveAccountToken(true).catch(() => null);
+            if (renewed && renewed !== activeToken) {
+              activeToken = renewed;
+              setMcpToken(renewed);
+              const retried = await runFetch(activeToken);
+              profRes = retried.profRes;
+              dashRes = retried.dashRes;
+              groupsRes = retried.groupsRes;
+            }
+          }
+        } else {
+          const latestTok = await sessionMgr.getAccessToken().catch(() => null);
+          if (latestTok && latestTok !== activeToken) {
+            setMcpToken(latestTok);
           }
         }
         setProfileState(profRes);
@@ -19259,6 +19795,24 @@ function apply(ctx) {
         setAccountGroupsState(groupsRes);
         if (Array.isArray(groupsRes.data) && groupsRes.data.length > 0) {
           setActiveAccountGroups(groupsRes.data);
+        }
+        if (profRes.status === "live" && profRes.data) {
+          const nextIdentity = {
+            ...typeof profRes.data.id === "number" ? { id: profRes.data.id } : {},
+            ...profRes.data.username ? { username: profRes.data.username } : {},
+            ...profRes.data.email ? { email: profRes.data.email } : {}
+          };
+          if (nextIdentity.username || nextIdentity.email || nextIdentity.id !== void 0) {
+            setSavedAccount((prev) => ({ ...prev || {}, ...nextIdentity }));
+            void sessionMgr.saveAccountIdentity(profRes.data).catch(() => {
+            });
+          }
+        }
+        if (sessionMgr.getState().expired) {
+          setStatusMessage({
+            type: "error",
+            text: SESSION_EXPIRED_MESSAGE
+          });
         }
         if (dashRes.status === "live" && dashRes.data) {
           try {
@@ -19293,17 +19847,32 @@ function apply(ctx) {
       if (models.length === 0) {
         handlePullModelsFromNexusMind();
       }
-      if (mcpToken && mcpToken !== "connected") {
-        fetchTelemetry(mcpToken);
-      } else {
-        loadPersistedAccountToken(ctx).then((tok) => {
-          if (tok) {
-            setMcpToken(tok);
-            fetchTelemetry(tok);
-          }
-        }).catch(() => {
-        });
-      }
+      const sessionMgr = getAccountSessionManager(ctx);
+      let cancelled = false;
+      (async () => {
+        const acc = await sessionMgr.getSavedAccount().catch(() => null);
+        if (!cancelled && acc) {
+          setSavedAccount(acc);
+        }
+        const res = await sessionMgr.getAccessTokenResult().catch(() => null);
+        if (cancelled) return;
+        if (res == null ? void 0 : res.account) {
+          setSavedAccount(res.account);
+        }
+        if (res == null ? void 0 : res.expired) {
+          setStatusMessage({ type: "error", text: SESSION_EXPIRED_MESSAGE });
+          return;
+        }
+        const resolvedTok = (res == null ? void 0 : res.token) || (mcpToken && mcpToken !== "connected" ? mcpToken : null);
+        if (resolvedTok) {
+          setMcpToken(resolvedTok);
+          fetchTelemetry(resolvedTok);
+        }
+      })().catch(() => {
+      });
+      return () => {
+        cancelled = true;
+      };
     }, [isConnected]);
     const handleStartOAuthFlow = async () => {
       setAuthInFlight(true);
@@ -19334,12 +19903,9 @@ subprocess.run([sys.executable, script_path])
                     });
                   } else if (ev.type === "authorized" && ev.token) {
                     setMcpToken(ev.token);
-                    void writePrivateSessionData(ctx, {
-                      status: "authorized",
+                    void getAccountSessionManager(ctx).syncAuthorizedSession({
                       access_token: ev.token,
-                      token: ev.token,
-                      source: "oauth_pkce",
-                      updated_at: Math.floor(Date.now() / 1e3)
+                      source: "oauth_pkce"
                     });
                     localStorage.setItem("nexusmind_connected", "true");
                     setIsConnected(true);
@@ -19356,25 +19922,22 @@ subprocess.run([sys.executable, script_path])
             }
           });
           proc.exited.then(async (code) => {
-            var _a2;
             setAuthInFlight(false);
             if (code === 0) {
               try {
-                if (ctx.host.readFile) {
-                  const content = await ctx.host.readFile("/Users/heltonfraga/.buzz/.nexusmind_auth_session.json");
-                  const text = typeof content === "string" ? content : new TextDecoder().decode(content);
-                  const sess = JSON.parse(text);
-                  const resolvedToken = sess.access_token || sess.token || ((_a2 = sess.token_data) == null ? void 0 : _a2.access_token);
-                  if (resolvedToken) {
-                    setMcpToken(resolvedToken);
-                    try {
-                      localStorage.removeItem("nexusmind_mcp_token");
-                    } catch {
-                    }
-                    localStorage.setItem("nexusmind_connected", "true");
-                    setIsConnected(true);
-                    fetchTelemetry(resolvedToken);
+                const sessionMgr = getAccountSessionManager(ctx);
+                sessionMgr.reset();
+                const res = await sessionMgr.getAccessTokenResult();
+                if (res.account) setSavedAccount(res.account);
+                if (res.token) {
+                  setMcpToken(res.token);
+                  try {
+                    localStorage.removeItem("nexusmind_mcp_token");
+                  } catch {
                   }
+                  localStorage.setItem("nexusmind_connected", "true");
+                  setIsConnected(true);
+                  fetchTelemetry(res.token);
                 }
               } catch {
               }
@@ -19425,12 +19988,9 @@ subprocess.run([sys.executable, script_path])
         return;
       }
       setMcpToken(key);
-      await writePrivateSessionData(ctx, {
-        status: "authorized",
+      await getAccountSessionManager(ctx).syncAuthorizedSession({
         access_token: key,
-        token: key,
-        source: "manual_key",
-        updated_at: Math.floor(Date.now() / 1e3)
+        source: "manual_key"
       });
       localStorage.setItem("nexusmind_connected", "true");
       setIsConnected(true);
@@ -19444,7 +20004,9 @@ subprocess.run([sys.executable, script_path])
       }
     };
     const handleDisconnect = () => {
+      resetAccountSessionManager(ctx);
       setMcpToken("");
+      setSavedAccount(null);
       setIsConnected(false);
       try {
         localStorage.setItem("nexusmind_connected", "false");
@@ -20075,7 +20637,7 @@ print("SYNC_SUCCESS", json.dumps(res))
               h(
                 "div",
                 { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                `${(profileData == null ? void 0 : profileData.username) || (profileData == null ? void 0 : profileData.email) || "Conta NexusMind"} · ${profileData && typeof profileData.balance === "number" ? `$${profileData.balance.toFixed(2)}${profileState.status === "stale" ? ` (${formatResourceStatusLabel(profileState)})` : ""}` : formatResourceStatusLabel(profileState)} · ${models.length} modelos`
+                `${resolveAccountDisplayLabel(profileData, savedAccount)} · ${profileData && typeof profileData.balance === "number" ? `$${profileData.balance.toFixed(2)}${profileState.status === "stale" ? ` (${formatResourceStatusLabel(profileState)})` : ""}` : formatResourceStatusLabel(profileState)} · ${models.length} modelos`
               )
             )
           ),
@@ -20306,7 +20868,7 @@ print("SYNC_SUCCESS", json.dumps(res))
             } catch {
             }
           };
-          const accountName = (profileData == null ? void 0 : profileData.username) || (profileData == null ? void 0 : profileData.email) || "Conta NexusMind";
+          const accountName = resolveAccountDisplayLabel(profileData, savedAccount);
           const shellActions = h(
             "div",
             { className: "nm-shell-actions" },
@@ -20663,80 +21225,15 @@ print("SYNC_SUCCESS", json.dumps(res))
     }
     return { status: res.status, body: res.body, json: parsed, latencyMs };
   };
-  const readSessionFile = () => readPrivateSessionFile(ctx);
-  const persistSessionData = (sessionData, _token) => writePrivateSessionData(ctx, sessionData);
-  const refreshOAuthSession = async (sessionData) => {
-    var _a2, _b2;
-    const clientId = sessionData == null ? void 0 : sessionData.client_id;
-    const refreshToken = ((_a2 = sessionData == null ? void 0 : sessionData.token_data) == null ? void 0 : _a2.refresh_token) || (sessionData == null ? void 0 : sessionData.refresh_token);
-    if (!clientId || !refreshToken || !((_b2 = ctx == null ? void 0 : ctx.host) == null ? void 0 : _b2.request)) {
-      return null;
-    }
-    try {
-      const formBody = new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: refreshToken,
-        client_id: clientId
-      }).toString();
-      const resp = await ctx.host.request({
-        url: "https://nexusmind.digital/api/v1/mcp/oauth/token",
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-          "User-Agent": "BuzzDesktop/NexusMindPlugin"
-        },
-        body: formBody,
-        timeoutMs: 15e3
-      });
-      if (resp.status >= 200 && resp.status < 300 && resp.body) {
-        const tokenInfo = JSON.parse(resp.body);
-        const newAccessToken = tokenInfo.access_token;
-        const newRefreshToken = tokenInfo.refresh_token || refreshToken;
-        const expiresIn = tokenInfo.expires_in || 600;
-        sessionData.access_token = newAccessToken;
-        if (!sessionData.token_data) sessionData.token_data = {};
-        sessionData.token_data.access_token = newAccessToken;
-        sessionData.token_data.refresh_token = newRefreshToken;
-        sessionData.token_data.expires_in = expiresIn;
-        sessionData.token_data.updated_at = Math.floor(Date.now() / 1e3);
-        sessionData.status = "authorized";
-        await persistSessionData(sessionData, newAccessToken);
-        return newAccessToken;
-      }
-    } catch (err) {
-      console.warn("[NEXUSMIND] Falha ao renovar token OAuth:", err);
-    }
-    return null;
-  };
   const resolveLiveAccountToken = async (forceRefresh = false) => {
-    var _a2, _b2, _c2;
-    let sessionObj = null;
-    const sessResult = await readSessionFile();
-    if (sessResult) {
-      sessionObj = sessResult.data;
-    }
-    if (sessionObj) {
-      const now = Math.floor(Date.now() / 1e3);
-      const updatedAt = ((_a2 = sessionObj.token_data) == null ? void 0 : _a2.updated_at) || sessionObj.started_at || 0;
-      const expiresIn = ((_b2 = sessionObj.token_data) == null ? void 0 : _b2.expires_in) || sessionObj.expires_in || 600;
-      const isNearExpiry = now - updatedAt >= expiresIn - 60;
-      if (forceRefresh || isNearExpiry) {
-        const renewed = await refreshOAuthSession(sessionObj);
-        if (renewed) return renewed;
-      }
-      const tok = sessionObj.access_token || sessionObj.token || ((_c2 = sessionObj.token_data) == null ? void 0 : _c2.access_token);
-      if (typeof tok === "string" && tok.trim().length > 0) {
-        return tok.trim();
-      }
-    }
     try {
       localStorage.removeItem("nexusmind_mcp_token");
     } catch {
     }
-    return null;
+    return getAccountSessionManager(ctx).getAccessToken({ force: forceRefresh });
   };
   const fetchLiveQuotaFromApi = async () => {
+    const sessionMgr = getAccountSessionManager(ctx);
     let token = await resolveLiveAccountToken(false);
     if (!token) {
       return {
@@ -20745,7 +21242,7 @@ print("SYNC_SUCCESS", json.dumps(res))
         balanceUsd: null,
         currency: "USD",
         accountHolder: null,
-        reason: "Nenhum token OAuth/MCP da conta encontrado em localStorage ou ~/.buzz/.nexusmind_auth_session.json"
+        reason: sessionMgr.getState().expired ? SESSION_EXPIRED_MESSAGE : "Nenhum token OAuth/MCP da conta encontrado em ~/.buzz/.nexusmind_auth_session.json"
       };
     }
     const queryQuota = async (tok) => {
@@ -20753,6 +21250,7 @@ print("SYNC_SUCCESS", json.dumps(res))
       const t0 = performance.now();
       const res = shouldUseMcp(tok) ? await createNexusMindMcpClient(ctx, {
         getToken: () => tok,
+        sessionManager: sessionMgr,
         storage: null,
         userAgent: "BuzzDesktop/NexusMindPlugin"
       }).getProfile() : await createNexusMindApiClient(ctx, {
@@ -20782,7 +21280,7 @@ print("SYNC_SUCCESS", json.dumps(res))
       };
     };
     let result = await queryQuota(token);
-    if (!result || result.httpStatus === 401) {
+    if (!shouldUseMcp(token) && (!result || result.httpStatus === 401)) {
       const renewedToken = await resolveLiveAccountToken(true);
       if (renewedToken && renewedToken !== token) {
         token = renewedToken;
@@ -21313,6 +21811,8 @@ export {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_RANGES,
   DECISION_CONTEXT_MAX_CHARS,
+  DEFAULT_ACCOUNT_LABEL,
+  DEFAULT_TOKEN_LIFETIME_SEC,
   DEFAULT_WORKSPACE_SECTION,
   GATEWAY_ANTHROPIC_BASE_URL,
   GATEWAY_GEMINI_NATIVE_BASE_URL,
@@ -21333,13 +21833,16 @@ export {
   NEXUSMIND_MCP_ENDPOINT,
   NEXUSMIND_RECHARGE_URL,
   NEXUSMIND_THEME_CSS,
+  OAUTH_TOKEN_URL,
   OFFICIAL_ARTWORK,
   OFFICIAL_ENDPOINTS,
   OVERVIEW_SEMANTIC_COLORS,
   OVERVIEW_TAB_CSS,
   PLATFORM_PRESENTATION_MAP,
+  PROACTIVE_REFRESH_MARGIN_SEC,
   ROUTING_SUBSECTIONS,
   SEMANTIC_HEX_ALLOWLIST,
+  SESSION_EXPIRED_MESSAGE,
   SESSION_FILE_PATHS,
   SESSION_ID_PREFIX,
   UNATTRIBUTED_AGENT,
@@ -21368,6 +21871,7 @@ export {
   computePercentile,
   computeTodayDeltaVsAverage,
   countAgentsByModelFromSnapshot,
+  createAccountSessionManager,
   createDevShowcaseTabComponent,
   createInitialResourceState,
   createModelsTabComponent,
@@ -21385,6 +21889,7 @@ export {
   detectHostBrandIcons,
   enumerateDateRange,
   executeAgentFailover,
+  extractAccountIdentity,
   extractAgentFromSessionId,
   extractHttpStatusFromText,
   extractModelStats,
@@ -21428,6 +21933,7 @@ export {
   formatUsagePeriodLabelPtBr,
   formatUsageTokens,
   formatUsdPtBr,
+  getAccountSessionManager,
   getActiveAccountGroups,
   getActiveGroupsMap,
   getModelAccessMode,
@@ -21486,6 +21992,8 @@ export {
   renderSkeleton,
   renderSparkline,
   renderStatusBorder,
+  resetAccountSessionManager,
+  resolveAccountDisplayLabel,
   resolveBrandFromModelOrPlatform,
   resolveGroupKey,
   resolveHostUI,

@@ -254,6 +254,25 @@ import {
   type PlatformLogoKey,
   type DynamicSyncProviderSpec,
 } from "./services/account-groups";
+import {
+  OAUTH_TOKEN_URL,
+  PROACTIVE_REFRESH_MARGIN_SEC,
+  DEFAULT_TOKEN_LIFETIME_SEC,
+  SESSION_EXPIRED_MESSAGE,
+  DEFAULT_ACCOUNT_LABEL,
+  SESSION_FILE_PATHS,
+  readPrivateSessionFile,
+  writePrivateSessionData,
+  loadPersistedAccountToken,
+  extractAccountIdentity,
+  resolveAccountDisplayLabel,
+  createAccountSessionManager,
+  getAccountSessionManager,
+  resetAccountSessionManager,
+  type AccountSessionIdentity,
+  type AccountTokenResult,
+  type AccountSessionManager,
+} from "./services/account-session";
 export { inferCanonicalGroupForModel } from "./services/model-ranking";
 
 export {
@@ -459,6 +478,23 @@ export {
   type PlatformPresentation,
   type PlatformLogoKey,
   type DynamicSyncProviderSpec,
+  OAUTH_TOKEN_URL,
+  PROACTIVE_REFRESH_MARGIN_SEC,
+  DEFAULT_TOKEN_LIFETIME_SEC,
+  SESSION_EXPIRED_MESSAGE,
+  DEFAULT_ACCOUNT_LABEL,
+  SESSION_FILE_PATHS,
+  readPrivateSessionFile,
+  writePrivateSessionData,
+  loadPersistedAccountToken,
+  extractAccountIdentity,
+  resolveAccountDisplayLabel,
+  createAccountSessionManager,
+  getAccountSessionManager,
+  resetAccountSessionManager,
+  type AccountSessionIdentity,
+  type AccountTokenResult,
+  type AccountSessionManager,
 };
 
 export const GOOSE_MAX_MODELS_PER_GROUP = 40;
@@ -539,69 +575,7 @@ export function selectTopGooseModelsByGroup(params: {
   return out;
 }
 
-export const SESSION_FILE_PATHS = [
-  "~/.buzz/.nexusmind_auth_session.json",
-  "/Users/heltonfraga/.buzz/.nexusmind_auth_session.json",
-];
-
-export async function readPrivateSessionFile(ctx: any): Promise<{ path: string; data: any } | null> {
-  if (!ctx?.host?.readFile) return null;
-  for (const p of SESSION_FILE_PATHS) {
-    try {
-      const raw = await ctx.host.readFile(p);
-      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-      const data = JSON.parse(text);
-      if (data && typeof data === "object") {
-        return { path: p, data };
-      }
-    } catch {}
-  }
-  return null;
-}
-
-export async function writePrivateSessionData(ctx: any, sessionData: any): Promise<boolean> {
-  // C2: nunca persiste access_token/refresh_token em localStorage da WebView.
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.removeItem("nexusmind_mcp_token");
-      localStorage.removeItem("nexusmind_auth_session");
-    }
-  } catch {}
-  const serialized = JSON.stringify(sessionData, null, 2);
-  if (ctx?.host?.spawn) {
-    try {
-      const pyScript = `
-import os, json
-path = os.path.expanduser("~/.buzz/.nexusmind_auth_session.json")
-os.makedirs(os.path.dirname(path), exist_ok=True)
-content = ${JSON.stringify(serialized)}
-fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as f:
-    f.write(content)
-os.chmod(path, 0o600)
-`;
-      const proc = await ctx.host.spawn("python", { args: [pyScript] });
-      const code = await proc.exited;
-      if (code === 0) return true;
-    } catch {}
-  }
-  for (const p of SESSION_FILE_PATHS) {
-    try {
-      if ((ctx?.host as any)?.writeFile) {
-        await (ctx.host as any).writeFile(p, serialized);
-        return true;
-      }
-    } catch {}
-  }
-  return false;
-}
-
-export async function loadPersistedAccountToken(ctx: any): Promise<string | null> {
-  const sess = await readPrivateSessionFile(ctx);
-  if (!sess?.data) return null;
-  const tok = sess.data.access_token || sess.data.token || sess.data.token_data?.access_token;
-  return typeof tok === "string" && tok.trim().length > 0 ? tok.trim() : null;
-}
+// Sessão privada OAuth/MCP gerenciada em src/services/account-session.ts (T175)
 
 export const GOOSE_SECRETS_MERGE_PY = `
 def _parse_yaml_scalar(raw_val):
@@ -1262,6 +1236,7 @@ export function apply(ctx: Context) {
     const [dashboardState, setDashboardState] = React.useState<ResourceState<UserDashboardStatsDto>>(() =>
       createInitialResourceState<UserDashboardStatsDto>("/usage/dashboard/stats", "dashboard_stats")
     );
+    const [savedAccount, setSavedAccount] = React.useState<AccountSessionIdentity | null>(null);
     const profileData = profileState.data;
     const dashboardMetrics = dashboardState.data;
 
@@ -1594,23 +1569,26 @@ export function apply(ctx: Context) {
       }, 2500);
     };
 
-    // Telemetry & Dynamic Account Groups Loader (T145 + T158)
+    // Telemetry & Dynamic Account Groups Loader (T145 + T158 + T175 single-flight)
     const fetchTelemetry = async (tokenToUse: string) => {
       let activeToken = tokenToUse.trim();
       if (!activeToken || activeToken === "connected") return;
+      const sessionMgr = getAccountSessionManager(ctx);
       const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({} as Record<string, string>));
 
       const runFetch = async (tok: string) => {
         if (shouldUseMcp(tok)) {
+          // Usa o gerente único (single-flight + retry único em 401 interno ao MCP client)
           const mcp = createNexusMindMcpClient(ctx as any, {
-            getToken: () => tok,
+            getToken: async () => (await sessionMgr.getAccessToken()) || tok,
+            sessionManager: sessionMgr,
             userAgent: "BuzzDesktop/2.3",
           });
           const [profRes, dashRes, groupsRes] = await Promise.all([
             mcp.getProfile(),
             mcp.getDashboard(),
             loadAccountGroups(ctx as any, {
-              getToken: () => tok,
+              getToken: async () => (await sessionMgr.getAccessToken()) || tok,
               localKeys,
               preferMcp: true,
             }),
@@ -1635,20 +1613,27 @@ export function apply(ctx: Context) {
       try {
         let { profRes, dashRes, groupsRes } = await runFetch(activeToken);
 
-        const got401 =
-          profRes.error?.http_status === 401 ||
-          dashRes.error?.http_status === 401 ||
-          groupsRes.error?.http_status === 401;
-
-        if (got401) {
-          const renewed = await resolveLiveAccountToken(true).catch(() => null);
-          if (renewed && renewed !== activeToken) {
-            activeToken = renewed;
-            setMcpToken(renewed);
-            const retried = await runFetch(activeToken);
-            profRes = retried.profRes;
-            dashRes = retried.dashRes;
-            groupsRes = retried.groupsRes;
+        // Para token não-MCP (REST legado), mantém fallback de 1 retry via gerente único
+        if (!shouldUseMcp(activeToken)) {
+          const got401 =
+            profRes.error?.http_status === 401 ||
+            dashRes.error?.http_status === 401 ||
+            groupsRes.error?.http_status === 401;
+          if (got401) {
+            const renewed = await resolveLiveAccountToken(true).catch(() => null);
+            if (renewed && renewed !== activeToken) {
+              activeToken = renewed;
+              setMcpToken(renewed);
+              const retried = await runFetch(activeToken);
+              profRes = retried.profRes;
+              dashRes = retried.dashRes;
+              groupsRes = retried.groupsRes;
+            }
+          }
+        } else {
+          const latestTok = await sessionMgr.getAccessToken().catch(() => null);
+          if (latestTok && latestTok !== activeToken) {
+            setMcpToken(latestTok);
           }
         }
 
@@ -1657,6 +1642,27 @@ export function apply(ctx: Context) {
         setAccountGroupsState(groupsRes);
         if (Array.isArray(groupsRes.data) && groupsRes.data.length > 0) {
           setActiveAccountGroups(groupsRes.data);
+        }
+
+        // Persiste identidade da conta (username/email/id) na sessão para o rótulo do topo (T175)
+        if (profRes.status === "live" && profRes.data) {
+          const nextIdentity: AccountSessionIdentity = {
+            ...(typeof profRes.data.id === "number" ? { id: profRes.data.id } : {}),
+            ...(profRes.data.username ? { username: profRes.data.username } : {}),
+            ...(profRes.data.email ? { email: profRes.data.email } : {}),
+          };
+          if (nextIdentity.username || nextIdentity.email || nextIdentity.id !== undefined) {
+            setSavedAccount((prev) => ({ ...(prev || {}), ...nextIdentity }));
+            void sessionMgr.saveAccountIdentity(profRes.data).catch(() => {});
+          }
+        }
+
+        // Só exibe aviso de sessão expirada quando o gerente recebeu invalid_grant
+        if (sessionMgr.getState().expired) {
+          setStatusMessage({
+            type: "error",
+            text: SESSION_EXPIRED_MESSAGE,
+          });
         }
 
         // Persiste snapshot leve de telemetria SOMENTE quando ao vivo (nunca inventa número)
@@ -1692,22 +1698,37 @@ export function apply(ctx: Context) {
       }
     };
 
-    // Auto-load on mount + hidrata token de sessão 0600 (fora do localStorage)
+    // Auto-load on mount + hidrata token e identidade da sessão 0600 (T175 single-flight)
     React.useEffect(() => {
       if (!isConnected) return;
       if (models.length === 0) {
         handlePullModelsFromNexusMind();
       }
-      if (mcpToken && mcpToken !== "connected") {
-        fetchTelemetry(mcpToken);
-      } else {
-        loadPersistedAccountToken(ctx).then((tok) => {
-          if (tok) {
-            setMcpToken(tok);
-            fetchTelemetry(tok);
-          }
-        }).catch(() => {});
-      }
+      const sessionMgr = getAccountSessionManager(ctx);
+      let cancelled = false;
+      (async () => {
+        const acc = await sessionMgr.getSavedAccount().catch(() => null);
+        if (!cancelled && acc) {
+          setSavedAccount(acc);
+        }
+        const res = await sessionMgr.getAccessTokenResult().catch(() => null);
+        if (cancelled) return;
+        if (res?.account) {
+          setSavedAccount(res.account);
+        }
+        if (res?.expired) {
+          setStatusMessage({ type: "error", text: SESSION_EXPIRED_MESSAGE });
+          return;
+        }
+        const resolvedTok = res?.token || (mcpToken && mcpToken !== "connected" ? mcpToken : null);
+        if (resolvedTok) {
+          setMcpToken(resolvedTok);
+          fetchTelemetry(resolvedTok);
+        }
+      })().catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     }, [isConnected]);
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1743,12 +1764,10 @@ subprocess.run([sys.executable, script_path])
                     });
                   } else if (ev.type === "authorized" && ev.token) {
                     setMcpToken(ev.token);
-                    void writePrivateSessionData(ctx, {
-                      status: "authorized",
+                    // Preserva client_id e refresh_token gravados pelo mcp_auth.py (T175)
+                    void getAccountSessionManager(ctx).syncAuthorizedSession({
                       access_token: ev.token,
-                      token: ev.token,
                       source: "oauth_pkce",
-                      updated_at: Math.floor(Date.now() / 1000),
                     });
                     localStorage.setItem("nexusmind_connected", "true");
                     setIsConnected(true);
@@ -1768,18 +1787,16 @@ subprocess.run([sys.executable, script_path])
             setAuthInFlight(false);
             if (code === 0) {
               try {
-                if (ctx.host.readFile) {
-                  const content = await ctx.host.readFile("/Users/heltonfraga/.buzz/.nexusmind_auth_session.json");
-                  const text = typeof content === "string" ? content : new TextDecoder().decode(content);
-                  const sess = JSON.parse(text);
-                  const resolvedToken = sess.access_token || sess.token || sess.token_data?.access_token;
-                  if (resolvedToken) {
-                    setMcpToken(resolvedToken);
-                    try { localStorage.removeItem("nexusmind_mcp_token"); } catch {}
-                    localStorage.setItem("nexusmind_connected", "true");
-                    setIsConnected(true);
-                    fetchTelemetry(resolvedToken);
-                  }
+                const sessionMgr = getAccountSessionManager(ctx);
+                sessionMgr.reset();
+                const res = await sessionMgr.getAccessTokenResult();
+                if (res.account) setSavedAccount(res.account);
+                if (res.token) {
+                  setMcpToken(res.token);
+                  try { localStorage.removeItem("nexusmind_mcp_token"); } catch {}
+                  localStorage.setItem("nexusmind_connected", "true");
+                  setIsConnected(true);
+                  fetchTelemetry(res.token);
                 }
               } catch {}
             }
@@ -1832,12 +1849,9 @@ subprocess.run([sys.executable, script_path])
         return;
       }
       setMcpToken(key);
-      await writePrivateSessionData(ctx, {
-        status: "authorized",
+      await getAccountSessionManager(ctx).syncAuthorizedSession({
         access_token: key,
-        token: key,
         source: "manual_key",
-        updated_at: Math.floor(Date.now() / 1000),
       });
       localStorage.setItem("nexusmind_connected", "true");
       setIsConnected(true);
@@ -1852,7 +1866,9 @@ subprocess.run([sys.executable, script_path])
     };
 
     const handleDisconnect = () => {
+      resetAccountSessionManager(ctx);
       setMcpToken("");
+      setSavedAccount(null);
       setIsConnected(false);
       try {
         localStorage.setItem("nexusmind_connected", "false");
@@ -2583,7 +2599,7 @@ print("SYNC_SUCCESS", json.dumps(res))
               h(
                 "div",
                 { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                `${profileData?.username || profileData?.email || "Conta NexusMind"} · ${
+                `${resolveAccountDisplayLabel(profileData, savedAccount)} · ${
                   profileData && typeof profileData.balance === "number"
                     ? `$${profileData.balance.toFixed(2)}${profileState.status === "stale" ? ` (${formatResourceStatusLabel(profileState)})` : ""}`
                     : formatResourceStatusLabel(profileState)
@@ -2829,7 +2845,7 @@ print("SYNC_SUCCESS", json.dumps(res))
                 } catch {}
               };
 
-              const accountName = profileData?.username || profileData?.email || "Conta NexusMind";
+              const accountName = resolveAccountDisplayLabel(profileData, savedAccount);
 
               const shellActions = h(
                 "div",
@@ -3233,90 +3249,16 @@ print("SYNC_SUCCESS", json.dumps(res))
     return { status: res.status, body: res.body, json: parsed, latencyMs };
   };
 
-  const readSessionFile = () => readPrivateSessionFile(ctx);
-  const persistSessionData = (sessionData: any, _token: string) => writePrivateSessionData(ctx, sessionData);
-
-  const refreshOAuthSession = async (sessionData: any): Promise<string | null> => {
-    const clientId = sessionData?.client_id;
-    const refreshToken = sessionData?.token_data?.refresh_token || sessionData?.refresh_token;
-    if (!clientId || !refreshToken || !ctx?.host?.request) {
-      return null;
-    }
-
-    try {
-      const formBody = new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: refreshToken,
-        client_id: clientId,
-      }).toString();
-
-      const resp = await ctx.host.request({
-        url: "https://nexusmind.digital/api/v1/mcp/oauth/token",
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-          "User-Agent": "BuzzDesktop/NexusMindPlugin",
-        },
-        body: formBody,
-        timeoutMs: 15000,
-      });
-
-      if (resp.status >= 200 && resp.status < 300 && resp.body) {
-        const tokenInfo = JSON.parse(resp.body);
-        const newAccessToken = tokenInfo.access_token;
-        const newRefreshToken = tokenInfo.refresh_token || refreshToken;
-        const expiresIn = tokenInfo.expires_in || 600;
-
-        sessionData.access_token = newAccessToken;
-        if (!sessionData.token_data) sessionData.token_data = {};
-        sessionData.token_data.access_token = newAccessToken;
-        sessionData.token_data.refresh_token = newRefreshToken;
-        sessionData.token_data.expires_in = expiresIn;
-        sessionData.token_data.updated_at = Math.floor(Date.now() / 1000);
-        sessionData.status = "authorized";
-
-        await persistSessionData(sessionData, newAccessToken);
-        return newAccessToken;
-      }
-    } catch (err) {
-      console.warn("[NEXUSMIND] Falha ao renovar token OAuth:", err);
-    }
-    return null;
-  };
-
+  // T175: caminho único de token/refresh via account-session (remove refreshOAuthSession paralelo)
   const resolveLiveAccountToken = async (forceRefresh = false): Promise<string | null> => {
-    let sessionObj: any = null;
-    const sessResult = await readSessionFile();
-    if (sessResult) {
-      sessionObj = sessResult.data;
-    }
-
-    if (sessionObj) {
-      const now = Math.floor(Date.now() / 1000);
-      const updatedAt = sessionObj.token_data?.updated_at || sessionObj.started_at || 0;
-      const expiresIn = sessionObj.token_data?.expires_in || sessionObj.expires_in || 600;
-      const isNearExpiry = (now - updatedAt) >= (expiresIn - 60);
-
-      if (forceRefresh || isNearExpiry) {
-        const renewed = await refreshOAuthSession(sessionObj);
-        if (renewed) return renewed;
-      }
-
-      const tok = sessionObj.access_token || sessionObj.token || sessionObj.token_data?.access_token;
-      if (typeof tok === "string" && tok.trim().length > 0) {
-        return tok.trim();
-      }
-    }
-
     try {
       localStorage.removeItem("nexusmind_mcp_token");
     } catch {}
-
-    return null;
+    return getAccountSessionManager(ctx).getAccessToken({ force: forceRefresh });
   };
 
   const fetchLiveQuotaFromApi = async () => {
+    const sessionMgr = getAccountSessionManager(ctx);
     let token = await resolveLiveAccountToken(false);
     if (!token) {
       return {
@@ -3325,7 +3267,9 @@ print("SYNC_SUCCESS", json.dumps(res))
         balanceUsd: null,
         currency: "USD",
         accountHolder: null,
-        reason: "Nenhum token OAuth/MCP da conta encontrado em localStorage ou ~/.buzz/.nexusmind_auth_session.json",
+        reason: sessionMgr.getState().expired
+          ? SESSION_EXPIRED_MESSAGE
+          : "Nenhum token OAuth/MCP da conta encontrado em ~/.buzz/.nexusmind_auth_session.json",
       };
     }
 
@@ -3334,6 +3278,7 @@ print("SYNC_SUCCESS", json.dumps(res))
       const res = shouldUseMcp(tok)
         ? await createNexusMindMcpClient(ctx as any, {
             getToken: () => tok,
+            sessionManager: sessionMgr,
             storage: null,
             userAgent: "BuzzDesktop/NexusMindPlugin",
           }).getProfile()
@@ -3368,8 +3313,9 @@ print("SYNC_SUCCESS", json.dumps(res))
 
     let result: any = await queryQuota(token);
 
-    // Se falhou com 401 ou token inválido, tenta auto-renovação silenciosa via refresh_token
-    if (!result || result.httpStatus === 401) {
+    // Para MCP, o próprio client já faz 1 refresh single-flight + 1 retry em 401;
+    // para REST legado, mantém 1 tentativa de renovação via gerente único.
+    if (!shouldUseMcp(token) && (!result || result.httpStatus === 401)) {
       const renewedToken = await resolveLiveAccountToken(true);
       if (renewedToken && renewedToken !== token) {
         token = renewedToken;

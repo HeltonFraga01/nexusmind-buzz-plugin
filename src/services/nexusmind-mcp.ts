@@ -36,6 +36,7 @@ import {
 import { aggregateUsageByAgent, type UsageByAgentReport, type UsageLogEntry } from "./usage-by-agent";
 import { getRouterMetrics, type RouterTelemetryEvent } from "./local-router";
 import { loadSavedQualityBench, type QualityProbeResult } from "./quality-bench";
+import { getAccountSessionManager, type AccountSessionManager } from "./account-session";
 
 export type HostRequestContext = {
   host?: {
@@ -57,6 +58,8 @@ export const MCP_MAX_PAGE_SIZE = 100;
 export interface NexusMindMcpClientOptions {
   mcpUrl?: string;
   getToken: () => string | null | undefined | Promise<string | null | undefined>;
+  refreshToken?: (failedToken?: string) => Promise<string | null | undefined>;
+  sessionManager?: AccountSessionManager;
   storage?: KeyValueStorage | null;
   timeoutMs?: number;
   userAgent?: string;
@@ -519,15 +522,27 @@ export function createNexusMindMcpClient(
   const timeoutMs = options.timeoutMs ?? 15000;
   const userAgent = options.userAgent ?? "BuzzDesktop/2.3";
   const nowFn = options.now ?? (() => Date.now());
+  const sessionManager = options.sessionManager ?? getAccountSessionManager(ctx);
   let rpcCounter = 1;
 
   const resolveToken = async (): Promise<string> => {
     const tok = await options.getToken();
-    return typeof tok === "string" ? tok.trim() : "";
+    if (typeof tok === "string" && tok.trim().length > 0) {
+      return tok.trim();
+    }
+    if (ctx?.host?.readFile) {
+      const fromSession = await sessionManager.getAccessToken().catch(() => null);
+      if (typeof fromSession === "string" && fromSession.trim().length > 0) {
+        return fromSession.trim();
+      }
+    }
+    return "";
   };
 
   /**
    * Invoca uma ferramenta MCP via JSON-RPC 2.0 `tools/call` retornando ResourceState<T> honesto.
+   * Em HTTP 401 (ou erro JSON-RPC de token inválido), executa 1 renovação single-flight
+   * via `account-session` e 1 única tentativa de retry.
    */
   async function callTool<T>(
     toolName: string,
@@ -571,18 +586,13 @@ export function createNexusMindMcpClient(
       return failOrStale(null, "ctx.host.request indisponível neste runtime");
     }
 
-    const token = await resolveToken();
-    if (!token) {
-      return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
-    }
-
-    try {
+    const sendRpcRequest = async (bearerToken: string) => {
       const rpcId = rpcCounter++;
-      const res = await ctx.host.request({
+      return ctx.host.request({
         url: mcpUrl,
         method: "POST",
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${bearerToken}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           "User-Agent": userAgent,
@@ -598,6 +608,57 @@ export function createNexusMindMcpClient(
         }),
         timeoutMs,
       });
+    };
+
+    let token = await resolveToken();
+    if (!token) {
+      return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+    }
+
+    try {
+      let didRefreshRetry = false;
+      let res = await sendRpcRequest(token);
+
+      const isResUnauthorized = (r: HostRequestResponse): boolean => {
+        if (r.status === 401) return true;
+        if (r.status >= 200 && r.status < 300) {
+          const p = parseMcpToolResponse<any>(r.body);
+          if (!p.ok && p.isUnauthorized) return true;
+        }
+        return false;
+      };
+
+      if (isResUnauthorized(res) && !didRefreshRetry) {
+        didRefreshRetry = true;
+        if (options.refreshToken) {
+          const renewed = await options.refreshToken(token).catch(() => null);
+          if (typeof renewed === "string" && renewed.trim().length > 0 && renewed.trim() !== token) {
+            token = renewed.trim();
+            res = await sendRpcRequest(token);
+          } else {
+            return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+          }
+        } else {
+          const refreshRes = await sessionManager
+            .getAccessTokenResult({ force: true, failedToken: token })
+            .catch(() => null);
+          if (refreshRes?.expired) {
+            return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+          }
+          if (refreshRes?.transientError) {
+            return failOrStale(
+              refreshRes.httpStatus,
+              refreshRes.error || "Falha temporária ao renovar sessão"
+            );
+          }
+          if (refreshRes?.token && refreshRes.token !== token) {
+            token = refreshRes.token;
+            res = await sendRpcRequest(token);
+          } else {
+            return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
+          }
+        }
+      }
 
       if (res.status === 401) {
         return failOrStale(401, MCP_SESSION_EXPIRED_MESSAGE);
@@ -655,8 +716,8 @@ export function createNexusMindMcpClient(
     callTool,
 
     /** 1. user_get_profile (saldo e dados da conta) */
-    getProfile: (opts?: { bypassCache?: boolean }): Promise<ResourceState<UserProfileDto>> =>
-      callTool<UserProfileDto>("user_get_profile", {}, {
+    getProfile: async (opts?: { bypassCache?: boolean }): Promise<ResourceState<UserProfileDto>> => {
+      const profileRes = await callTool<UserProfileDto>("user_get_profile", {}, {
         cacheKey: "user_profile",
         bypassCache: opts?.bypassCache,
         transform: (raw) => {
@@ -672,7 +733,12 @@ export function createNexusMindMcpClient(
             concurrency: typeof u.concurrency === "number" ? u.concurrency : undefined,
           };
         },
-      }),
+      });
+      if (profileRes.status === "live" && profileRes.data) {
+        void sessionManager.saveAccountIdentity(profileRes.data).catch(() => {});
+      }
+      return profileRes;
+    },
 
     /** 2. user_get_dashboard (totais de hoje e acumulados) */
     getDashboard: (opts?: { bypassCache?: boolean }): Promise<ResourceState<UserDashboardStatsDto>> =>
