@@ -6513,42 +6513,57 @@ function createLocalRouterTabComponent(ctx) {
     );
   };
 }
+const SEMANTIC_HEX_ALLOWLIST = Object.freeze({
+  ok: "#3dd68c",
+  warn: "#fbbf24",
+  danger: "#f87171",
+  info: "#60a5fa"
+});
 const NEXUSMIND_THEME_CSS = `
 [data-nexusmind-root="true"] {
-  --nm-bg: var(--bg-app, var(--surface-base, #101010));
-  --nm-fg: var(--text-primary, var(--text-standard, #f3f4f6));
-  --nm-fg-secondary: var(--text-secondary, var(--text-subtle, #c7c7c7));
-  --nm-muted: var(--text-tertiary, var(--text-metadata, #9ca3af));
-  --nm-card: var(--bg-panel, var(--surface-panel, #18181b));
-  --nm-surface: var(--affordance-subtle, var(--surface-inset, #202024));
-  --nm-surface-hover: var(--affordance-subtle-hover, #2a2a30);
-  --nm-inset: var(--surface-inset, var(--bg-app, #121215));
-  --nm-selected: var(--affordance-selected, #2c2c32);
-  --nm-border: var(--border-primary, var(--border-standard, rgba(255, 255, 255, 0.09)));
-  --nm-border-strong: var(--border-prominent, var(--border-control, rgba(255, 255, 255, 0.16)));
+  /* Superfícies & texto 100% herdados do Buzz Desktop (sem hex fixos) */
+  --nm-bg: var(--bg-app, var(--surface-base, Canvas));
+  --nm-fg: var(--text-primary, var(--text-standard, CanvasText));
+  --nm-fg-secondary: var(--text-secondary, var(--text-subtle, color-mix(in srgb, currentColor 76%, transparent)));
+  --nm-muted: var(--text-tertiary, var(--text-metadata, color-mix(in srgb, currentColor 54%, transparent)));
+  --nm-card: var(--bg-panel, var(--surface-panel, var(--nm-bg)));
+  --nm-surface: var(--affordance-subtle, var(--surface-inset, color-mix(in srgb, currentColor 6%, transparent)));
+  --nm-surface-hover: var(--affordance-subtle-hover, color-mix(in srgb, currentColor 10%, transparent));
+  --nm-inset: var(--surface-inset, var(--bg-app, color-mix(in srgb, currentColor 4%, transparent)));
+  --nm-selected: var(--affordance-selected, color-mix(in srgb, currentColor 12%, transparent));
+  --nm-border: var(--border-primary, var(--border-standard, color-mix(in srgb, currentColor 12%, transparent)));
+  --nm-border-strong: var(--border-prominent, var(--border-control, color-mix(in srgb, currentColor 22%, transparent)));
 
   /* Acento 100% herdado do Buzz Desktop (Bee, Citrus, Cobalt, Iris, Magenta, Mono) */
-  --nm-primary: var(--affordance-accent-prominent, var(--accent-9, #3dd68c));
+  --nm-primary: var(--affordance-accent-prominent, var(--accent-9, AccentColor));
   --nm-primary-hover: var(--affordance-accent-prominent-hover, var(--accent-10, var(--nm-primary)));
   --nm-primary-pressed: var(--affordance-accent-prominent-pressed, var(--accent-pressed, var(--nm-primary)));
-  --nm-primary-fg: var(--text-on-accent, var(--accent-contrast, #08120c));
+  --nm-primary-fg: var(--text-on-accent, var(--accent-contrast, Canvas));
   --nm-primary-soft: var(--accent-3, color-mix(in srgb, var(--nm-primary) 14%, transparent));
   --nm-primary-border: var(--accent-7, color-mix(in srgb, var(--nm-primary) 42%, transparent));
   --nm-primary-text: var(--accent-link, var(--accent-11, var(--nm-primary)));
 
-  /* Semânticos */
-  --nm-ok: var(--green-11, #3dd68c);
-  --nm-ok-soft: var(--green-3, rgba(61, 214, 140, 0.13));
-  --nm-ok-border: var(--green-7, rgba(61, 214, 140, 0.35));
-  --nm-warn: var(--amber-11, #fbbf24);
-  --nm-warn-soft: var(--amber-3, rgba(245, 158, 11, 0.13));
-  --nm-warn-border: var(--amber-7, rgba(245, 158, 11, 0.38));
-  --nm-danger: var(--red-11, #f87171);
-  --nm-danger-soft: var(--red-3, rgba(239, 68, 68, 0.14));
-  --nm-danger-border: var(--red-7, rgba(239, 68, 68, 0.42));
-  --nm-info: var(--blue-11, #60a5fa);
-  --nm-info-soft: var(--blue-3, rgba(56, 189, 248, 0.13));
-  --nm-info-border: var(--blue-7, rgba(56, 189, 248, 0.35));
+  /* Estados semânticos (únicas cores hex fixas permitidas como fallback) */
+  --nm-ok: var(--green-11, ${SEMANTIC_HEX_ALLOWLIST.ok});
+  --nm-ok-soft: var(--green-3, color-mix(in srgb, var(--nm-ok) 14%, transparent));
+  --nm-ok-border: var(--green-7, color-mix(in srgb, var(--nm-ok) 38%, transparent));
+  --nm-warn: var(--amber-11, ${SEMANTIC_HEX_ALLOWLIST.warn});
+  --nm-warn-soft: var(--amber-3, color-mix(in srgb, var(--nm-warn) 14%, transparent));
+  --nm-warn-border: var(--amber-7, color-mix(in srgb, var(--nm-warn) 38%, transparent));
+  --nm-danger: var(--red-11, ${SEMANTIC_HEX_ALLOWLIST.danger});
+  --nm-danger-soft: var(--red-3, color-mix(in srgb, var(--nm-danger) 14%, transparent));
+  --nm-danger-border: var(--red-7, color-mix(in srgb, var(--nm-danger) 42%, transparent));
+  --nm-info: var(--blue-11, ${SEMANTIC_HEX_ALLOWLIST.info});
+  --nm-info-soft: var(--blue-3, color-mix(in srgb, var(--nm-info) 14%, transparent));
+  --nm-info-border: var(--blue-7, color-mix(in srgb, var(--nm-info) 38%, transparent));
+
+  /* Geometria & espaçamento nativos do Buzz 1.0.14 */
+  --nm-panel-inset: var(--space-panel-inset, 16px);
+  --nm-space-2: var(--space-2, 8px);
+  --nm-gutter: 12px;
+  --nm-radius-card: 16px;
+  --nm-radius-control: 10px;
+  --nm-radius-pill: 9999px;
 
   --nm-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
@@ -6572,10 +6587,12 @@ const NEXUSMIND_THEME_CSS = `
   font-size: inherit;
 }
 
+/* ── Workspace & AppShell ────────────────────────────────────────────────── */
 .nm-workspace {
   width: 100%;
   height: 100%;
   min-height: 100%;
+  min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -6585,20 +6602,91 @@ const NEXUSMIND_THEME_CSS = `
 .nm-container {
   width: 100%;
   max-width: 1180px;
+  min-width: 0;
   margin: 0 auto;
-  padding: 20px 26px 48px;
+  padding: var(--nm-panel-inset) var(--nm-panel-inset) 40px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: var(--nm-gutter);
 }
 
+.nm-shell {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-gutter);
+}
+
+.nm-shell-header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-space-2);
+  padding-bottom: var(--nm-gutter);
+  border-bottom: 1px solid var(--nm-border);
+}
+
+.nm-shell-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nm-gutter);
+  min-width: 0;
+}
+
+.nm-shell-title-group {
+  display: flex;
+  align-items: center;
+  gap: var(--nm-space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.nm-shell-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--nm-fg);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.nm-shell-nav-wrap {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.nm-shell-nav-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.nm-shell-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--nm-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nm-shell-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-gutter);
+  min-width: 0;
+}
+
+/* Compatibilidade com cabeçalho anterior */
 .nm-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  padding-bottom: 14px;
+  gap: var(--nm-gutter);
+  padding-bottom: var(--nm-gutter);
   border-bottom: 1px solid var(--nm-border);
 }
 
@@ -6615,73 +6703,422 @@ const NEXUSMIND_THEME_CSS = `
   flex-shrink: 0;
 }
 
+/* ── Cards nativos (ui-card + 16px radius) ───────────────────────────────── */
+.ui-card,
 .nm-card {
   background: var(--nm-card);
   border: 1px solid var(--nm-border);
-  border-radius: 12px;
+  border-radius: var(--nm-radius-card);
   overflow: hidden;
+  min-width: 0;
 }
 
+.ui-card-pad,
 .nm-card-pad {
   background: var(--nm-card);
   border: 1px solid var(--nm-border);
-  border-radius: 12px;
-  padding: 14px 16px;
+  border-radius: var(--nm-radius-card);
+  padding: var(--nm-panel-inset);
+  min-width: 0;
 }
 
 .nm-surface {
   background: var(--nm-surface);
   border: 1px solid var(--nm-border);
-  border-radius: 9px;
+  border-radius: var(--nm-radius-control);
 }
 
+/* ── Grid & KpiTile ──────────────────────────────────────────────────────── */
 .nm-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--nm-gutter);
 }
 
-.nm-kpi-card {
+.nm-kpi-card,
+.nm-kpi-tile {
   background: var(--nm-card);
   border: 1px solid var(--nm-border);
-  border-radius: 10px;
-  padding: 11px 14px;
+  border-radius: var(--nm-radius-card);
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--nm-space-2);
+  min-width: 0;
   transition: border-color 0.14s ease;
 }
 
-.nm-kpi-card:hover {
+.nm-kpi-card:hover,
+.nm-kpi-tile:hover {
   border-color: var(--nm-border-strong);
 }
 
+.nm-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nm-space-2);
+  min-width: 0;
+}
+
 .nm-kpi-label {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--nm-muted);
 }
 
+.nm-kpi-val-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nm-space-2);
+  flex-wrap: wrap;
+}
+
 .nm-kpi-val {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--nm-fg);
+  line-height: 1.15;
 }
 
+.nm-kpi-delta {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: var(--nm-radius-pill);
+  border: 1px solid var(--nm-border);
+  background: var(--nm-surface);
+  color: var(--nm-fg-secondary);
+}
+
+.nm-kpi-delta[data-tone="ok"] {
+  background: var(--nm-ok-soft);
+  border-color: var(--nm-ok-border);
+  color: var(--nm-ok);
+}
+
+.nm-kpi-delta[data-tone="warn"] {
+  background: var(--nm-warn-soft);
+  border-color: var(--nm-warn-border);
+  color: var(--nm-warn);
+}
+
+.nm-kpi-delta[data-tone="danger"] {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+  color: var(--nm-danger);
+}
+
+.nm-kpi-delta[data-tone="info"] {
+  background: var(--nm-info-soft);
+  border-color: var(--nm-info-border);
+  color: var(--nm-info);
+}
+
+.nm-kpi-sub {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── StatusBorder (borda LED sutil inspirada no Hermes) ──────────────────── */
+.nm-status-border {
+  position: relative;
+  border-radius: var(--nm-radius-card);
+  border: 1px solid var(--nm-border);
+  border-left-width: 3px;
+  background: var(--nm-card);
+  min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.nm-status-border[data-status="ok"] {
+  border-left-color: var(--nm-ok);
+}
+
+.nm-status-border[data-status="degraded"] {
+  border-left-color: var(--nm-warn);
+}
+
+.nm-status-border[data-status="failover"] {
+  border-left-color: var(--nm-danger);
+}
+
+.nm-status-border[data-status="idle"] {
+  border-left-color: var(--nm-border-strong);
+}
+
+.nm-status-border[data-pulse="true"][data-status="failover"] {
+  box-shadow: inset 3px 0 10px -4px var(--nm-danger-soft);
+}
+
+/* ── DataAge (fonte + idade + estado live/stale/error) ───────────────────── */
+.nm-data-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nm-data-age-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--nm-radius-pill);
+  flex-shrink: 0;
+  background: var(--nm-muted);
+}
+
+.nm-data-age[data-state="live"] .nm-data-age-dot {
+  background: var(--nm-ok);
+}
+
+.nm-data-age[data-state="stale"] .nm-data-age-dot {
+  background: var(--nm-warn);
+}
+
+.nm-data-age[data-state="error"] .nm-data-age-dot {
+  background: var(--nm-danger);
+}
+
+.nm-data-age-state {
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.nm-data-age[data-state="live"] .nm-data-age-state {
+  color: var(--nm-ok);
+}
+
+.nm-data-age[data-state="stale"] .nm-data-age-state {
+  color: var(--nm-warn);
+}
+
+.nm-data-age[data-state="error"] .nm-data-age-state {
+  color: var(--nm-danger);
+}
+
+/* ── MetricChip (latência / sucesso / custo) ─────────────────────────────── */
+.nm-metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--nm-radius-pill);
+  border: 1px solid var(--nm-border);
+  background: var(--nm-surface);
+  color: var(--nm-fg-secondary);
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.nm-metric-chip-label {
+  color: var(--nm-muted);
+  font-weight: 500;
+}
+
+.nm-metric-chip-val {
+  font-family: var(--nm-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
+.nm-metric-chip[data-tone="ok"] {
+  background: var(--nm-ok-soft);
+  border-color: var(--nm-ok-border);
+}
+
+.nm-metric-chip[data-tone="ok"] .nm-metric-chip-val {
+  color: var(--nm-ok);
+}
+
+.nm-metric-chip[data-tone="warn"] {
+  background: var(--nm-warn-soft);
+  border-color: var(--nm-warn-border);
+}
+
+.nm-metric-chip[data-tone="warn"] .nm-metric-chip-val {
+  color: var(--nm-warn);
+}
+
+.nm-metric-chip[data-tone="danger"] {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+}
+
+.nm-metric-chip[data-tone="danger"] .nm-metric-chip-val {
+  color: var(--nm-danger);
+}
+
+.nm-metric-chip[data-tone="info"] {
+  background: var(--nm-info-soft);
+  border-color: var(--nm-info-border);
+}
+
+.nm-metric-chip[data-tone="info"] .nm-metric-chip-val {
+  color: var(--nm-info);
+}
+
+.nm-metric-chip[data-tone="accent"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+}
+
+.nm-metric-chip[data-tone="accent"] .nm-metric-chip-val {
+  color: var(--nm-primary-text);
+}
+
+/* ── Gráficos SVG puros (Sparkline, AreaChart, BarList) ──────────────────── */
+.nm-sparkline {
+  display: block;
+  overflow: visible;
+}
+
+.nm-area-chart {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--nm-space-2);
+  min-width: 0;
+}
+
+.nm-area-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.nm-area-chart-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nm-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.nm-bar-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nm-bar-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--nm-space-2);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.nm-bar-list-label {
+  color: var(--nm-fg);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nm-bar-list-val {
+  color: var(--nm-fg-secondary);
+  font-family: var(--nm-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+/* ── EmptyState & Skeleton ───────────────────────────────────────────────── */
+.nm-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: var(--nm-space-2);
+  padding: 28px 20px;
+  border-radius: var(--nm-radius-card);
+  border: 1px dashed var(--nm-border-strong);
+  background: var(--nm-inset);
+}
+
+.nm-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--nm-radius-control);
+  background: var(--nm-surface);
+  border: 1px solid var(--nm-border);
+  color: var(--nm-muted);
+}
+
+.nm-empty-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
+.nm-empty-desc {
+  margin: 0;
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--nm-muted);
+}
+
+@keyframes nm-shimmer {
+  0% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+  100% { opacity: 0.45; }
+}
+
+.nm-skeleton {
+  display: block;
+  background: var(--nm-surface);
+  border-radius: 8px;
+  animation: nm-shimmer 1.4s ease-in-out infinite;
+}
+
+/* ── Controles & Tabelas ─────────────────────────────────────────────────── */
 .nm-bar-track {
-  height: 4px;
-  border-radius: 9999px;
+  height: 5px;
+  border-radius: var(--nm-radius-pill);
   background: var(--nm-surface);
   overflow: hidden;
 }
 
 .nm-bar-fill {
   height: 100%;
-  border-radius: 9999px;
+  border-radius: var(--nm-radius-pill);
   background: var(--nm-primary);
   transition: width 0.25s ease;
 }
@@ -6691,20 +7128,22 @@ const NEXUSMIND_THEME_CSS = `
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
+  border-radius: var(--nm-radius-control);
   border: 1px solid var(--nm-border);
   background: var(--nm-card);
+  max-width: 100%;
 }
 
 .nm-seg-btn {
   padding: 5px 11px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--nm-muted);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
@@ -6788,7 +7227,7 @@ const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-input, .nm-select {
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--nm-inset);
   border: 1px solid var(--nm-border);
   color: var(--nm-fg);
@@ -6807,10 +7246,11 @@ const NEXUSMIND_THEME_CSS = `
   align-items: center;
   gap: 5px;
   padding: 2px 7px;
-  border-radius: 9999px;
+  border-radius: var(--nm-radius-pill);
   font-size: 10.5px;
   font-weight: 600;
   font-family: var(--nm-font-mono);
+  font-variant-numeric: tabular-nums;
   border: 1px solid var(--nm-border);
   background: var(--nm-surface);
   color: var(--nm-fg-secondary);
@@ -6869,6 +7309,7 @@ const NEXUSMIND_THEME_CSS = `
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .nm-table th {
@@ -6946,9 +7387,901 @@ const NEXUSMIND_THEME_CSS = `
   font-weight: 600;
 }
 
+/* ── Dev Showcase (Vitrine) ──────────────────────────────────────────────── */
+.nm-showcase-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--nm-gutter);
+  padding: 12px 16px;
+  border-radius: var(--nm-radius-card);
+  border: 1px solid var(--nm-warn-border);
+  background: var(--nm-warn-soft);
+  color: var(--nm-fg);
+  font-size: 12px;
+}
+
+.nm-showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--nm-gutter);
+}
+
 .nm-mono { font-family: var(--nm-font-mono); }
 .nm-num { font-variant-numeric: tabular-nums; }
+
+/* ── Responsividade até 360px com scroll interno ─────────────────────────── */
+@media (max-width: 640px) {
+  .nm-container {
+    padding: 12px 12px 32px;
+  }
+  .nm-shell-header-row {
+    align-items: flex-start;
+  }
+  .nm-kpi-grid,
+  .nm-showcase-grid {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .nm-container {
+    padding: 10px 10px 28px;
+    gap: 10px;
+  }
+  .nm-kpi-grid,
+  .nm-showcase-grid {
+    grid-template-columns: 1fr;
+  }
+  .nm-kpi-val {
+    font-size: 18px;
+  }
+  .nm-seg-btn {
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+}
 `;
+const HOST_UI_AUDIT = Object.freeze({
+  packageVersion: "0.0.0-preview.1-89e2d15",
+  contextUiServiceDeclared: false,
+  existsInBuzzAuthorDesignSystem: [
+    "AlertDialog",
+    "Avatar",
+    "AvatarStack",
+    "Button",
+    "Checkbox",
+    "Dialog",
+    "EmptyState",
+    "Field",
+    "Header",
+    "IconButton",
+    "InlineChip",
+    "Input",
+    "Menu",
+    "ModalWindowDrag",
+    "NavigationItem",
+    "PanelHeader",
+    "PanelHeaderLabel",
+    "Popover",
+    "PreferenceRow",
+    "PreviewCard",
+    "RadioGroup",
+    "ScrollEdgeMaterial",
+    "Select",
+    "ShimmerText",
+    "TabDragFeedback",
+    "Tabs",
+    "Textarea",
+    "Toast",
+    "Tooltip",
+    "TypingDots",
+    "ThinkingBadge"
+  ],
+  missingFromBuzzAuthorTypes: [
+    "ctx.ui (Cordis Context service)",
+    "Accordion",
+    "SearchField",
+    "Switch",
+    "SwitchPreferenceRow",
+    "SplitButton",
+    "Badge",
+    "CountBadge",
+    "ValueChip",
+    "KeyboardShortcut",
+    "SettingsGroup",
+    "SettingsGroupExpand",
+    "LoadingRegion",
+    "MessageListRow",
+    "IdentityRow",
+    "RelativeTime (React component; only relativeTimestamp helper exists)"
+  ]
+});
+function resolveHostUI(ctx) {
+  var _a;
+  if (!ctx || typeof ctx !== "object") return null;
+  try {
+    const reflected = typeof ((_a = ctx.reflect) == null ? void 0 : _a.get) === "function" ? ctx.reflect.get("ui") : null;
+    if (reflected && typeof reflected === "object") {
+      return reflected;
+    }
+  } catch {
+  }
+  if (ctx.ui && typeof ctx.ui === "object") {
+    return ctx.ui;
+  }
+  return null;
+}
+function getAvailableHostUINames(hostUI) {
+  if (!hostUI) return [];
+  return Object.keys(hostUI).filter((k) => typeof hostUI[k] === "function");
+}
+function renderAppShell(React, props) {
+  var _a, _b;
+  const h = React.createElement;
+  const HostPanelHeader = (_a = props.hostUI) == null ? void 0 : _a.PanelHeader;
+  const HostTabs = (_b = props.hostUI) == null ? void 0 : _b.Tabs;
+  const tabVariant = props.tabVariant ?? "segmented";
+  const tabsItems = props.tabs.map((t) => ({
+    value: t.id,
+    label: t.label,
+    disabled: t.disabled
+  }));
+  const navigationNode = typeof HostTabs === "function" ? h(HostTabs, {
+    value: props.activeTab,
+    items: tabsItems,
+    label: props.navLabel ?? props.title,
+    onValueChange: props.onTabChange,
+    variant: tabVariant
+  }) : h(
+    "div",
+    {
+      className: "nm-segmented",
+      role: "tablist",
+      "aria-label": props.navLabel ?? props.title,
+      "data-variant": tabVariant
+    },
+    props.tabs.map((tab) => {
+      const active = props.activeTab === tab.id;
+      return h(
+        "button",
+        {
+          key: tab.id,
+          type: "button",
+          role: "tab",
+          "aria-selected": active ? "true" : "false",
+          className: "nm-seg-btn",
+          "data-active": active ? "true" : "false",
+          disabled: Boolean(tab.disabled),
+          onClick: () => props.onTabChange(tab.id)
+        },
+        tab.label
+      );
+    })
+  );
+  const titleNode = props.statusBadge ? h(
+    "span",
+    { className: "nm-shell-title-group" },
+    h("span", { className: "nm-shell-title" }, props.title),
+    props.statusBadge
+  ) : props.title;
+  const headerNode = typeof HostPanelHeader === "function" ? h(HostPanelHeader, {
+    title: titleNode,
+    icon: props.icon,
+    navigation: navigationNode,
+    actions: props.actions,
+    variant: props.headerVariant ?? "default"
+  }) : h(
+    "header",
+    { className: "nm-shell-header", "data-shell-mode": "fallback" },
+    h(
+      "div",
+      { className: "nm-shell-header-row" },
+      h(
+        "div",
+        { className: "nm-shell-title-group" },
+        props.icon ? h("span", { className: "nm-brand-icon" }, props.icon) : null,
+        h("h1", { className: "nm-shell-title" }, props.title),
+        props.statusBadge ?? null,
+        h("div", { className: "nm-shell-nav-wrap" }, navigationNode)
+      ),
+      props.actions ? h("div", { className: "nm-shell-actions" }, props.actions) : null
+    )
+  );
+  return h(
+    "div",
+    {
+      className: "nm-shell",
+      "data-host-ui-header": typeof HostPanelHeader === "function" ? "true" : "false",
+      "data-host-ui-tabs": typeof HostTabs === "function" ? "true" : "false"
+    },
+    headerNode,
+    props.banner ?? null,
+    h("div", { className: "nm-shell-body" }, props.children)
+  );
+}
+const STATE_LABELS = {
+  live: "ao vivo",
+  stale: "desatualizado",
+  error: "erro"
+};
+function toEpochMs(value) {
+  if (value === null || value === void 0) return null;
+  if (value instanceof Date) {
+    const t = value.getTime();
+    return Number.isFinite(t) ? t : null;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return value < 1e12 ? value * 1e3 : value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+function formatRelativeAge(updatedAt, nowMs = Date.now()) {
+  const ts = toEpochMs(updatedAt);
+  if (ts === null) return "sem leitura";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1e3));
+  if (diffSec < 5) return "agora";
+  if (diffSec < 60) return `há ${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `há ${diffHour}h`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `há ${diffDay}d`;
+}
+function renderDataAge(React, props) {
+  var _a;
+  const h = React.createElement;
+  const state = props.state ?? "live";
+  const tsMs = toEpochMs(props.updatedAt);
+  const HostRelativeTime = (_a = props.hostUI) == null ? void 0 : _a.RelativeTime;
+  let ageNode;
+  if (typeof HostRelativeTime === "function" && tsMs !== null) {
+    ageNode = h(HostRelativeTime, { timestamp: tsMs });
+  } else {
+    ageNode = props.label ?? formatRelativeAge(props.updatedAt, props.nowMs);
+  }
+  return h(
+    "span",
+    {
+      className: "nm-data-age",
+      "data-state": state,
+      "data-source": props.source,
+      title: `${props.source} · ${STATE_LABELS[state]}`
+    },
+    h("span", { className: "nm-data-age-dot", "aria-hidden": "true" }),
+    h("span", { className: "nm-data-age-state" }, STATE_LABELS[state]),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", null, props.source),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", { className: "nm-num" }, ageNode)
+  );
+}
+function renderStatusBorder(React, props) {
+  const h = React.createElement;
+  return h(
+    "div",
+    {
+      className: "nm-status-border",
+      "data-status": props.status,
+      "data-pulse": props.pulse ? "true" : "false",
+      role: props.ariaLabel ? "region" : void 0,
+      "aria-label": props.ariaLabel,
+      style: props.padding ? { padding: props.padding } : void 0
+    },
+    props.children
+  );
+}
+function renderMetricChip(React, props) {
+  const h = React.createElement;
+  const kind = props.kind ?? "custom";
+  const tone = props.tone ?? "neutral";
+  return h(
+    "span",
+    {
+      className: "nm-metric-chip",
+      "data-kind": kind,
+      "data-tone": tone,
+      title: props.title ?? `${props.label}: ${props.value}`
+    },
+    h("span", { className: "nm-metric-chip-label" }, props.label),
+    h("span", { className: "nm-metric-chip-val" }, props.value)
+  );
+}
+function toneToStrokeVar(tone = "accent") {
+  switch (tone) {
+    case "ok":
+      return "var(--nm-ok)";
+    case "warn":
+      return "var(--nm-warn)";
+    case "danger":
+      return "var(--nm-danger)";
+    case "info":
+      return "var(--nm-info)";
+    default:
+      return "var(--nm-primary)";
+  }
+}
+function renderSparkline(React, props) {
+  const h = React.createElement;
+  const width = Math.max(40, props.width ?? 112);
+  const height = Math.max(16, props.height ?? 28);
+  const pad = 2;
+  const clean = (props.values || []).filter((v) => typeof v === "number" && Number.isFinite(v));
+  const stroke = toneToStrokeVar(props.tone);
+  if (clean.length === 0) {
+    return h(
+      "svg",
+      {
+        className: "nm-sparkline",
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: "img",
+        "aria-label": props.ariaLabel ?? "Sem dados"
+      },
+      h("line", {
+        x1: pad,
+        y1: height / 2,
+        x2: width - pad,
+        y2: height / 2,
+        stroke: "var(--nm-border-strong)",
+        strokeWidth: 1.25,
+        strokeDasharray: "3 3"
+      })
+    );
+  }
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
+  const span = max - min || 1;
+  const innerW = width - pad * 2;
+  const innerH = height - pad * 2;
+  const coords = clean.map((v, i) => {
+    const x = clean.length === 1 ? width / 2 : pad + i / (clean.length - 1) * innerW;
+    const y = pad + (1 - (v - min) / span) * innerH;
+    return [Number(x.toFixed(2)), Number(y.toFixed(2))];
+  });
+  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  const last = coords[coords.length - 1];
+  const first = coords[0];
+  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - pad} L${first[0]} ${height - pad} Z` : "";
+  return h(
+    "svg",
+    {
+      className: "nm-sparkline",
+      viewBox: `0 0 ${width} ${height}`,
+      width,
+      height,
+      role: "img",
+      "aria-label": props.ariaLabel ?? "Tendência"
+    },
+    areaPath && h("path", {
+      d: areaPath,
+      fill: stroke,
+      fillOpacity: 0.14
+    }),
+    coords.length > 1 && h("path", {
+      d: linePath,
+      fill: "none",
+      stroke,
+      strokeWidth: 1.75,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }),
+    h("circle", {
+      cx: last[0],
+      cy: last[1],
+      r: 2.3,
+      fill: stroke
+    })
+  );
+}
+function renderAreaChart(React, props) {
+  const h = React.createElement;
+  const width = Math.max(120, props.width ?? 360);
+  const height = Math.max(64, props.height ?? 110);
+  const padX = 6;
+  const padY = 8;
+  const clean = (props.points || []).filter(
+    (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
+  );
+  const stroke = toneToStrokeVar(props.tone);
+  const fmt = props.formatValue ?? ((v) => String(v));
+  if (clean.length === 0) {
+    return h(
+      "div",
+      { className: "nm-area-chart", "data-empty": "true" },
+      h("div", { className: "nm-kpi-sub" }, "Sem pontos para exibir.")
+    );
+  }
+  const values = clean.map((p) => p.value);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+  const coords = clean.map((p, i) => {
+    const x = clean.length === 1 ? width / 2 : padX + i / (clean.length - 1) * innerW;
+    const y = padY + (1 - (p.value - min) / span) * innerH;
+    return [Number(x.toFixed(2)), Number(y.toFixed(2)), p];
+  });
+  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z` : "";
+  return h(
+    "div",
+    { className: "nm-area-chart" },
+    h(
+      "svg",
+      {
+        className: "nm-area-chart-svg",
+        viewBox: `0 0 ${width} ${height}`,
+        role: "img",
+        "aria-label": props.ariaLabel ?? "Gráfico de área"
+      },
+      // Linhas de grade sutis (topo, meio, base)
+      [0, 0.5, 1].map(
+        (ratio, idx) => h("line", {
+          key: idx,
+          x1: padX,
+          y1: Number((padY + ratio * innerH).toFixed(2)),
+          x2: width - padX,
+          y2: Number((padY + ratio * innerH).toFixed(2)),
+          stroke: "var(--nm-border)",
+          strokeWidth: 1
+        })
+      ),
+      areaPath && h("path", {
+        d: areaPath,
+        fill: stroke,
+        fillOpacity: 0.16
+      }),
+      coords.length > 1 && h("path", {
+        d: linePath,
+        fill: "none",
+        stroke,
+        strokeWidth: 2,
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      }),
+      coords.map(
+        ([x, y, pt], idx) => h("circle", {
+          key: `${pt.label}-${idx}`,
+          cx: x,
+          cy: y,
+          r: idx === coords.length - 1 ? 3 : 2,
+          fill: stroke
+        })
+      )
+    ),
+    h(
+      "div",
+      { className: "nm-area-chart-axis" },
+      h("span", null, clean[0].label),
+      h("span", null, `mín ${fmt(min)} · máx ${fmt(max)}`),
+      h("span", null, clean[clean.length - 1].label)
+    )
+  );
+}
+function renderBarList(React, props) {
+  const h = React.createElement;
+  const items = props.items || [];
+  if (items.length === 0) {
+    return h(
+      "div",
+      { className: "nm-bar-list", "data-empty": "true" },
+      h("div", { className: "nm-kpi-sub" }, "Sem itens para listar.")
+    );
+  }
+  const computedMax = Math.max(
+    props.maxValue ?? 0,
+    ...items.map((it) => Number.isFinite(it.value) ? it.value : 0),
+    1
+  );
+  return h(
+    "div",
+    {
+      className: "nm-bar-list",
+      role: "list",
+      "aria-label": props.ariaLabel ?? "Lista de barras"
+    },
+    items.map((item, idx) => {
+      const pct = Math.max(0, Math.min(100, Math.max(0, item.value) / computedMax * 100));
+      const fill = toneToStrokeVar(item.tone);
+      return h(
+        "div",
+        {
+          key: item.id ?? `${item.label}-${idx}`,
+          className: "nm-bar-list-item",
+          role: "listitem"
+        },
+        h(
+          "div",
+          { className: "nm-bar-list-head" },
+          h("span", { className: "nm-bar-list-label" }, item.label),
+          h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
+        ),
+        h(
+          "svg",
+          {
+            viewBox: "0 0 100 6",
+            width: "100%",
+            height: 6,
+            preserveAspectRatio: "none",
+            "aria-hidden": "true"
+          },
+          h("rect", {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 6,
+            rx: 3,
+            fill: "var(--nm-surface)"
+          }),
+          h("rect", {
+            x: 0,
+            y: 0,
+            width: Number(pct.toFixed(2)),
+            height: 6,
+            rx: 3,
+            fill
+          })
+        )
+      );
+    })
+  );
+}
+function renderKpiTile(React, props) {
+  const h = React.createElement;
+  const className = props.status ? "ui-card nm-kpi-tile nm-status-border" : "ui-card nm-kpi-tile";
+  return h(
+    "div",
+    {
+      className,
+      "data-status": props.status
+    },
+    h(
+      "div",
+      { className: "nm-kpi-head" },
+      h("span", { className: "nm-kpi-label" }, props.label),
+      props.delta && h(
+        "span",
+        {
+          className: "nm-kpi-delta",
+          "data-tone": props.deltaTone ?? "neutral"
+        },
+        props.delta
+      )
+    ),
+    h(
+      "div",
+      { className: "nm-kpi-val-row" },
+      h("div", { className: "nm-kpi-val" }, props.value),
+      props.sparkline ? renderSparkline(React, props.sparkline) : null
+    ),
+    props.subtitle ? h("div", { className: "nm-kpi-sub" }, props.subtitle) : null,
+    props.dataAge ? renderDataAge(React, { ...props.dataAge, hostUI: props.hostUI }) : null
+  );
+}
+function renderEmptyState(React, props) {
+  var _a;
+  const h = React.createElement;
+  const HostEmptyState = (_a = props.hostUI) == null ? void 0 : _a.EmptyState;
+  if (typeof HostEmptyState === "function") {
+    return h(HostEmptyState, {
+      icon: props.icon,
+      title: props.title,
+      description: props.description,
+      action: props.action,
+      level: props.level ?? 3
+    });
+  }
+  const HeadingTag = props.level === 4 ? "h4" : "h3";
+  return h(
+    "div",
+    { className: "nm-empty-state", role: "status" },
+    props.icon ? h("div", { className: "nm-empty-icon", "aria-hidden": "true" }, props.icon) : null,
+    h(HeadingTag, { className: "nm-empty-title" }, props.title),
+    props.description ? h("p", { className: "nm-empty-desc" }, props.description) : null,
+    props.action ? h("div", null, props.action) : null
+  );
+}
+function renderSkeleton(React, props = {}) {
+  const h = React.createElement;
+  const count = Math.max(1, Math.floor(props.count ?? 1));
+  const width = props.width ?? "100%";
+  const height = props.height ?? 14;
+  const borderRadius = props.radius ?? 8;
+  const makeLine = (idx) => h("span", {
+    key: idx,
+    className: "nm-skeleton",
+    "aria-hidden": "true",
+    style: {
+      width: typeof width === "number" ? `${width}px` : width,
+      height: typeof height === "number" ? `${height}px` : height,
+      borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
+    }
+  });
+  if (count === 1) {
+    return h(
+      "span",
+      {
+        className: "nm-skeleton",
+        role: "status",
+        "aria-label": props.ariaLabel ?? "Carregando",
+        style: {
+          width: typeof width === "number" ? `${width}px` : width,
+          height: typeof height === "number" ? `${height}px` : height,
+          borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
+        }
+      }
+    );
+  }
+  return h(
+    "div",
+    {
+      role: "status",
+      "aria-label": props.ariaLabel ?? "Carregando",
+      style: {
+        display: "flex",
+        flexDirection: "column",
+        gap: `${props.gap ?? 8}px`,
+        width: "100%"
+      }
+    },
+    Array.from({ length: count }, (_, idx) => makeLine(idx))
+  );
+}
+const DEV_SHOWCASE_STORAGE_KEY = "nexusmind_dev_showcase";
+function isDevShowcaseEnabled(win) {
+  var _a, _b, _c, _d;
+  const target = win ?? (typeof window !== "undefined" ? window : null);
+  if (!target) return false;
+  try {
+    const search = String(((_a = target.location) == null ? void 0 : _a.search) || "");
+    const hash = String(((_b = target.location) == null ? void 0 : _b.hash) || "");
+    if (/(?:^|[?&])dev(?:=1|=true|&|$)/i.test(search)) return true;
+    if (/(?:[?&]|#.*(?:[?&]|\/))dev(?:=1|=true|&|$)/i.test(hash)) return true;
+  } catch {
+  }
+  try {
+    if (((_d = (_c = target.localStorage) == null ? void 0 : _c.getItem) == null ? void 0 : _d.call(_c, DEV_SHOWCASE_STORAGE_KEY)) === "1") return true;
+  } catch {
+  }
+  return false;
+}
+const EXAMPLE_SPARKLINE_SERIES = Object.freeze([180, 210, 195, 160, 172, 154, 148]);
+const EXAMPLE_AREA_POINTS = Object.freeze([
+  { label: "Ex. T-5", value: 42 },
+  { label: "Ex. T-4", value: 58 },
+  { label: "Ex. T-3", value: 51 },
+  { label: "Ex. T-2", value: 74 },
+  { label: "Ex. T-1", value: 68 },
+  { label: "Ex. T0", value: 82 }
+]);
+const EXAMPLE_BAR_ITEMS = Object.freeze([
+  { id: "ex-1", label: "Modelo Exemplo A (ilustrativo)", value: 86, valueLabel: "86% (exemplo)", tone: "ok" },
+  { id: "ex-2", label: "Modelo Exemplo B (ilustrativo)", value: 64, valueLabel: "64% (exemplo)", tone: "accent" },
+  { id: "ex-3", label: "Modelo Exemplo C (ilustrativo)", value: 38, valueLabel: "38% (exemplo)", tone: "warn" }
+]);
+function createDevShowcaseTabComponent(React) {
+  const h = React.createElement;
+  return function DevShowcaseTab(props) {
+    const [demoAgeState, setDemoAgeState] = React.useState("live");
+    const [demoStatus, setDemoStatus] = React.useState("ok");
+    const [showSkeleton, setShowSkeleton] = React.useState(false);
+    const nowMs = props.nowMs ?? Date.now();
+    const ageOffsetMs = demoAgeState === "live" ? 12e3 : demoAgeState === "stale" ? 9 * 6e4 : 45 * 6e4;
+    const sampleTimestamp = nowMs - ageOffsetMs;
+    const hostNames = getAvailableHostUINames(props.hostUI ?? null);
+    return h(
+      "div",
+      { className: "nm-shell-body", "data-dev-showcase": "true" },
+      // Banner explícito de dados de exemplo
+      h(
+        "div",
+        { className: "nm-showcase-banner", role: "note" },
+        h(
+          "div",
+          null,
+          h("strong", null, "Vitrine Dev (Design System Nativo Buzz 1.0.14) — "),
+          h(
+            "span",
+            null,
+            "Todos os valores abaixo são dados de exemplo ilustrativos para validação visual; nenhuma métrica real de conta ou gateway é exibida aqui."
+          )
+        ),
+        h(
+          "div",
+          { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          ["live", "stale", "error"].map(
+            (st) => h(
+              "button",
+              {
+                key: st,
+                type: "button",
+                className: "nm-btn",
+                "data-variant": demoAgeState === st ? "primary" : void 0,
+                onClick: () => setDemoAgeState(st)
+              },
+              `DataAge: ${st}`
+            )
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              "data-variant": showSkeleton ? "soft" : void 0,
+              onClick: () => setShowSkeleton((v) => !v)
+            },
+            showSkeleton ? "Mostrar conteúdo" : "Simular Skeleton"
+          )
+        )
+      ),
+      // 1. KpiTiles + Sparkline + DataAge (Exemplo)
+      showSkeleton ? h(
+        "div",
+        { className: "nm-kpi-grid" },
+        [0, 1, 2].map(
+          (idx) => h(
+            "div",
+            { key: idx, className: "ui-card-pad" },
+            renderSkeleton(React, { count: 3, height: 14, gap: 10 })
+          )
+        )
+      ) : h(
+        "div",
+        { className: "nm-kpi-grid" },
+        renderKpiTile(React, {
+          label: "EXEMPLO · LATÊNCIA P50",
+          value: "148 ms",
+          delta: "-12% (ex.)",
+          deltaTone: "ok",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: EXAMPLE_SPARKLINE_SERIES, tone: "ok", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "ok",
+          hostUI: props.hostUI
+        }),
+        renderKpiTile(React, {
+          label: "EXEMPLO · TAXA DE SUCESSO",
+          value: "98.4%",
+          delta: "estável (ex.)",
+          deltaTone: "info",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: [96, 97, 98, 97.5, 98.4], tone: "info", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "degraded",
+          hostUI: props.hostUI
+        }),
+        renderKpiTile(React, {
+          label: "EXEMPLO · CUSTO ESTIMADO",
+          value: "$0.0042",
+          delta: "amostra",
+          deltaTone: "warn",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: [50, 48, 45, 44, 42], tone: "accent", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "failover",
+          hostUI: props.hostUI
+        })
+      ),
+      // 2. MetricChips + StatusBorder (Hermes LED)
+      h(
+        "div",
+        { className: "nm-showcase-grid" },
+        renderStatusBorder(React, {
+          status: demoStatus,
+          pulse: demoStatus === "failover",
+          padding: "14px 16px",
+          ariaLabel: "Exemplo StatusBorder",
+          children: h(
+            "div",
+            { style: { display: "flex", flexDirection: "column", gap: "10px" } },
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } },
+              h("span", { className: "nm-kpi-label" }, `EXEMPLO · STATUSBORDER (${demoStatus})`),
+              h(
+                "div",
+                { style: { display: "flex", gap: "4px", flexWrap: "wrap" } },
+                ["ok", "degraded", "failover", "idle"].map(
+                  (st) => h(
+                    "button",
+                    {
+                      key: st,
+                      type: "button",
+                      className: "nm-seg-btn",
+                      "data-active": demoStatus === st ? "true" : "false",
+                      onClick: () => setDemoStatus(st)
+                    },
+                    st
+                  )
+                )
+              )
+            ),
+            h(
+              "div",
+              { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+              renderMetricChip(React, { kind: "latency", label: "Latência (ex.)", value: "148ms", tone: "ok" }),
+              renderMetricChip(React, { kind: "success", label: "Sucesso (ex.)", value: "98.4%", tone: "info" }),
+              renderMetricChip(React, { kind: "cost", label: "Custo (ex.)", value: "$0.004", tone: "warn" }),
+              renderMetricChip(React, { kind: "custom", label: "Fallback (ex.)", value: "1 hop", tone: "danger" })
+            ),
+            renderDataAge(React, {
+              source: "vitrine-exemplo",
+              updatedAt: sampleTimestamp,
+              state: demoAgeState,
+              nowMs,
+              hostUI: props.hostUI
+            })
+          )
+        }),
+        // 3. AreaChart SVG puro
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+          h("span", { className: "nm-kpi-label" }, "EXEMPLO · AREACHART (SVG PURO)"),
+          renderAreaChart(React, {
+            points: EXAMPLE_AREA_POINTS,
+            tone: "accent",
+            formatValue: (v) => `${v} (ex.)`,
+            ariaLabel: "Gráfico de área de exemplo"
+          })
+        ),
+        // 4. BarList SVG puro
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+          h("span", { className: "nm-kpi-label" }, "EXEMPLO · BARLIST (SVG PURO)"),
+          renderBarList(React, {
+            items: EXAMPLE_BAR_ITEMS,
+            maxValue: 100,
+            ariaLabel: "Lista de barras de exemplo"
+          })
+        )
+      ),
+      // 5. EmptyState + Inventário real de ctx.ui
+      h(
+        "div",
+        { className: "nm-showcase-grid" },
+        renderEmptyState(React, {
+          title: "Exemplo de EmptyState",
+          description: "Quando ctx.ui.EmptyState existir no host, delega automaticamente; senão usa este fallback nativo.",
+          action: h(
+            "button",
+            { type: "button", className: "nm-btn", "data-variant": "soft", onClick: () => setDemoStatus("ok") },
+            "Ação de exemplo"
+          ),
+          hostUI: props.hostUI
+        }),
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" } },
+          h("span", { className: "nm-kpi-label" }, "AUDITORIA RUNTIME · CTX.UI"),
+          h(
+            "div",
+            { className: "nm-kpi-sub" },
+            `Pacote @buzz/author: ${HOST_UI_AUDIT.packageVersion} · ctx.ui em runtime: ${hostNames.length > 0 ? hostNames.join(", ") : "ausente (usando fallback nativo)"}`
+          ),
+          h(
+            "div",
+            { className: "nm-kpi-sub" },
+            `Design System no pacote (${HOST_UI_AUDIT.existsInBuzzAuthorDesignSystem.length}): PanelHeader, Tabs, EmptyState, Button, InlineChip, Tooltip...`
+          )
+        )
+      )
+    );
+  };
+}
 const GOOSE_MAX_MODELS_PER_GROUP = 40;
 function selectTopGooseModelsByGroup(params) {
   var _a;
@@ -7629,6 +8962,8 @@ function apply(ctx) {
     const [modelTests, setModelTests] = React.useState({});
     const [modelQualifications, setModelQualifications] = React.useState({});
     const [activeSection, setActiveSection] = React.useState("catalog");
+    const hostUI = React.useMemo(() => resolveHostUI(ctx), [ctx]);
+    const devShowcaseEnabled = React.useMemo(() => isDevShowcaseEnabled(), []);
     const [showGatewayDetails, setShowGatewayDetails] = React.useState(false);
     const [vipPolicy, setVipPolicy] = React.useState(() => loadVipPolicy());
     const [autopilotCfg, setAutopilotCfg] = React.useState(() => loadAutopilotConfig());
@@ -7652,6 +8987,10 @@ function apply(ctx) {
     );
     const AutopilotFailoverTab = React.useMemo(
       () => createAutopilotFailoverTabComponent(ctx, CANONICAL_GROUPS),
+      []
+    );
+    const DevShowcaseTab = React.useMemo(
+      () => createDevShowcaseTabComponent(React),
       []
     );
     React.useEffect(() => {
@@ -9077,61 +10416,20 @@ print("SYNC_SUCCESS")
       !isConnected ? h("div", { className: "nm-container" }, renderDisconnectedHero()) : h(
         "div",
         { className: "nm-container" },
-        // 1. HEADER CODEDEN + BUZZ THEME (herda acento e fonte do Buzz Desktop)
-        h(
-          "div",
-          { className: "nm-header" },
-          h(
-            "div",
-            { style: { display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" } },
-            h(
-              "div",
-              { style: { display: "flex", alignItems: "center", gap: "9px" } },
-              h("span", { className: "nm-brand-icon" }, SVG_ICONS.dashboard({ h, width: 14, height: 14 })),
-              h(
-                "h1",
-                {
-                  style: {
-                    fontSize: "15px",
-                    fontWeight: "700",
-                    margin: 0,
-                    color: "var(--nm-fg)",
-                    letterSpacing: "-0.015em"
-                  }
-                },
-                "NexusMind Gateway"
-              ),
-              h("span", { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } }, "Online")
-            ),
-            h(
-              "div",
-              { className: "nm-segmented" },
-              [
-                { id: "catalog", label: "Modelos" },
-                { id: "ranking", label: "Ranking & Roteamento" },
-                { id: "router", label: "Roteador Local" },
-                {
-                  id: "autopilot",
-                  label: Object.keys(quarantines).length > 0 ? `Autopiloto (${Object.keys(quarantines).length})` : "Autopiloto & VIP"
-                },
-                { id: "agents", label: buzzAgentsCount > 0 ? `Agentes (${buzzAgentsCount})` : "Agentes" }
-              ].map((tab) => {
-                const active = activeSection === tab.id;
-                return h(
-                  "button",
-                  {
-                    key: tab.id,
-                    type: "button",
-                    className: "nm-seg-btn",
-                    "data-active": active ? "true" : "false",
-                    onClick: () => setActiveSection(tab.id)
-                  },
-                  tab.label
-                );
-              })
-            )
-          ),
-          h(
+        // 1. APPSHELL NATIVO DO BUZZ 1.0.14 (PanelHeader + Tabs + ações no topo)
+        (() => {
+          const shellTabs = [
+            { id: "catalog", label: "Modelos" },
+            { id: "ranking", label: "Ranking & Roteamento" },
+            { id: "router", label: "Roteador Local" },
+            {
+              id: "autopilot",
+              label: Object.keys(quarantines).length > 0 ? `Autopiloto (${Object.keys(quarantines).length})` : "Autopiloto & VIP"
+            },
+            { id: "agents", label: buzzAgentsCount > 0 ? `Agentes (${buzzAgentsCount})` : "Agentes" },
+            ...devShowcaseEnabled ? [{ id: "showcase", label: "Vitrine (dev)" }] : []
+          ];
+          const shellActions = h(
             "div",
             { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
             h(
@@ -9188,943 +10486,961 @@ print("SYNC_SUCCESS")
                 "✕"
               )
             )
-          )
-        ),
-        // 2. STATUS TOAST BANNER (COMPACT & FLAT)
-        statusMessage && h(
-          "div",
-          {
-            style: {
-              padding: "9px 14px",
-              borderRadius: "8px",
-              fontSize: "12px",
-              fontWeight: "500",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              backgroundColor: "var(--bg-panel, #1a1a1a)",
-              border: `1px solid ${statusMessage.type === "success" ? "var(--green-11, #3dd68c)" : statusMessage.type === "error" ? "var(--red-11, #ff9592)" : "var(--border-primary, #333333)"}`,
-              color: statusMessage.type === "success" ? "var(--green-11, #3dd68c)" : statusMessage.type === "error" ? "var(--red-11, #ff9592)" : "var(--text-secondary, #c7c7c7)"
-            }
-          },
-          h("span", null, statusMessage.text),
-          h(
-            "button",
-            {
-              onClick: () => setStatusMessage(null),
-              style: {
-                background: "none",
-                border: "none",
-                color: "inherit",
-                cursor: "pointer",
-                fontSize: "12px"
-              }
-            },
-            "✕"
-          )
-        ),
-        activeSection === "ranking" ? h(ModelRankingTab, {
-          models,
-          disabledModels,
-          modelTests,
-          onTestSingleModel: handleTestSingleModel,
-          onNotify: setStatusMessage,
-          vipPolicy,
-          onSetModelAccessMode: handleSetModelAccessMode,
-          onQuickProtectVips: handleQuickProtectVips,
-          qualityBench,
-          onUpdateQualityBench: setQualityBench,
-          quarantines
-        }) : activeSection === "router" ? h(LocalRouterTab, {
-          models,
-          onNotify: setStatusMessage
-        }) : activeSection === "autopilot" ? h(AutopilotFailoverTab, {
-          models,
-          disabledModels,
-          vipPolicy,
-          onUpdateVipPolicy: handleUpdateVipPolicy,
-          autopilotCfg,
-          onUpdateAutopilotCfg: (next) => {
-            setAutopilotCfg(next);
-            saveAutopilotConfig(next);
-          },
-          quarantines,
-          onRefreshQuarantines: () => setQuarantines(loadQuarantines()),
-          qualityBench,
-          onUpdateQualityBench: setQualityBench,
-          failoverLog,
-          onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
-          rankingSnapshot: liveRankingSnapshot,
-          onNotify: setStatusMessage
-        }) : activeSection === "agents" ? h(NexusMindAgentsTab, {
-          models,
-          disabledModels,
-          modelTests,
-          onNotify: setStatusMessage,
-          vipPolicy,
-          onToggleVipAgent: handleToggleVipAgent,
-          onFailoverAgent: (agentKey) => handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual")
-        }) : h(
-          React.Fragment,
-          null,
-          // 3. KPI STRIP 4 CARDS (CodeDen Style + Buzz Accent Progress Bar)
-          (() => {
-            const activeCount = models.filter((m) => !disabledModels.includes(m.id)).length;
-            const activePct = models.length > 0 ? Math.round(activeCount / models.length * 100) : 0;
-            return h(
-              "div",
-              { className: "nm-kpi-grid", "data-nexusmind-kpi-grid": "true" },
-              h(
-                "div",
-                { className: "nm-kpi-card" },
-                h("span", { className: "nm-kpi-label" }, "SALDO DISPONÍVEL"),
-                h("div", { className: "nm-kpi-val" }, `$${(profileData.balance || 0).toFixed(2)}`),
-                h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${profileData.username} · ${profileData.activeApiKeys || 4} chaves ativas`)
-              ),
-              h(
-                "div",
-                { className: "nm-kpi-card" },
-                h(
-                  "div",
-                  { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline" } },
-                  h("span", { className: "nm-kpi-label" }, "CATÁLOGO ATIVO"),
-                  h("span", { className: "nm-mono nm-num", style: { fontSize: "11px", color: "var(--nm-primary-text)" } }, `${activePct}%`)
-                ),
-                h(
-                  "div",
-                  { className: "nm-kpi-val" },
-                  `${activeCount}`,
-                  h("span", { style: { fontSize: "12px", fontWeight: 500, color: "var(--nm-muted)" } }, ` / ${models.length}`)
-                ),
-                h("div", { className: "nm-bar-track" }, h("div", { className: "nm-bar-fill", style: { width: `${activePct}%` } }))
-              ),
-              h(
-                "div",
-                { className: "nm-kpi-card" },
-                h("span", { className: "nm-kpi-label" }, "CONSUMO HOJE"),
-                h("div", { className: "nm-kpi-val" }, formatTokens(dashboardMetrics.today_tokens)),
-                h("div", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${formatNumber(dashboardMetrics.today_requests)} reqs · $${(dashboardMetrics.today_cost || 0).toFixed(2)}`)
-              ),
-              h(
-                "div",
-                { className: "nm-kpi-card", style: { justifyContent: "space-between" } },
-                h(
-                  "div",
-                  { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                  h("span", { className: "nm-kpi-label" }, "GATEWAY & ENDPOINTS"),
-                  h("span", { className: "nm-pill", "data-tone": "accent", style: { fontSize: "9.5px", padding: "1px 6px" } }, "4 grupos")
-                ),
-                h(
-                  "div",
-                  { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "4px" } },
-                  h("span", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, lastSyncTime ? `Sync ${lastSyncTime}` : "api.nexusmind.digital"),
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "nm-btn",
-                      "data-variant": "ghost",
-                      onClick: () => setShowGatewayDetails((v) => !v),
-                      style: { padding: "3px 7px", fontSize: "11px", color: "var(--nm-primary-text)" }
-                    },
-                    showGatewayDetails ? "Ocultar ▾" : "Endpoints ▸"
-                  )
-                )
-              )
-            );
-          })(),
-          showGatewayDetails && h(
+          );
+          const statusBanner = statusMessage ? h(
             "div",
             {
+              className: "ui-card",
               style: {
-                display: "flex",
-                flexDirection: "column",
-                gap: "10px",
-                padding: "12px",
-                backgroundColor: "var(--bg-panel, #1a1a1a)",
-                border: "1px solid var(--border-primary, #333333)",
-                borderRadius: "8px"
-              }
-            },
-            h(
-              "div",
-              { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
-              OFFICIAL_ENDPOINTS.map((ep) => {
-                const isCopied = copiedEndpoint === ep.url;
-                return h(
-                  "button",
-                  {
-                    key: ep.id,
-                    onClick: () => handleCopyEndpoint(ep.url, ep.label),
-                    title: `${ep.desc} — Clique para copiar`,
-                    style: {
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "6px",
-                      backgroundColor: "var(--affordance-subtle, #232323)",
-                      border: `1px solid ${isCopied ? "var(--green-11, #3dd68c)" : "var(--border-primary, #333333)"}`,
-                      borderRadius: "6px",
-                      padding: "4px 10px",
-                      cursor: "pointer",
-                      fontSize: "11px",
-                      color: isCopied ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)"
-                    }
-                  },
-                  h("span", { style: { fontWeight: "600", color: "var(--text-primary, #ffffff)" } }, ep.label),
-                  h("code", { style: { fontFamily: "monospace", fontSize: "11px" } }, ep.url)
-                );
-              })
-            ),
-            h(
-              "div",
-              {
-                style: {
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                  gap: "8px"
-                }
-              },
-              Object.entries(CANONICAL_GROUPS).map(
-                ([pid, group]) => h(
-                  "div",
-                  {
-                    key: pid,
-                    style: {
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      padding: "8px 10px",
-                      backgroundColor: "var(--bg-app, #101010)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      borderRadius: "6px",
-                      fontSize: "11px"
-                    }
-                  },
-                  h(
-                    "div",
-                    null,
-                    h("div", { style: { fontWeight: "600", color: "var(--text-primary, #ffffff)" } }, group.groupName),
-                    h("div", { style: { color: "var(--text-tertiary, #a4a4a4)" } }, `Padrão: ${group.defaultModel.split("/").pop()}`)
-                  ),
-                  h(
-                    "span",
-                    { style: { color: "var(--text-secondary, #c7c7c7)", fontFamily: "monospace" } },
-                    `${groupCounts[pid] ?? group.modelsCount}`
-                  )
-                )
-              )
-            )
-          ),
-          // 5. CATALOG WORKSPACE & MODEL MANAGEMENT (FLAT, SEM BONECA RUSSA)
-          h(
-            "div",
-            {
-              style: {
-                display: "flex",
-                flexDirection: "column",
-                gap: "12px"
-              }
-            },
-            // Header Controls (Filter Tabs + Search Bar)
-            h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: "14px"
-                }
-              },
-              // Tabs
-              h(
-                "div",
-                { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-                [
-                  { id: "all", label: `Todos os Grupos (${groupCounts.all})` },
-                  { id: "nexusmind_openai", label: `Saldo OpenAI (${groupCounts.nexusmind_openai})` },
-                  { id: "nexusmind_anthropic", label: `Saldo Claude (${groupCounts.nexusmind_anthropic})` },
-                  { id: "nexusmind_antigravity", label: `Antigravity-Saldo (${groupCounts.nexusmind_antigravity})` },
-                  { id: "nexusmind_grok", label: `Grok (${groupCounts.nexusmind_grok})` }
-                ].map(
-                  (tab) => h(
-                    "button",
-                    {
-                      key: tab.id,
-                      onClick: () => {
-                        setSelectedGroupTab(tab.id);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "5px 10px",
-                        border: "none",
-                        backgroundColor: selectedGroupTab === tab.id ? "var(--affordance-selected, #333333)" : "transparent",
-                        color: selectedGroupTab === tab.id ? "var(--text-primary, #ffffff)" : "var(--text-tertiary, #a4a4a4)",
-                        cursor: "pointer",
-                        fontSize: "12px",
-                        fontWeight: selectedGroupTab === tab.id ? "600" : "500"
-                      }
-                    },
-                    tab.label
-                  )
-                )
-              ),
-              // Search Input & Filter Toggles
-              h(
-                "div",
-                { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-                h(
-                  "div",
-                  {
-                    style: {
-                      position: "relative",
-                      display: "flex",
-                      alignItems: "center"
-                    }
-                  },
-                  h("input", {
-                    type: "text",
-                    placeholder: "Buscar modelo...",
-                    value: searchQuery,
-                    onChange: (e) => {
-                      setSearchQuery(e.target.value);
-                      setCurrentPage(1);
-                    },
-                    style: {
-                      borderRadius: "6px",
-                      backgroundColor: "var(--surface-inset, #101010)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      color: "var(--text-primary, #ffffff)",
-                      padding: "5px 10px 5px 28px",
-                      fontSize: "12px",
-                      outline: "none",
-                      width: "180px"
-                    }
-                  }),
-                  h(
-                    "div",
-                    {
-                      style: {
-                        position: "absolute",
-                        left: "9px",
-                        color: "var(--text-tertiary, #a4a4a4)",
-                        pointerEvents: "none",
-                        display: "flex"
-                      }
-                    },
-                    SVG_ICONS.search({ h, width: 13, height: 13 })
-                  )
-                ),
-                h(
-                  "button",
-                  {
-                    onClick: () => {
-                      setFilterReasoning((v) => !v);
-                      setCurrentPage(1);
-                    },
-                    style: {
-                      borderRadius: "6px",
-                      padding: "5px 10px",
-                      border: `1px solid ${filterReasoning ? "var(--blue-7, #3b6ea5)" : "var(--border-primary, #333333)"}`,
-                      backgroundColor: filterReasoning ? "var(--blue-3, #13253a)" : "transparent",
-                      color: filterReasoning ? "var(--blue-11, #70b8ff)" : "var(--text-tertiary, #a4a4a4)",
-                      cursor: "pointer",
-                      fontSize: "11px",
-                      fontWeight: "500"
-                    }
-                  },
-                  "Thinking / Reasoning"
-                ),
-                h(
-                  "button",
-                  {
-                    onClick: () => {
-                      setFilterFree((v) => !v);
-                      setCurrentPage(1);
-                    },
-                    style: {
-                      borderRadius: "6px",
-                      padding: "5px 10px",
-                      border: `1px solid ${filterFree ? "var(--green-7, #28714f)" : "var(--border-primary, #333333)"}`,
-                      backgroundColor: filterFree ? "var(--green-3, #132d21)" : "transparent",
-                      color: filterFree ? "var(--green-11, #3dd68c)" : "var(--text-tertiary, #a4a4a4)",
-                      cursor: "pointer",
-                      fontSize: "11px",
-                      fontWeight: "500"
-                    }
-                  },
-                  "Apenas Free"
-                ),
-                (statusFilter !== "all" || selectedGroupTab !== "all" || filterFree || filterReasoning || searchQuery.trim() !== "") && h(
-                  "button",
-                  {
-                    onClick: () => {
-                      setSelectedGroupTab("all");
-                      setStatusFilter("all");
-                      setFilterFree(false);
-                      setFilterReasoning(false);
-                      setSearchQuery("");
-                      setCurrentPage(1);
-                    },
-                    style: {
-                      borderRadius: "6px",
-                      padding: "5px 10px",
-                      border: "1px solid var(--border-primary, #333333)",
-                      backgroundColor: "var(--affordance-subtle, #232323)",
-                      color: "var(--text-secondary, #c7c7c7)",
-                      cursor: "pointer",
-                      fontSize: "11px",
-                      fontWeight: "500"
-                    }
-                  },
-                  "Limpar filtros"
-                )
-              )
-            ),
-            // Status & Healthcheck Segmented Filter Bar
-            h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  flexWrap: "wrap"
-                }
-              },
-              h(
-                "span",
-                {
-                  style: {
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    fontSize: "11px",
-                    color: "var(--text-tertiary, #a4a4a4)",
-                    marginRight: "4px"
-                  }
-                },
-                SVG_ICONS.filter({ h, width: 12, height: 12 }),
-                "Status:"
-              ),
-              [
-                { id: "all", label: `Todos (${statusCounts.all})`, accent: "var(--text-primary, #ffffff)" },
-                { id: "active", label: `Ativos (${statusCounts.active})`, accent: "var(--green-11, #3dd68c)" },
-                { id: "disabled", label: `Desativados (${statusCounts.disabled})`, accent: "var(--text-secondary, #c7c7c7)" },
-                { id: "online", label: `Online (${statusCounts.online})`, accent: "var(--green-11, #3dd68c)" },
-                { id: "error", label: `Com Erro (${statusCounts.error})`, accent: "var(--red-11, #ff9592)" }
-              ].map((st) => {
-                const active = statusFilter === st.id;
-                return h(
-                  "button",
-                  {
-                    key: st.id,
-                    onClick: () => {
-                      setStatusFilter(st.id);
-                      setCurrentPage(1);
-                    },
-                    style: {
-                      borderRadius: "6px",
-                      padding: "4px 10px",
-                      border: `1px solid ${active ? st.accent : "var(--border-primary, #2e2e2e)"}`,
-                      backgroundColor: active ? "var(--affordance-selected, #2e2e2e)" : "transparent",
-                      color: active ? st.accent : "var(--text-tertiary, #a4a4a4)",
-                      cursor: "pointer",
-                      fontSize: "11px",
-                      fontWeight: active ? "600" : "500"
-                    }
-                  },
-                  st.label
-                );
-              })
-            ),
-            // Batch Action Bar (Seleção & Gestão em Massa — Padrão Buzz)
-            (() => {
-              const allFilteredActive = filteredModels.length > 0 && filteredModels.every((m) => !disabledModels.includes(m.id));
-              const btnNeutral = {
-                borderRadius: "6px",
-                padding: "4px 10px",
-                backgroundColor: "var(--affordance-subtle, #232323)",
-                color: "var(--text-secondary, #c7c7c7)",
-                border: "1px solid var(--border-primary, #333333)",
-                cursor: "pointer",
-                fontSize: "11px",
+                padding: "9px 14px",
+                borderRadius: "12px",
+                fontSize: "12px",
                 fontWeight: "500",
-                display: "inline-flex",
+                display: "flex",
                 alignItems: "center",
-                gap: "5px"
-              };
+                justifyContent: "space-between",
+                borderColor: statusMessage.type === "success" ? "var(--nm-ok-border)" : statusMessage.type === "error" ? "var(--nm-danger-border)" : "var(--nm-border)",
+                color: statusMessage.type === "success" ? "var(--nm-ok)" : statusMessage.type === "error" ? "var(--nm-danger)" : "var(--nm-fg-secondary)"
+              }
+            },
+            h("span", null, statusMessage.text),
+            h(
+              "button",
+              {
+                type: "button",
+                onClick: () => setStatusMessage(null),
+                style: {
+                  background: "none",
+                  border: "none",
+                  color: "inherit",
+                  cursor: "pointer",
+                  fontSize: "12px"
+                }
+              },
+              "✕"
+            )
+          ) : null;
+          const sectionBody = activeSection === "showcase" && devShowcaseEnabled ? h(DevShowcaseTab, { hostUI }) : activeSection === "ranking" ? h(ModelRankingTab, {
+            models,
+            disabledModels,
+            modelTests,
+            onTestSingleModel: handleTestSingleModel,
+            onNotify: setStatusMessage,
+            vipPolicy,
+            onSetModelAccessMode: handleSetModelAccessMode,
+            onQuickProtectVips: handleQuickProtectVips,
+            qualityBench,
+            onUpdateQualityBench: setQualityBench,
+            quarantines
+          }) : activeSection === "router" ? h(LocalRouterTab, {
+            models,
+            onNotify: setStatusMessage
+          }) : activeSection === "autopilot" ? h(AutopilotFailoverTab, {
+            models,
+            disabledModels,
+            vipPolicy,
+            onUpdateVipPolicy: handleUpdateVipPolicy,
+            autopilotCfg,
+            onUpdateAutopilotCfg: (next) => {
+              setAutopilotCfg(next);
+              saveAutopilotConfig(next);
+            },
+            quarantines,
+            onRefreshQuarantines: () => setQuarantines(loadQuarantines()),
+            qualityBench,
+            onUpdateQualityBench: setQualityBench,
+            failoverLog,
+            onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
+            rankingSnapshot: liveRankingSnapshot,
+            onNotify: setStatusMessage
+          }) : activeSection === "agents" ? h(NexusMindAgentsTab, {
+            models,
+            disabledModels,
+            modelTests,
+            onNotify: setStatusMessage,
+            vipPolicy,
+            onToggleVipAgent: handleToggleVipAgent,
+            onFailoverAgent: (agentKey) => handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual")
+          }) : h(
+            React.Fragment,
+            null,
+            // 3. KPI STRIP 4 CARDS (CodeDen Style + Buzz Accent Progress Bar)
+            (() => {
+              const activeCount = models.filter((m) => !disabledModels.includes(m.id)).length;
+              const activePct = models.length > 0 ? Math.round(activeCount / models.length * 100) : 0;
               return h(
                 "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: "10px",
-                    backgroundColor: "var(--bg-panel, #1a1a1a)",
-                    border: "1px solid var(--border-primary, #333333)",
-                    borderRadius: "8px",
-                    padding: "8px 12px"
-                  }
-                },
+                { className: "nm-kpi-grid", "data-nexusmind-kpi-grid": "true" },
                 h(
-                  "label",
-                  {
-                    style: {
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "8px",
-                      fontSize: "12px",
-                      color: "var(--text-secondary, #c7c7c7)",
-                      cursor: "pointer"
-                    }
-                  },
-                  h("input", {
-                    type: "checkbox",
-                    className: "nm-check",
-                    checked: allFilteredActive,
-                    onChange: handleToggleAllFiltered
-                  }),
-                  h(
-                    "span",
-                    null,
-                    allFilteredActive ? `Todos os ${filteredModels.length} filtrados ativos` : `Selecionar todos os ${filteredModels.length} filtrados`
-                  ),
-                  disabledModels.length > 0 && h(
-                    "span",
-                    { style: { color: "var(--text-tertiary, #a4a4a4)", fontSize: "11px" } },
-                    `· ${disabledModels.length} desativados`
-                  )
+                  "div",
+                  { className: "nm-kpi-card" },
+                  h("span", { className: "nm-kpi-label" }, "SALDO DISPONÍVEL"),
+                  h("div", { className: "nm-kpi-val" }, `$${(profileData.balance || 0).toFixed(2)}`),
+                  h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${profileData.username} · ${profileData.activeApiKeys || 4} chaves ativas`)
                 ),
                 h(
                   "div",
-                  { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-                  h("button", { onClick: handleEnableFilteredBulk, style: btnNeutral }, "Ativar filtrados"),
-                  h("button", { onClick: handleDisableFilteredBulk, style: btnNeutral }, "Desativar filtrados"),
-                  h("button", { onClick: handleDisableFreeBulk, style: btnNeutral }, "Desativar :free"),
+                  { className: "nm-kpi-card" },
                   h(
-                    "button",
-                    { onClick: handleBatchTestVisible, style: btnNeutral },
-                    SVG_ICONS.sparkles({ h, width: 12, height: 12 }),
-                    "Testar visíveis"
+                    "div",
+                    { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline" } },
+                    h("span", { className: "nm-kpi-label" }, "CATÁLOGO ATIVO"),
+                    h("span", { className: "nm-mono nm-num", style: { fontSize: "11px", color: "var(--nm-primary-text)" } }, `${activePct}%`)
                   ),
                   h(
-                    "button",
-                    {
-                      onClick: handleBatchQualifyVisible,
-                      title: "Roda teste real de Tool-Calling + Schema nos modelos visíveis para qualificar nos Tiers",
-                      style: {
-                        ...btnNeutral,
-                        color: "var(--nm-primary-text)",
-                        borderColor: "var(--nm-primary-border, var(--border-primary, #333333))"
-                      }
-                    },
-                    SVG_ICONS.shield({ h, width: 12, height: 12 }),
-                    "Qualificar visíveis"
+                    "div",
+                    { className: "nm-kpi-val" },
+                    `${activeCount}`,
+                    h("span", { style: { fontSize: "12px", fontWeight: 500, color: "var(--nm-muted)" } }, ` / ${models.length}`)
                   ),
-                  h(
-                    "button",
-                    {
-                      onClick: handleQuickProtectVips,
-                      style: {
-                        ...btnNeutral,
-                        color: "var(--nm-warn)",
-                        borderColor: "var(--nm-warn-border)"
-                      }
-                    },
-                    "Proteger VIPs"
-                  ),
-                  h(
-                    "button",
-                    {
-                      onClick: handleBatchDisableUnavailable,
-                      style: {
-                        ...btnNeutral,
-                        color: "var(--red-11, #ff9592)"
-                      }
-                    },
-                    "Desativar c/ erro"
-                  )
-                )
-              );
-            })(),
-            // Ranking Rápido de Healthcheck (apenas quando há modelos testados ao vivo)
-            (() => {
-              const tested = Object.entries(modelTests).filter(([, t]) => t.status === "ok" || t.status === "error");
-              if (tested.length === 0) return null;
-              const onlineSorted = tested.filter(([, t]) => t.status === "ok" && typeof t.latency === "number").sort((a, b) => (a[1].latency ?? 999999) - (b[1].latency ?? 999999));
-              const okCount = onlineSorted.length;
-              const pct = Math.round(okCount / tested.length * 100);
-              const top3 = onlineSorted.slice(0, 3);
-              return h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: "10px",
-                    padding: "8px 12px",
-                    borderRadius: "8px",
-                    backgroundColor: "var(--bg-panel, #1a1a1a)",
-                    border: "1px solid var(--border-primary, #2e2e2e)",
-                    fontSize: "11px"
-                  }
-                },
+                  h("div", { className: "nm-bar-track" }, h("div", { className: "nm-bar-fill", style: { width: `${activePct}%` } }))
+                ),
                 h(
                   "div",
-                  { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-                  h("span", { style: { fontWeight: "600", color: "var(--green-11, #3dd68c)" } }, "Ping Real:"),
-                  top3.length === 0 ? h("span", { style: { color: "var(--red-11, #ff9592)" } }, "Nenhum modelo online nos testes recentes.") : top3.map(
-                    ([mid, t], idx) => h(
-                      "span",
+                  { className: "nm-kpi-card" },
+                  h("span", { className: "nm-kpi-label" }, "CONSUMO HOJE"),
+                  h("div", { className: "nm-kpi-val" }, formatTokens(dashboardMetrics.today_tokens)),
+                  h("div", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${formatNumber(dashboardMetrics.today_requests)} reqs · $${(dashboardMetrics.today_cost || 0).toFixed(2)}`)
+                ),
+                h(
+                  "div",
+                  { className: "nm-kpi-card", style: { justifyContent: "space-between" } },
+                  h(
+                    "div",
+                    { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+                    h("span", { className: "nm-kpi-label" }, "GATEWAY & ENDPOINTS"),
+                    h("span", { className: "nm-pill", "data-tone": "accent", style: { fontSize: "9.5px", padding: "1px 6px" } }, "4 grupos")
+                  ),
+                  h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "4px" } },
+                    h("span", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, lastSyncTime ? `Sync ${lastSyncTime}` : "api.nexusmind.digital"),
+                    h(
+                      "button",
                       {
-                        key: mid,
-                        style: {
-                          padding: "2px 7px",
-                          borderRadius: "5px",
-                          backgroundColor: idx === 0 ? "var(--green-3, #132d21)" : "var(--affordance-subtle, #232323)",
-                          color: idx === 0 ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)",
-                          fontFamily: "monospace",
-                          fontWeight: idx === 0 ? "600" : "500"
-                        }
+                        type: "button",
+                        className: "nm-btn",
+                        "data-variant": "ghost",
+                        onClick: () => setShowGatewayDetails((v) => !v),
+                        style: { padding: "3px 7px", fontSize: "11px", color: "var(--nm-primary-text)" }
                       },
-                      `#${idx + 1} ${mid} (${t.latency}ms)`
+                      showGatewayDetails ? "Ocultar ▾" : "Endpoints ▸"
                     )
                   )
-                ),
-                h(
-                  "span",
-                  { style: { color: "var(--text-tertiary, #a4a4a4)", fontFamily: "monospace" } },
-                  `Estabilidade: ${okCount}/${tested.length} online (${pct}%)`
                 )
               );
             })(),
-            // Model List Rows (Buzz-native flat container)
+            showGatewayDetails && h(
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "10px",
+                  padding: "12px",
+                  backgroundColor: "var(--bg-panel, #1a1a1a)",
+                  border: "1px solid var(--border-primary, #333333)",
+                  borderRadius: "8px"
+                }
+              },
+              h(
+                "div",
+                { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+                OFFICIAL_ENDPOINTS.map((ep) => {
+                  const isCopied = copiedEndpoint === ep.url;
+                  return h(
+                    "button",
+                    {
+                      key: ep.id,
+                      onClick: () => handleCopyEndpoint(ep.url, ep.label),
+                      title: `${ep.desc} — Clique para copiar`,
+                      style: {
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        backgroundColor: "var(--affordance-subtle, #232323)",
+                        border: `1px solid ${isCopied ? "var(--green-11, #3dd68c)" : "var(--border-primary, #333333)"}`,
+                        borderRadius: "6px",
+                        padding: "4px 10px",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                        color: isCopied ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)"
+                      }
+                    },
+                    h("span", { style: { fontWeight: "600", color: "var(--text-primary, #ffffff)" } }, ep.label),
+                    h("code", { style: { fontFamily: "monospace", fontSize: "11px" } }, ep.url)
+                  );
+                })
+              ),
+              h(
+                "div",
+                {
+                  style: {
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                    gap: "8px"
+                  }
+                },
+                Object.entries(CANONICAL_GROUPS).map(
+                  ([pid, group]) => h(
+                    "div",
+                    {
+                      key: pid,
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "8px 10px",
+                        backgroundColor: "var(--bg-app, #101010)",
+                        border: "1px solid var(--border-primary, #333333)",
+                        borderRadius: "6px",
+                        fontSize: "11px"
+                      }
+                    },
+                    h(
+                      "div",
+                      null,
+                      h("div", { style: { fontWeight: "600", color: "var(--text-primary, #ffffff)" } }, group.groupName),
+                      h("div", { style: { color: "var(--text-tertiary, #a4a4a4)" } }, `Padrão: ${group.defaultModel.split("/").pop()}`)
+                    ),
+                    h(
+                      "span",
+                      { style: { color: "var(--text-secondary, #c7c7c7)", fontFamily: "monospace" } },
+                      `${groupCounts[pid] ?? group.modelsCount}`
+                    )
+                  )
+                )
+              )
+            ),
+            // 5. CATALOG WORKSPACE & MODEL MANAGEMENT (FLAT, SEM BONECA RUSSA)
             h(
               "div",
               {
                 style: {
                   display: "flex",
                   flexDirection: "column",
-                  backgroundColor: "var(--bg-panel, #1a1a1a)",
-                  border: "1px solid var(--border-primary, #2e2e2e)",
-                  borderRadius: "10px",
-                  overflow: "hidden"
+                  gap: "12px"
                 }
               },
-              paginatedModels.length === 0 ? h(
+              // Header Controls (Filter Tabs + Search Bar)
+              h(
                 "div",
                 {
                   style: {
-                    padding: "28px 16px",
-                    textAlign: "center",
-                    color: "var(--text-tertiary, #a4a4a4)",
-                    fontSize: "12px"
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "14px"
                   }
                 },
-                statusFilter === "online" || statusFilter === "error" ? "Nenhum modelo corresponde a este filtro ainda. Clique em 'Testar visíveis' para rodar o healthcheck." : "Nenhum modelo encontrado com os filtros atuais."
-              ) : paginatedModels.map((item, idx) => {
-                const mid = item.id;
-                const isDisabled = disabledModels.includes(mid);
-                const lower = mid.toLowerCase();
-                const isThinking = lower.includes("reasoning") || lower.includes("think") || lower.includes("r1") || lower.includes("luna");
-                const isFree = lower.includes(":free") || lower.includes("free");
-                const testRes = modelTests[mid];
-                const qualRes = modelQualifications[mid];
-                return h(
-                  "div",
-                  {
-                    key: mid,
-                    className: "nm-list-row",
-                    style: {
-                      opacity: isDisabled ? 0.5 : 1
-                    }
-                  },
-                  // Left: Toggle Checkbox + Model Name & Badges
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 } },
-                    h("input", {
-                      type: "checkbox",
-                      className: "nm-check",
-                      checked: !isDisabled,
-                      onChange: () => handleToggleModel(mid)
-                    }),
-                    h(
-                      "div",
-                      { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
-                      h(
-                        "div",
-                        { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
-                        h(
-                          "span",
-                          {
-                            style: {
-                              fontWeight: "500",
-                              fontSize: "12px",
-                              fontFamily: "monospace",
-                              color: isDisabled ? "var(--text-tertiary, #808080)" : "var(--text-primary, #ffffff)",
-                              textDecoration: isDisabled ? "line-through" : "none"
-                            }
-                          },
-                          mid
-                        ),
-                        isThinking && h(
-                          "span",
-                          {
-                            style: {
-                              fontSize: "9px",
-                              padding: "1px 5px",
-                              borderRadius: "4px",
-                              backgroundColor: "var(--blue-3, #13253a)",
-                              color: "var(--blue-11, #70b8ff)",
-                              fontWeight: "600"
-                            }
-                          },
-                          "THINKING"
-                        ),
-                        isFree && h(
-                          "span",
-                          {
-                            style: {
-                              fontSize: "9px",
-                              padding: "1px 5px",
-                              borderRadius: "4px",
-                              backgroundColor: "var(--affordance-subtle, #282828)",
-                              color: "var(--text-secondary, #c7c7c7)",
-                              fontWeight: "600"
-                            }
-                          },
-                          "FREE"
-                        )
-                      ),
-                      h(
-                        "div",
-                        { style: { fontSize: "11px", color: "var(--text-tertiary, #808080)" } },
-                        item.context_window ? `Ctx: ${formatNumber(item.context_window)} tokens` : "Ctx: 128k tokens"
-                      )
-                    )
-                  ),
-                  // Right: Test Button + Status Badge + Sync Indicator
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                    testRes && h(
-                      "span",
-                      {
-                        style: {
-                          fontSize: "11px",
-                          padding: "2px 7px",
-                          borderRadius: "5px",
-                          fontFamily: "monospace",
-                          backgroundColor: testRes.status === "ok" ? "var(--green-3, #132d21)" : testRes.status === "testing" ? "var(--blue-3, #13253a)" : "var(--red-3, #3b1219)",
-                          color: testRes.status === "ok" ? "var(--green-11, #3dd68c)" : testRes.status === "testing" ? "var(--blue-11, #70b8ff)" : "var(--red-11, #ff9592)",
-                          fontWeight: "500"
-                        }
-                      },
-                      testRes.status === "testing" ? "Testando..." : testRes.status === "ok" ? `${testRes.latency}ms · OK` : `Erro · ${testRes.errorMsg || "Falha"}`
-                    ),
-                    qualRes && h(
-                      "span",
-                      {
-                        title: qualRes.status === "approved" ? qualRes.qualifiedTiers && qualRes.qualifiedTiers.length > 0 ? `Aprovado nos Tiers: ${qualRes.qualifiedTiers.join(", ")}` : "Aprovado no Eval de Tool-Calling (>= 70 pts)" : qualRes.error || "Reprovado no Eval de Tier",
-                        style: {
-                          fontSize: "11px",
-                          padding: "2px 7px",
-                          borderRadius: "5px",
-                          fontFamily: "monospace",
-                          backgroundColor: qualRes.status === "approved" ? "var(--green-3, #132d21)" : qualRes.status === "testing" ? "var(--blue-3, #13253a)" : "var(--red-3, #3b1219)",
-                          color: qualRes.status === "approved" ? "var(--green-11, #3dd68c)" : qualRes.status === "testing" ? "var(--blue-11, #70b8ff)" : "var(--red-11, #ff9592)",
-                          fontWeight: "600"
-                        }
-                      },
-                      qualRes.status === "testing" ? "Qualificando..." : qualRes.status === "approved" ? `Tier ✓ ${qualRes.score ?? "-"} pts` : `Reprovado · ${qualRes.error || "Eval"}`
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: () => handleTestSingleModel(mid),
-                        disabled: (testRes == null ? void 0 : testRes.status) === "testing",
-                        title: "Ping rápido de conectividade e latência",
-                        style: {
-                          borderRadius: "6px",
-                          padding: "4px 9px",
-                          backgroundColor: "var(--affordance-subtle, #232323)",
-                          color: "var(--text-secondary, #c7c7c7)",
-                          border: "1px solid var(--border-primary, #333333)",
-                          fontSize: "11px",
-                          fontWeight: "500",
-                          cursor: (testRes == null ? void 0 : testRes.status) === "testing" ? "not-allowed" : "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "4px"
-                        }
-                      },
-                      SVG_ICONS.pulse({ h, width: 11, height: 11 }),
-                      "Testar"
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: () => handleQualifySingleModel(mid),
-                        disabled: (qualRes == null ? void 0 : qualRes.status) === "testing",
-                        title: "Roda teste real de Tool-Calling + Schema JSON para qualificar o modelo a entrar nos Tiers",
-                        style: {
-                          borderRadius: "6px",
-                          padding: "4px 9px",
-                          backgroundColor: "var(--affordance-subtle, #232323)",
-                          color: "var(--nm-primary-text)",
-                          border: "1px solid var(--border-primary, #333333)",
-                          fontSize: "11px",
-                          fontWeight: "600",
-                          cursor: (qualRes == null ? void 0 : qualRes.status) === "testing" ? "not-allowed" : "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "4px"
-                        }
-                      },
-                      SVG_ICONS.shield({ h, width: 11, height: 11 }),
-                      (qualRes == null ? void 0 : qualRes.status) === "testing" ? "Qualificando..." : "Qualificar"
-                    ),
-                    (() => {
-                      const rowGroup = item.primaryGroup || getModelGroups(item)[0];
-                      const mode = getModelAccessMode(mid, rowGroup, vipPolicy, disabledModels);
-                      return h(
-                        "div",
-                        { className: "nm-mode-group" },
-                        [
-                          { id: "auto", label: "Auto" },
-                          { id: "vip", label: "VIP" },
-                          { id: "blocked", label: "Bloq." }
-                        ].map(
-                          (opt) => h(
-                            "button",
-                            {
-                              key: opt.id,
-                              type: "button",
-                              className: "nm-mode-btn",
-                              "data-active": mode === opt.id ? opt.id : void 0,
-                              onClick: () => handleSetModelAccessMode(mid, opt.id),
-                              title: opt.id === "auto" ? "Liberado no pool automático dos agentes" : opt.id === "vip" ? "Reservado para Iris e Conselho" : "Bloqueado para roteamento automático"
-                            },
-                            opt.label
-                          )
-                        )
-                      );
-                    })()
-                  )
-                );
-              })
-            ),
-            // Pagination Footer
-            h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  paddingTop: "12px",
-                  borderTop: "1px solid var(--border-primary, #2e2e2e)",
-                  flexWrap: "wrap",
-                  gap: "10px"
-                }
-              },
-              h(
-                "div",
-                { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
-                pageSize === 0 ? `Exibindo todos os ${filteredModels.length} modelos` : `Exibindo ${Math.min((currentPage - 1) * pageSize + 1, filteredModels.length)}–${Math.min(
-                  currentPage * pageSize,
-                  filteredModels.length
-                )} de ${filteredModels.length} modelos`
-              ),
-              h(
-                "div",
-                { style: { display: "flex", alignItems: "center", gap: "6px" } },
-                h(
-                  "button",
-                  {
-                    onClick: () => setCurrentPage((p) => Math.max(1, p - 1)),
-                    disabled: currentPage <= 1,
-                    style: {
-                      borderRadius: "6px",
-                      padding: "4px 10px",
-                      backgroundColor: "var(--affordance-subtle, #232323)",
-                      color: currentPage <= 1 ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      cursor: currentPage <= 1 ? "not-allowed" : "pointer",
-                      fontSize: "11px",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "4px"
-                    }
-                  },
-                  SVG_ICONS.chevronLeft({ h, width: 13, height: 13 }),
-                  "Anterior"
-                ),
-                h(
-                  "span",
-                  { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)", padding: "0 6px" } },
-                  `Página ${currentPage} de ${totalPages}`
-                ),
-                h(
-                  "button",
-                  {
-                    onClick: () => setCurrentPage((p) => Math.min(totalPages, p + 1)),
-                    disabled: currentPage >= totalPages,
-                    style: {
-                      borderRadius: "6px",
-                      padding: "4px 10px",
-                      backgroundColor: "var(--affordance-subtle, #232323)",
-                      color: currentPage >= totalPages ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      cursor: currentPage >= totalPages ? "not-allowed" : "pointer",
-                      fontSize: "11px",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "4px"
-                    }
-                  },
-                  "Próxima",
-                  SVG_ICONS.chevronRight({ h, width: 13, height: 13 })
-                ),
+                // Tabs
                 h(
                   "div",
-                  { style: { display: "flex", alignItems: "center", gap: "4px", marginLeft: "10px" } },
-                  h("span", { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } }, "Por página:"),
-                  [15, 30, 50, 0].map(
-                    (sz) => h(
+                  { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+                  [
+                    { id: "all", label: `Todos os Grupos (${groupCounts.all})` },
+                    { id: "nexusmind_openai", label: `Saldo OpenAI (${groupCounts.nexusmind_openai})` },
+                    { id: "nexusmind_anthropic", label: `Saldo Claude (${groupCounts.nexusmind_anthropic})` },
+                    { id: "nexusmind_antigravity", label: `Antigravity-Saldo (${groupCounts.nexusmind_antigravity})` },
+                    { id: "nexusmind_grok", label: `Grok (${groupCounts.nexusmind_grok})` }
+                  ].map(
+                    (tab) => h(
                       "button",
                       {
-                        key: sz,
+                        key: tab.id,
                         onClick: () => {
-                          setPageSize(sz);
+                          setSelectedGroupTab(tab.id);
                           setCurrentPage(1);
                         },
                         style: {
-                          borderRadius: "5px",
-                          padding: "2px 7px",
+                          borderRadius: "6px",
+                          padding: "5px 10px",
                           border: "none",
-                          backgroundColor: pageSize === sz ? "var(--affordance-selected, #333333)" : "transparent",
-                          color: pageSize === sz ? "var(--text-primary, #ffffff)" : "var(--text-tertiary, #a4a4a4)",
-                          fontSize: "11px",
-                          cursor: "pointer"
+                          backgroundColor: selectedGroupTab === tab.id ? "var(--affordance-selected, #333333)" : "transparent",
+                          color: selectedGroupTab === tab.id ? "var(--text-primary, #ffffff)" : "var(--text-tertiary, #a4a4a4)",
+                          cursor: "pointer",
+                          fontSize: "12px",
+                          fontWeight: selectedGroupTab === tab.id ? "600" : "500"
                         }
                       },
-                      sz === 0 ? "Todos" : String(sz)
+                      tab.label
+                    )
+                  )
+                ),
+                // Search Input & Filter Toggles
+                h(
+                  "div",
+                  { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+                  h(
+                    "div",
+                    {
+                      style: {
+                        position: "relative",
+                        display: "flex",
+                        alignItems: "center"
+                      }
+                    },
+                    h("input", {
+                      type: "text",
+                      placeholder: "Buscar modelo...",
+                      value: searchQuery,
+                      onChange: (e) => {
+                        setSearchQuery(e.target.value);
+                        setCurrentPage(1);
+                      },
+                      style: {
+                        borderRadius: "6px",
+                        backgroundColor: "var(--surface-inset, #101010)",
+                        border: "1px solid var(--border-primary, #333333)",
+                        color: "var(--text-primary, #ffffff)",
+                        padding: "5px 10px 5px 28px",
+                        fontSize: "12px",
+                        outline: "none",
+                        width: "180px"
+                      }
+                    }),
+                    h(
+                      "div",
+                      {
+                        style: {
+                          position: "absolute",
+                          left: "9px",
+                          color: "var(--text-tertiary, #a4a4a4)",
+                          pointerEvents: "none",
+                          display: "flex"
+                        }
+                      },
+                      SVG_ICONS.search({ h, width: 13, height: 13 })
+                    )
+                  ),
+                  h(
+                    "button",
+                    {
+                      onClick: () => {
+                        setFilterReasoning((v) => !v);
+                        setCurrentPage(1);
+                      },
+                      style: {
+                        borderRadius: "6px",
+                        padding: "5px 10px",
+                        border: `1px solid ${filterReasoning ? "var(--blue-7, #3b6ea5)" : "var(--border-primary, #333333)"}`,
+                        backgroundColor: filterReasoning ? "var(--blue-3, #13253a)" : "transparent",
+                        color: filterReasoning ? "var(--blue-11, #70b8ff)" : "var(--text-tertiary, #a4a4a4)",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                        fontWeight: "500"
+                      }
+                    },
+                    "Thinking / Reasoning"
+                  ),
+                  h(
+                    "button",
+                    {
+                      onClick: () => {
+                        setFilterFree((v) => !v);
+                        setCurrentPage(1);
+                      },
+                      style: {
+                        borderRadius: "6px",
+                        padding: "5px 10px",
+                        border: `1px solid ${filterFree ? "var(--green-7, #28714f)" : "var(--border-primary, #333333)"}`,
+                        backgroundColor: filterFree ? "var(--green-3, #132d21)" : "transparent",
+                        color: filterFree ? "var(--green-11, #3dd68c)" : "var(--text-tertiary, #a4a4a4)",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                        fontWeight: "500"
+                      }
+                    },
+                    "Apenas Free"
+                  ),
+                  (statusFilter !== "all" || selectedGroupTab !== "all" || filterFree || filterReasoning || searchQuery.trim() !== "") && h(
+                    "button",
+                    {
+                      onClick: () => {
+                        setSelectedGroupTab("all");
+                        setStatusFilter("all");
+                        setFilterFree(false);
+                        setFilterReasoning(false);
+                        setSearchQuery("");
+                        setCurrentPage(1);
+                      },
+                      style: {
+                        borderRadius: "6px",
+                        padding: "5px 10px",
+                        border: "1px solid var(--border-primary, #333333)",
+                        backgroundColor: "var(--affordance-subtle, #232323)",
+                        color: "var(--text-secondary, #c7c7c7)",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                        fontWeight: "500"
+                      }
+                    },
+                    "Limpar filtros"
+                  )
+                )
+              ),
+              // Status & Healthcheck Segmented Filter Bar
+              h(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    flexWrap: "wrap"
+                  }
+                },
+                h(
+                  "span",
+                  {
+                    style: {
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      fontSize: "11px",
+                      color: "var(--text-tertiary, #a4a4a4)",
+                      marginRight: "4px"
+                    }
+                  },
+                  SVG_ICONS.filter({ h, width: 12, height: 12 }),
+                  "Status:"
+                ),
+                [
+                  { id: "all", label: `Todos (${statusCounts.all})`, accent: "var(--text-primary, #ffffff)" },
+                  { id: "active", label: `Ativos (${statusCounts.active})`, accent: "var(--green-11, #3dd68c)" },
+                  { id: "disabled", label: `Desativados (${statusCounts.disabled})`, accent: "var(--text-secondary, #c7c7c7)" },
+                  { id: "online", label: `Online (${statusCounts.online})`, accent: "var(--green-11, #3dd68c)" },
+                  { id: "error", label: `Com Erro (${statusCounts.error})`, accent: "var(--red-11, #ff9592)" }
+                ].map((st) => {
+                  const active = statusFilter === st.id;
+                  return h(
+                    "button",
+                    {
+                      key: st.id,
+                      onClick: () => {
+                        setStatusFilter(st.id);
+                        setCurrentPage(1);
+                      },
+                      style: {
+                        borderRadius: "6px",
+                        padding: "4px 10px",
+                        border: `1px solid ${active ? st.accent : "var(--border-primary, #2e2e2e)"}`,
+                        backgroundColor: active ? "var(--affordance-selected, #2e2e2e)" : "transparent",
+                        color: active ? st.accent : "var(--text-tertiary, #a4a4a4)",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                        fontWeight: active ? "600" : "500"
+                      }
+                    },
+                    st.label
+                  );
+                })
+              ),
+              // Batch Action Bar (Seleção & Gestão em Massa — Padrão Buzz)
+              (() => {
+                const allFilteredActive = filteredModels.length > 0 && filteredModels.every((m) => !disabledModels.includes(m.id));
+                const btnNeutral = {
+                  borderRadius: "6px",
+                  padding: "4px 10px",
+                  backgroundColor: "var(--affordance-subtle, #232323)",
+                  color: "var(--text-secondary, #c7c7c7)",
+                  border: "1px solid var(--border-primary, #333333)",
+                  cursor: "pointer",
+                  fontSize: "11px",
+                  fontWeight: "500",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px"
+                };
+                return h(
+                  "div",
+                  {
+                    style: {
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                      backgroundColor: "var(--bg-panel, #1a1a1a)",
+                      border: "1px solid var(--border-primary, #333333)",
+                      borderRadius: "8px",
+                      padding: "8px 12px"
+                    }
+                  },
+                  h(
+                    "label",
+                    {
+                      style: {
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        fontSize: "12px",
+                        color: "var(--text-secondary, #c7c7c7)",
+                        cursor: "pointer"
+                      }
+                    },
+                    h("input", {
+                      type: "checkbox",
+                      className: "nm-check",
+                      checked: allFilteredActive,
+                      onChange: handleToggleAllFiltered
+                    }),
+                    h(
+                      "span",
+                      null,
+                      allFilteredActive ? `Todos os ${filteredModels.length} filtrados ativos` : `Selecionar todos os ${filteredModels.length} filtrados`
+                    ),
+                    disabledModels.length > 0 && h(
+                      "span",
+                      { style: { color: "var(--text-tertiary, #a4a4a4)", fontSize: "11px" } },
+                      `· ${disabledModels.length} desativados`
+                    )
+                  ),
+                  h(
+                    "div",
+                    { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+                    h("button", { onClick: handleEnableFilteredBulk, style: btnNeutral }, "Ativar filtrados"),
+                    h("button", { onClick: handleDisableFilteredBulk, style: btnNeutral }, "Desativar filtrados"),
+                    h("button", { onClick: handleDisableFreeBulk, style: btnNeutral }, "Desativar :free"),
+                    h(
+                      "button",
+                      { onClick: handleBatchTestVisible, style: btnNeutral },
+                      SVG_ICONS.sparkles({ h, width: 12, height: 12 }),
+                      "Testar visíveis"
+                    ),
+                    h(
+                      "button",
+                      {
+                        onClick: handleBatchQualifyVisible,
+                        title: "Roda teste real de Tool-Calling + Schema nos modelos visíveis para qualificar nos Tiers",
+                        style: {
+                          ...btnNeutral,
+                          color: "var(--nm-primary-text)",
+                          borderColor: "var(--nm-primary-border, var(--border-primary, #333333))"
+                        }
+                      },
+                      SVG_ICONS.shield({ h, width: 12, height: 12 }),
+                      "Qualificar visíveis"
+                    ),
+                    h(
+                      "button",
+                      {
+                        onClick: handleQuickProtectVips,
+                        style: {
+                          ...btnNeutral,
+                          color: "var(--nm-warn)",
+                          borderColor: "var(--nm-warn-border)"
+                        }
+                      },
+                      "Proteger VIPs"
+                    ),
+                    h(
+                      "button",
+                      {
+                        onClick: handleBatchDisableUnavailable,
+                        style: {
+                          ...btnNeutral,
+                          color: "var(--red-11, #ff9592)"
+                        }
+                      },
+                      "Desativar c/ erro"
+                    )
+                  )
+                );
+              })(),
+              // Ranking Rápido de Healthcheck (apenas quando há modelos testados ao vivo)
+              (() => {
+                const tested = Object.entries(modelTests).filter(([, t]) => t.status === "ok" || t.status === "error");
+                if (tested.length === 0) return null;
+                const onlineSorted = tested.filter(([, t]) => t.status === "ok" && typeof t.latency === "number").sort((a, b) => (a[1].latency ?? 999999) - (b[1].latency ?? 999999));
+                const okCount = onlineSorted.length;
+                const pct = Math.round(okCount / tested.length * 100);
+                const top3 = onlineSorted.slice(0, 3);
+                return h(
+                  "div",
+                  {
+                    style: {
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                      padding: "8px 12px",
+                      borderRadius: "8px",
+                      backgroundColor: "var(--bg-panel, #1a1a1a)",
+                      border: "1px solid var(--border-primary, #2e2e2e)",
+                      fontSize: "11px"
+                    }
+                  },
+                  h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                    h("span", { style: { fontWeight: "600", color: "var(--green-11, #3dd68c)" } }, "Ping Real:"),
+                    top3.length === 0 ? h("span", { style: { color: "var(--red-11, #ff9592)" } }, "Nenhum modelo online nos testes recentes.") : top3.map(
+                      ([mid, t], idx) => h(
+                        "span",
+                        {
+                          key: mid,
+                          style: {
+                            padding: "2px 7px",
+                            borderRadius: "5px",
+                            backgroundColor: idx === 0 ? "var(--green-3, #132d21)" : "var(--affordance-subtle, #232323)",
+                            color: idx === 0 ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)",
+                            fontFamily: "monospace",
+                            fontWeight: idx === 0 ? "600" : "500"
+                          }
+                        },
+                        `#${idx + 1} ${mid} (${t.latency}ms)`
+                      )
+                    )
+                  ),
+                  h(
+                    "span",
+                    { style: { color: "var(--text-tertiary, #a4a4a4)", fontFamily: "monospace" } },
+                    `Estabilidade: ${okCount}/${tested.length} online (${pct}%)`
+                  )
+                );
+              })(),
+              // Model List Rows (Buzz-native flat container)
+              h(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    flexDirection: "column",
+                    backgroundColor: "var(--bg-panel, #1a1a1a)",
+                    border: "1px solid var(--border-primary, #2e2e2e)",
+                    borderRadius: "10px",
+                    overflow: "hidden"
+                  }
+                },
+                paginatedModels.length === 0 ? h(
+                  "div",
+                  {
+                    style: {
+                      padding: "28px 16px",
+                      textAlign: "center",
+                      color: "var(--text-tertiary, #a4a4a4)",
+                      fontSize: "12px"
+                    }
+                  },
+                  statusFilter === "online" || statusFilter === "error" ? "Nenhum modelo corresponde a este filtro ainda. Clique em 'Testar visíveis' para rodar o healthcheck." : "Nenhum modelo encontrado com os filtros atuais."
+                ) : paginatedModels.map((item, idx) => {
+                  const mid = item.id;
+                  const isDisabled = disabledModels.includes(mid);
+                  const lower = mid.toLowerCase();
+                  const isThinking = lower.includes("reasoning") || lower.includes("think") || lower.includes("r1") || lower.includes("luna");
+                  const isFree = lower.includes(":free") || lower.includes("free");
+                  const testRes = modelTests[mid];
+                  const qualRes = modelQualifications[mid];
+                  return h(
+                    "div",
+                    {
+                      key: mid,
+                      className: "nm-list-row",
+                      style: {
+                        opacity: isDisabled ? 0.5 : 1
+                      }
+                    },
+                    // Left: Toggle Checkbox + Model Name & Badges
+                    h(
+                      "div",
+                      { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 } },
+                      h("input", {
+                        type: "checkbox",
+                        className: "nm-check",
+                        checked: !isDisabled,
+                        onChange: () => handleToggleModel(mid)
+                      }),
+                      h(
+                        "div",
+                        { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
+                        h(
+                          "div",
+                          { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
+                          h(
+                            "span",
+                            {
+                              style: {
+                                fontWeight: "500",
+                                fontSize: "12px",
+                                fontFamily: "monospace",
+                                color: isDisabled ? "var(--text-tertiary, #808080)" : "var(--text-primary, #ffffff)",
+                                textDecoration: isDisabled ? "line-through" : "none"
+                              }
+                            },
+                            mid
+                          ),
+                          isThinking && h(
+                            "span",
+                            {
+                              style: {
+                                fontSize: "9px",
+                                padding: "1px 5px",
+                                borderRadius: "4px",
+                                backgroundColor: "var(--blue-3, #13253a)",
+                                color: "var(--blue-11, #70b8ff)",
+                                fontWeight: "600"
+                              }
+                            },
+                            "THINKING"
+                          ),
+                          isFree && h(
+                            "span",
+                            {
+                              style: {
+                                fontSize: "9px",
+                                padding: "1px 5px",
+                                borderRadius: "4px",
+                                backgroundColor: "var(--affordance-subtle, #282828)",
+                                color: "var(--text-secondary, #c7c7c7)",
+                                fontWeight: "600"
+                              }
+                            },
+                            "FREE"
+                          )
+                        ),
+                        h(
+                          "div",
+                          { style: { fontSize: "11px", color: "var(--text-tertiary, #808080)" } },
+                          item.context_window ? `Ctx: ${formatNumber(item.context_window)} tokens` : "Ctx: 128k tokens"
+                        )
+                      )
+                    ),
+                    // Right: Test Button + Status Badge + Sync Indicator
+                    h(
+                      "div",
+                      { style: { display: "flex", alignItems: "center", gap: "8px" } },
+                      testRes && h(
+                        "span",
+                        {
+                          style: {
+                            fontSize: "11px",
+                            padding: "2px 7px",
+                            borderRadius: "5px",
+                            fontFamily: "monospace",
+                            backgroundColor: testRes.status === "ok" ? "var(--green-3, #132d21)" : testRes.status === "testing" ? "var(--blue-3, #13253a)" : "var(--red-3, #3b1219)",
+                            color: testRes.status === "ok" ? "var(--green-11, #3dd68c)" : testRes.status === "testing" ? "var(--blue-11, #70b8ff)" : "var(--red-11, #ff9592)",
+                            fontWeight: "500"
+                          }
+                        },
+                        testRes.status === "testing" ? "Testando..." : testRes.status === "ok" ? `${testRes.latency}ms · OK` : `Erro · ${testRes.errorMsg || "Falha"}`
+                      ),
+                      qualRes && h(
+                        "span",
+                        {
+                          title: qualRes.status === "approved" ? qualRes.qualifiedTiers && qualRes.qualifiedTiers.length > 0 ? `Aprovado nos Tiers: ${qualRes.qualifiedTiers.join(", ")}` : "Aprovado no Eval de Tool-Calling (>= 70 pts)" : qualRes.error || "Reprovado no Eval de Tier",
+                          style: {
+                            fontSize: "11px",
+                            padding: "2px 7px",
+                            borderRadius: "5px",
+                            fontFamily: "monospace",
+                            backgroundColor: qualRes.status === "approved" ? "var(--green-3, #132d21)" : qualRes.status === "testing" ? "var(--blue-3, #13253a)" : "var(--red-3, #3b1219)",
+                            color: qualRes.status === "approved" ? "var(--green-11, #3dd68c)" : qualRes.status === "testing" ? "var(--blue-11, #70b8ff)" : "var(--red-11, #ff9592)",
+                            fontWeight: "600"
+                          }
+                        },
+                        qualRes.status === "testing" ? "Qualificando..." : qualRes.status === "approved" ? `Tier ✓ ${qualRes.score ?? "-"} pts` : `Reprovado · ${qualRes.error || "Eval"}`
+                      ),
+                      h(
+                        "button",
+                        {
+                          onClick: () => handleTestSingleModel(mid),
+                          disabled: (testRes == null ? void 0 : testRes.status) === "testing",
+                          title: "Ping rápido de conectividade e latência",
+                          style: {
+                            borderRadius: "6px",
+                            padding: "4px 9px",
+                            backgroundColor: "var(--affordance-subtle, #232323)",
+                            color: "var(--text-secondary, #c7c7c7)",
+                            border: "1px solid var(--border-primary, #333333)",
+                            fontSize: "11px",
+                            fontWeight: "500",
+                            cursor: (testRes == null ? void 0 : testRes.status) === "testing" ? "not-allowed" : "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px"
+                          }
+                        },
+                        SVG_ICONS.pulse({ h, width: 11, height: 11 }),
+                        "Testar"
+                      ),
+                      h(
+                        "button",
+                        {
+                          onClick: () => handleQualifySingleModel(mid),
+                          disabled: (qualRes == null ? void 0 : qualRes.status) === "testing",
+                          title: "Roda teste real de Tool-Calling + Schema JSON para qualificar o modelo a entrar nos Tiers",
+                          style: {
+                            borderRadius: "6px",
+                            padding: "4px 9px",
+                            backgroundColor: "var(--affordance-subtle, #232323)",
+                            color: "var(--nm-primary-text)",
+                            border: "1px solid var(--border-primary, #333333)",
+                            fontSize: "11px",
+                            fontWeight: "600",
+                            cursor: (qualRes == null ? void 0 : qualRes.status) === "testing" ? "not-allowed" : "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px"
+                          }
+                        },
+                        SVG_ICONS.shield({ h, width: 11, height: 11 }),
+                        (qualRes == null ? void 0 : qualRes.status) === "testing" ? "Qualificando..." : "Qualificar"
+                      ),
+                      (() => {
+                        const rowGroup = item.primaryGroup || getModelGroups(item)[0];
+                        const mode = getModelAccessMode(mid, rowGroup, vipPolicy, disabledModels);
+                        return h(
+                          "div",
+                          { className: "nm-mode-group" },
+                          [
+                            { id: "auto", label: "Auto" },
+                            { id: "vip", label: "VIP" },
+                            { id: "blocked", label: "Bloq." }
+                          ].map(
+                            (opt) => h(
+                              "button",
+                              {
+                                key: opt.id,
+                                type: "button",
+                                className: "nm-mode-btn",
+                                "data-active": mode === opt.id ? opt.id : void 0,
+                                onClick: () => handleSetModelAccessMode(mid, opt.id),
+                                title: opt.id === "auto" ? "Liberado no pool automático dos agentes" : opt.id === "vip" ? "Reservado para Iris e Conselho" : "Bloqueado para roteamento automático"
+                              },
+                              opt.label
+                            )
+                          )
+                        );
+                      })()
+                    )
+                  );
+                })
+              ),
+              // Pagination Footer
+              h(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    paddingTop: "12px",
+                    borderTop: "1px solid var(--border-primary, #2e2e2e)",
+                    flexWrap: "wrap",
+                    gap: "10px"
+                  }
+                },
+                h(
+                  "div",
+                  { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
+                  pageSize === 0 ? `Exibindo todos os ${filteredModels.length} modelos` : `Exibindo ${Math.min((currentPage - 1) * pageSize + 1, filteredModels.length)}–${Math.min(
+                    currentPage * pageSize,
+                    filteredModels.length
+                  )} de ${filteredModels.length} modelos`
+                ),
+                h(
+                  "div",
+                  { style: { display: "flex", alignItems: "center", gap: "6px" } },
+                  h(
+                    "button",
+                    {
+                      onClick: () => setCurrentPage((p) => Math.max(1, p - 1)),
+                      disabled: currentPage <= 1,
+                      style: {
+                        borderRadius: "6px",
+                        padding: "4px 10px",
+                        backgroundColor: "var(--affordance-subtle, #232323)",
+                        color: currentPage <= 1 ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
+                        border: "1px solid var(--border-primary, #333333)",
+                        cursor: currentPage <= 1 ? "not-allowed" : "pointer",
+                        fontSize: "11px",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "4px"
+                      }
+                    },
+                    SVG_ICONS.chevronLeft({ h, width: 13, height: 13 }),
+                    "Anterior"
+                  ),
+                  h(
+                    "span",
+                    { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)", padding: "0 6px" } },
+                    `Página ${currentPage} de ${totalPages}`
+                  ),
+                  h(
+                    "button",
+                    {
+                      onClick: () => setCurrentPage((p) => Math.min(totalPages, p + 1)),
+                      disabled: currentPage >= totalPages,
+                      style: {
+                        borderRadius: "6px",
+                        padding: "4px 10px",
+                        backgroundColor: "var(--affordance-subtle, #232323)",
+                        color: currentPage >= totalPages ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
+                        border: "1px solid var(--border-primary, #333333)",
+                        cursor: currentPage >= totalPages ? "not-allowed" : "pointer",
+                        fontSize: "11px",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "4px"
+                      }
+                    },
+                    "Próxima",
+                    SVG_ICONS.chevronRight({ h, width: 13, height: 13 })
+                  ),
+                  h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "4px", marginLeft: "10px" } },
+                    h("span", { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } }, "Por página:"),
+                    [15, 30, 50, 0].map(
+                      (sz) => h(
+                        "button",
+                        {
+                          key: sz,
+                          onClick: () => {
+                            setPageSize(sz);
+                            setCurrentPage(1);
+                          },
+                          style: {
+                            borderRadius: "5px",
+                            padding: "2px 7px",
+                            border: "none",
+                            backgroundColor: pageSize === sz ? "var(--affordance-selected, #333333)" : "transparent",
+                            color: pageSize === sz ? "var(--text-primary, #ffffff)" : "var(--text-tertiary, #a4a4a4)",
+                            fontSize: "11px",
+                            cursor: "pointer"
+                          }
+                        },
+                        sz === 0 ? "Todos" : String(sz)
+                      )
                     )
                   )
                 )
               )
             )
-          )
-        )
+          );
+          return renderAppShell(React, {
+            title: "NexusMind Gateway",
+            icon: SVG_ICONS.dashboard({ h, width: 14, height: 14 }),
+            statusBadge: h(
+              "span",
+              { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } },
+              "Online"
+            ),
+            tabs: shellTabs,
+            activeTab: activeSection,
+            onTabChange: (tab) => setActiveSection(tab),
+            tabVariant: "segmented",
+            navLabel: "Navegação do NexusMind Gateway",
+            actions: shellActions,
+            banner: statusBanner,
+            hostUI,
+            children: sectionBody
+          });
+        })()
       )
     );
   }
@@ -10949,10 +12265,12 @@ export {
   DECISION_CONTEXT_MAX_CHARS,
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
+  HOST_UI_AUDIT,
   LOCAL_ROUTER_BASE_URL,
   NEXUSMIND_AUTH_JSON_PATHS,
   NEXUSMIND_THEME_CSS,
   OFFICIAL_ENDPOINTS,
+  SEMANTIC_HEX_ALLOWLIST,
   SESSION_FILE_PATHS,
   VIP_TIER_GROUP_MAP,
   apply,
@@ -10961,6 +12279,7 @@ export {
   applyVipLaddersToControlPlane,
   buildModelRankingSnapshot,
   classifyGatewayError,
+  createDevShowcaseTabComponent,
   createNexusMindDecisionProvider,
   executeAgentFailover,
   extractHttpStatusFromText,
@@ -10971,6 +12290,7 @@ export {
   getModelGroups,
   hydrateCanonicalGroupKeys,
   inject,
+  isDevShowcaseEnabled,
   isLocalRouterTierModel,
   isVipAgent,
   loadGatewayUsageByModel,
@@ -10984,7 +12304,18 @@ export {
   quarantineModel,
   readPrivateSessionFile,
   releaseQuarantine,
+  renderAppShell,
+  renderAreaChart,
+  renderBarList,
+  renderDataAge,
+  renderEmptyState,
+  renderKpiTile,
+  renderMetricChip,
+  renderSkeleton,
+  renderSparkline,
+  renderStatusBorder,
   resolveGroupKey,
+  resolveHostUI,
   resolveQualityProbeEndpoint,
   runBatchQualityBench,
   runModelQualityProbe,
