@@ -297,8 +297,8 @@ export function createLocalRouterTabComponent(ctx: Context) {
           isOnline &&
             h(
               "span",
-              { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-              `v${health?.version || "2.0"} · PID ${health?.pid || "—"} · Uptime ${formatUptime(health?.uptime_sec)}`
+              { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } },
+              `v${health?.version || "2.0"}, PID ${health?.pid || "—"}, uptime ${formatUptime(health?.uptime_sec)}`
             )
         ),
         h(
@@ -386,19 +386,19 @@ export function createLocalRouterTabComponent(ctx: Context) {
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "TAXA DE SUCESSO"),
-          h("div", { className: "nm-kpi-val" }, `${(metrics?.success_rate_pct ?? 100).toFixed(1)}%`),
+          h("span", { className: "nm-kpi-label" }, "Taxa de sucesso"),
+          h("div", { className: "nm-kpi-val nm-num" }, `${(metrics?.success_rate_pct ?? 100).toFixed(1)}%`),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `${metrics?.ok_count ?? 0}/${metrics?.window_size ?? 0} HTTP 200 · ${metrics?.failed_count ?? 0} falhas`
+            `${metrics?.ok_count ?? 0}/${metrics?.window_size ?? 0} HTTP 200, ${metrics?.failed_count ?? 0} falhas`
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "RECUPERAÇÕES EM VOO"),
-          h("div", { className: "nm-kpi-val" }, String(metrics?.hops_recovered ?? 0)),
+          h("span", { className: "nm-kpi-label" }, "Recuperações em voo"),
+          h("div", { className: "nm-kpi-val nm-num" }, String(metrics?.hops_recovered ?? 0)),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
@@ -408,27 +408,27 @@ export function createLocalRouterTabComponent(ctx: Context) {
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "LATÊNCIA MEDIANA (P50)"),
+          h("span", { className: "nm-kpi-label" }, "Latência mediana (p50)"),
           h(
             "div",
-            { className: "nm-kpi-val" },
+            { className: "nm-kpi-val nm-num" },
             metrics?.p50_latency_ms ? `${(metrics.p50_latency_ms / 1000).toFixed(2)}s` : "—"
           ),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            "Circuit Breaker de latência ativo (60s/120s)"
+            "Circuit breaker de latência ativo (60s/120s)"
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "CIRCUITOS ABERTOS"),
-          h("div", { className: "nm-kpi-val" }, String(totalOpenCircuits)),
+          h("span", { className: "nm-kpi-label" }, "Circuitos abertos"),
+          h("div", { className: "nm-kpi-val nm-num" }, String(totalOpenCircuits)),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `${Object.keys(openModelCircuits).length} modelo(s) · ${Object.keys(openProviderCircuits).length} provedor(es)`
+            `${Object.keys(openModelCircuits).length} modelo(s), ${Object.keys(openProviderCircuits).length} provedor(es)`
           )
         )
       ),
@@ -450,7 +450,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
           h(
             "div",
             { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-warn)" } },
-            "Circuit Breakers Ativos (Cooldown 180s)"
+            "Circuit breakers ativos (cooldown 180s)"
           ),
           h(
             "div",
@@ -458,15 +458,15 @@ export function createLocalRouterTabComponent(ctx: Context) {
             ...Object.entries(openProviderCircuits).map(([prov, info]) =>
               h(
                 "span",
-                { key: `prov-${prov}`, className: "nm-pill", "data-tone": "err", title: info.reason },
-                `PROVEDOR ${prov} · ${Math.round(info.remaining_sec)}s`
+                { key: `prov-${prov}`, className: "nm-pill nm-num", "data-tone": "err", title: info.reason },
+                `Provedor ${prov} (${Math.round(info.remaining_sec)}s)`
               )
             ),
             ...Object.entries(openModelCircuits).map(([mod, info]) =>
               h(
                 "span",
-                { key: `mod-${mod}`, className: "nm-pill", "data-tone": "warn", title: info.reason },
-                `${mod} · ${Math.round(info.remaining_sec)}s`
+                { key: `mod-${mod}`, className: "nm-pill nm-num", "data-tone": "warn", title: info.reason },
+                `${mod} (${Math.round(info.remaining_sec)}s)`
               )
             )
           )
@@ -497,7 +497,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                 "span",
                 {
                   key: a.provider,
-                  className: "nm-pill nm-mono",
+                  className: "nm-pill nm-num",
                   "data-tone": (a.approvedCount || 0) > 0 ? "ok" : a.online ? undefined : "err",
                   style: { fontSize: "10.5px" },
                 },
@@ -507,8 +507,8 @@ export function createLocalRouterTabComponent(ctx: Context) {
           ),
           h(
             "span",
-            { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `${health.discovery_report.autoApprovedCount ?? 0} Auto · ${health.discovery_report.vipApprovedCount ?? 0} VIP · ${formatShortTime(health.discovery_report.updatedAt)}`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `${health.discovery_report.autoApprovedCount ?? 0} auto, ${health.discovery_report.vipApprovedCount ?? 0} VIP (${formatShortTime(health.discovery_report.updatedAt)})`
           )
         ),
 
@@ -555,8 +555,8 @@ export function createLocalRouterTabComponent(ctx: Context) {
                   gap: "8px",
                   padding: "10px 12px",
                   borderRadius: "8px",
-                  backgroundColor: "var(--surface-inset, #101010)",
-                  border: `1px solid ${isEditing ? "var(--nm-primary, #eab308)" : "var(--border-primary, #2a2a2a)"}`,
+                  backgroundColor: "var(--surface-inset, var(--nm-inset))",
+                  border: `1px solid ${isEditing ? "var(--nm-primary)" : "var(--border-primary, var(--nm-border))"}`,
                 },
               },
               // Linha principal do Tier
@@ -678,7 +678,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                                     style: {
                                       background: "transparent",
                                       border: "none",
-                                      color: "var(--red-11, #ff9592)",
+                                      color: "var(--nm-danger)",
                                       cursor: "pointer",
                                       padding: "0 2px",
                                       fontSize: "11px",
@@ -699,13 +699,13 @@ export function createLocalRouterTabComponent(ctx: Context) {
                     h(
                       "span",
                       {
-                        className: "nm-pill nm-mono",
+                        className: "nm-pill nm-num",
                         "data-tone": probe.ok ? "ok" : "err",
                         style: { fontSize: "10.5px" },
                       },
                       probe.ok
-                        ? `${probe.actualModel || "OK"} · hop ${probe.hop} · ${probe.latencyMs}ms`
-                        : `HTTP ${probe.status || "ERR"}`
+                        ? `${probe.actualModel || "OK"} (hop ${probe.hop}, ${probe.latencyMs}ms)`
+                        : `HTTP ${probe.status || "erro"}`
                     ),
                   isManual &&
                     h(
@@ -756,19 +756,20 @@ export function createLocalRouterTabComponent(ctx: Context) {
                       alignItems: "center",
                       gap: "8px",
                       paddingTop: "8px",
-                      borderTop: "1px dashed var(--border-primary, #2e2e2e)",
+                      borderTop: "1px dashed var(--border-primary, var(--nm-border))",
                     },
                   },
                   h(
                     "select",
                     {
+                      className: "nm-select",
                       value: draftApi,
                       onChange: (e: any) => setDraftApi(String(e.target.value)),
                       title: "API / Provedor",
                       style: {
-                        backgroundColor: "var(--bg-panel, #1a1a1a)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        color: "var(--nm-fg, #ffffff)",
+                        backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                        border: "1px solid var(--border-primary, var(--nm-border))",
+                        color: "var(--text-primary, var(--nm-fg))",
                         borderRadius: "6px",
                         padding: "5px 8px",
                         fontSize: "11.5px",
@@ -779,13 +780,14 @@ export function createLocalRouterTabComponent(ctx: Context) {
                   h(
                     "select",
                     {
+                      className: "nm-select",
                       value: draftModel,
                       onChange: (e: any) => setDraftModel(String(e.target.value)),
                       title: "Modelo do catálogo desta API",
                       style: {
-                        backgroundColor: "var(--bg-panel, #1a1a1a)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        color: "var(--nm-fg, #ffffff)",
+                        backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                        border: "1px solid var(--border-primary, var(--nm-border))",
+                        color: "var(--text-primary, var(--nm-fg))",
                         borderRadius: "6px",
                         padding: "5px 8px",
                         fontSize: "11.5px",
@@ -797,13 +799,14 @@ export function createLocalRouterTabComponent(ctx: Context) {
                   ),
                   h("input", {
                     type: "text",
+                    className: "nm-input",
                     placeholder: "ou digite ID exato do modelo...",
                     value: draftCustomModel,
                     onChange: (e: any) => setDraftCustomModel(String(e.target.value)),
                     style: {
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      color: "var(--nm-fg, #ffffff)",
+                      backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                      border: "1px solid var(--border-primary, var(--nm-border))",
+                      color: "var(--text-primary, var(--nm-fg))",
                       borderRadius: "6px",
                       padding: "5px 8px",
                       fontSize: "11.5px",
@@ -813,13 +816,14 @@ export function createLocalRouterTabComponent(ctx: Context) {
                   h(
                     "select",
                     {
+                      className: "nm-select",
                       value: draftPosition,
                       onChange: (e: any) => setDraftPosition(String(e.target.value)),
                       title: "Posição na escada",
                       style: {
-                        backgroundColor: "var(--bg-panel, #1a1a1a)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        color: "var(--nm-fg, #ffffff)",
+                        backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                        border: "1px solid var(--border-primary, var(--nm-border))",
+                        color: "var(--text-primary, var(--nm-fg))",
                         borderRadius: "6px",
                         padding: "5px 8px",
                         fontSize: "11.5px",
@@ -870,8 +874,8 @@ export function createLocalRouterTabComponent(ctx: Context) {
           absorbedEntries.length > 0 &&
             h(
               "span",
-              { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-              `Erros absorvidos: ${absorbedEntries.slice(0, 3).map(([k, v]) => `${k} (${v}×)`).join(" · ")}`
+              { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+              `Erros absorvidos: ${absorbedEntries.slice(0, 3).map(([k, v]) => `${k} (${v}×)`).join(", ")}`
             )
         ),
         (metrics?.recent_events || []).length === 0
@@ -885,14 +889,14 @@ export function createLocalRouterTabComponent(ctx: Context) {
               { style: { overflowX: "auto" } },
               h(
                 "table",
-                { style: { width: "100%", borderCollapse: "collapse", fontSize: "11.5px" } },
+                { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } },
                 h(
                   "thead",
                   null,
                   h(
                     "tr",
-                    { style: { textAlign: "left", color: "var(--nm-muted)", borderBottom: "1px solid var(--border-primary, #2e2e2e)" } },
-                    ["Hora", "Tier", "Modelo Real", "Provedor", "Hop", "Status", "Latência"].map((col) =>
+                    { style: { textAlign: "left", color: "var(--nm-muted)", borderBottom: "1px solid var(--border-primary, var(--nm-border))" } },
+                    ["Hora", "Tier", "Modelo real", "Provedor", "Hop", "Estado", "Latência"].map((col) =>
                       h("th", { key: col, style: { padding: "6px 8px", fontWeight: 500 } }, col)
                     )
                   )
@@ -905,21 +909,21 @@ export function createLocalRouterTabComponent(ctx: Context) {
                       "tr",
                       {
                         key: `${ev.ts}-${idx}`,
-                        style: { borderBottom: "1px solid var(--border-primary, #222222)" },
+                        style: { borderBottom: "1px solid var(--border-primary, var(--nm-border))" },
                       },
-                      h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
+                      h("td", { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
                       h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg)" } }, ev.requested_model),
                       h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg-secondary)" } }, ev.actual_model || "—"),
-                      h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, ev.provider || "—"),
+                      h("td", { style: { padding: "6px 8px", color: "var(--nm-muted)" } }, ev.provider || "—"),
                       h(
                         "td",
                         { style: { padding: "6px 8px" } },
                         h(
                           "span",
                           {
-                            className: "nm-pill nm-mono",
+                            className: "nm-pill nm-num",
                             "data-tone": ev.hop > 0 ? "warn" : "ok",
-                            style: { fontSize: "10px" },
+                            style: { fontSize: "10.5px" },
                           },
                           ev.sticky_attempt && ev.sticky_attempt > 0
                             ? `sticky #${ev.sticky_attempt}`
@@ -932,16 +936,16 @@ export function createLocalRouterTabComponent(ctx: Context) {
                         h(
                           "span",
                           {
-                            className: "nm-pill nm-mono",
+                            className: "nm-pill nm-num",
                             "data-tone": ev.status === 200 ? "ok" : "err",
-                            style: { fontSize: "10px" },
+                            style: { fontSize: "10.5px" },
                           },
                           String(ev.status)
                         )
                       ),
                       h(
                         "td",
-                        { className: "nm-mono nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } },
+                        { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } },
                         `${ev.latency_ms}ms`
                       )
                     )

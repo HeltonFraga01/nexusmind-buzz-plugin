@@ -461,55 +461,55 @@ export function createAutopilotFailoverTabComponent(
           h(
             "div",
             { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-            h("span", { className: "nm-kpi-label" }, "AUTOPILOTO FAILOVER"),
+            h("span", { className: "nm-kpi-label" }, "Autopiloto failover"),
             h(
               "span",
               { className: "nm-pill", "data-tone": autopilotCfg.enabled ? "ok" : "warn" },
-              autopilotCfg.enabled ? "ATIVO" : "PAUSADO"
+              autopilotCfg.enabled ? "Ativo" : "Pausado"
             )
           ),
-          h("div", { className: "nm-kpi-val" }, autopilotCfg.enabled ? "Vigilância 24/7" : "Manual"),
+          h("div", { className: "nm-kpi-val nm-num" }, autopilotCfg.enabled ? "Vigilância 24/7" : "Manual"),
           h(
             "div",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `Poll ${autopilotCfg.pollIntervalSec}s · ${failoverLog.length} eventos registrados`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `Verificação a cada ${autopilotCfg.pollIntervalSec}s, ${failoverLog.length} eventos`
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "ESCUDO VIP (IRIS & CONSELHO)"),
-          h("div", { className: "nm-kpi-val" }, `${vipAgents.length} VIP · ${workerAgents.length} Pool`),
+          h("span", { className: "nm-kpi-label" }, "Escudo VIP (Iris e Conselho)"),
+          h("div", { className: "nm-kpi-val nm-num" }, `${vipAgents.length} VIP / ${workerAgents.length} pool`),
           h(
             "div",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `${allVipTargetModels.length} modelos VIP (${vipAgentActiveModels.length} em uso · ${vipPolicy.vipModels.length} marcados)`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `${allVipTargetModels.length} modelos VIP (${vipAgentActiveModels.length} em uso, ${vipPolicy.vipModels.length} marcados)`
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "CIRCUIT BREAKER (QUARENTENA)"),
+          h("span", { className: "nm-kpi-label" }, "Circuit breaker (quarentena)"),
           h(
             "div",
-            { className: "nm-kpi-val", style: { color: quarantineList.length > 0 ? "var(--nm-danger)" : "var(--nm-ok)" } },
+            { className: "nm-kpi-val nm-num", style: { color: quarantineList.length > 0 ? "var(--nm-danger)" : "var(--nm-ok)" } },
             `${quarantineList.length} isolado${quarantineList.length === 1 ? "" : "s"}`
           ),
           h(
             "div",
             { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            quarantineList.length > 0 ? "Auto-expira após TTL de cooldown" : "Nenhum modelo em quarentena"
+            quarantineList.length > 0 ? "Auto-expira após cooldown" : "Nenhum modelo em quarentena"
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "BENCHMARK TOOL-CALLING"),
-          h("div", { className: "nm-kpi-val" }, benchList.length > 0 ? `${toolOkCount}/${benchList.length} OK` : "Não rodado"),
+          h("span", { className: "nm-kpi-label" }, "Benchmark tool-calling"),
+          h("div", { className: "nm-kpi-val nm-num" }, benchList.length > 0 ? `${toolOkCount}/${benchList.length} OK` : "Não rodado"),
           h(
             "div",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            benchProgress || (benchIssuesCount > 0 ? `${benchIssuesCount} modelo(s) com erro ou sem TC` : "Valida tool_calls + stream + latência")
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            benchProgress || (benchIssuesCount > 0 ? `${benchIssuesCount} modelo(s) com erro ou sem TC` : "Valida tool_calls, stream e latência")
           )
         )
       ),
@@ -667,9 +667,9 @@ export function createAutopilotFailoverTabComponent(
                   { style: { display: "flex", alignItems: "center", gap: "8px" } },
                   h("span", { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600 } }, q.model),
                   h("span", { className: "nm-pill", "data-tone": "danger" }, q.errorKind),
-                  h("span", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `expira em ${fmtRemaining(q.expiresAt)}`)
+                  h("span", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `expira em ${fmtRemaining(q.expiresAt)}`)
                 ),
-                h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${q.reason}${q.lastAgent ? ` · ${q.lastAgent}` : ""}`)
+                h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${q.reason}${q.lastAgent ? ` (${q.lastAgent})` : ""}`)
               ),
               h(
                 "button",
@@ -695,10 +695,10 @@ export function createAutopilotFailoverTabComponent(
         h(
           "div",
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (Fonte Única: model-control-plane.json)"),
+          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (fonte única: model-control-plane.json)"),
           h(
             "span",
-            { className: "nm-mono", style: { fontSize: "10.5px", color: "var(--nm-muted)" } },
+            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
             cpVipLadders ? "Sincronizado com group/vip-iris e group/vip-leadership" : "Carregando model-control-plane.json..."
           )
         ),
@@ -816,7 +816,7 @@ export function createAutopilotFailoverTabComponent(
                     },
                   }),
                 h("span", { style: { fontWeight: 600 } }, a.name || a.key),
-                h("span", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, shortModel),
+                h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, shortModel),
                 h(
                   "button",
                   {
@@ -915,7 +915,7 @@ export function createAutopilotFailoverTabComponent(
               h(
                 "tr",
                 null,
-                ["Modelo", "Escopo", "Qualidade", "Tool-Call", "Stream", "Latência", "Status / Erro", "Ação"].map((col) =>
+                ["Modelo", "Escopo", "Qualidade", "Tool-call", "Stream", "Latência", "Estado / erro", "Ação"].map((col) =>
                   h("th", { key: col }, col)
                 )
               )
@@ -962,7 +962,7 @@ export function createAutopilotFailoverTabComponent(
                       h(
                         "td",
                         {
-                          className: "nm-mono nm-num",
+                          className: "nm-num",
                           style: {
                             fontWeight: 700,
                             color: b.qualityScore >= 75 ? "var(--nm-ok)" : b.qualityScore >= 40 ? "var(--nm-warn)" : "var(--nm-danger)",
@@ -980,7 +980,7 @@ export function createAutopilotFailoverTabComponent(
                         null,
                         h("span", { className: "nm-pill", "data-tone": b.streamOk ? "ok" : "danger" }, b.streamOk ? "Íntegro" : "Corte")
                       ),
-                      h("td", { className: "nm-mono nm-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
+                      h("td", { className: "nm-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
                       h("td", { style: { fontSize: "11px", color: b.online ? "var(--nm-muted)" : "var(--nm-danger)" } }, b.errorMsg || "Saudável"),
                       h(
                         "td",
@@ -1034,7 +1034,7 @@ export function createAutopilotFailoverTabComponent(
                   return h(
                     "tr",
                     { key: ev.id },
-                    h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
+                    h("td", { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
                     h(
                       "td",
                       null,
@@ -1056,7 +1056,7 @@ export function createAutopilotFailoverTabComponent(
                         h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", maxWidth: "280px", whiteSpace: "normal" } }, errDisp.detail)
                       )
                     ),
-                    h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, ev.trigger),
+                    h("td", { style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, ev.trigger),
                     h(
                       "td",
                       null,

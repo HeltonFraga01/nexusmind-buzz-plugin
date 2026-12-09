@@ -54,14 +54,21 @@ function fmtMs(ms: number | null | undefined): string {
   return `${Math.round(ms)}ms`;
 }
 
+function fmtUsdPtBr(val: number, decimals: number): string {
+  return `US$ ${val.toLocaleString("pt-BR", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+}
+
 function fmtCost(usd: number, opts?: { isFree?: boolean; estimatedProbeUsd?: number | null }): string {
-  if (opts?.isFree) return "FREE";
+  if (opts?.isFree) return "Grátis";
   if (Number.isFinite(usd) && usd > 0) {
-    if (usd < 0.001) return `$${(usd * 1000).toFixed(2)}/1k`;
-    return `$${usd.toFixed(4)}`;
+    if (usd < 0.001) return `${fmtUsdPtBr(usd * 1000, 2)}/1k`;
+    return fmtUsdPtBr(usd, 4);
   }
   if (typeof opts?.estimatedProbeUsd === "number" && opts.estimatedProbeUsd > 0) {
-    return `~$${opts.estimatedProbeUsd.toFixed(4)}`;
+    return `~${fmtUsdPtBr(opts.estimatedProbeUsd, 4)}`;
   }
   return "—";
 }
@@ -358,24 +365,24 @@ export function createModelRankingTabComponent(
               h(
                 "div",
                 { key: k.label, className: "nm-card-pad", style: { padding: "11px 13px" } },
-                h("div", { style: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--nm-muted)" } }, k.label),
-                h("div", { className: "nm-mono nm-num", style: { fontSize: "18px", fontWeight: 700, marginTop: "4px", color: k.tone === "ok" ? "var(--green-11, #3dd68c)" : k.tone === "warn" ? "var(--amber-11, #fbbf24)" : "var(--nm-fg)" } }, k.val),
-                h("div", { style: { fontSize: "10.5px", color: "var(--nm-muted)", marginTop: "2px" } }, k.sub)
+                h("div", { style: { fontSize: "11.5px", fontWeight: 500, color: "var(--nm-muted)" } }, k.label),
+                h("div", { className: "nm-num", style: { fontSize: "18px", fontWeight: 700, marginTop: "4px", color: k.tone === "ok" ? "var(--nm-ok)" : k.tone === "warn" ? "var(--nm-warn)" : "var(--nm-fg)" } }, k.val),
+                h("div", { style: { fontSize: "11px", color: "var(--nm-muted)", marginTop: "2px" } }, k.sub)
               )
             )
           ),
           h(
             "div",
             { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "12px" } },
-            // Gráfico 1: SVG Eval Score × Latência × Sucesso 24h (Top 9)
+            // Gráfico 1: SVG Eval Score × Latência × Sucesso 24h (Top 8)
             h(
               "div",
               { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", padding: "12px 14px" } },
               h(
                 "div",
                 { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                h("span", { style: { fontSize: "12.5px", fontWeight: 700 } }, "Eval SOTA v2 · Score × Latência × Prod 24h"),
-                h("span", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, "0–100 pts")
+                h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Eval SOTA v2 (score, latência e prod 24h)"),
+                h("span", { className: "nm-num", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, "0–100 pts")
               ),
               h(
                 "svg",
@@ -385,24 +392,24 @@ export function createModelRankingTabComponent(
                   const score = Math.max(0, Math.min(100, Number(m.evalScore || 0)));
                   const barW = Math.max(4, (score / 100) * 190);
                   const color = !m.online
-                    ? "var(--red-11, #f87171)"
+                    ? "var(--nm-danger)"
                     : m.policyState === "blocked"
-                    ? "var(--amber-11, #fbbf24)"
+                    ? "var(--nm-warn)"
                     : m.policyState === "vip"
-                    ? "#c084fc"
-                    : "var(--green-11, #3dd68c)";
+                    ? "var(--nm-primary)"
+                    : "var(--nm-ok)";
                   const shortName = String(m.model || "").split("/").pop() || m.model;
                   const label = shortName.length > 22 ? shortName.slice(0, 20) + "…" : shortName;
                   const prodPct = m.prod24h?.successRate24hPct;
                   return h(
                     "g",
                     { key: m.model },
-                    h("text", { x: 0, y: y + 12, fill: "var(--text-secondary, #c7c7c7)", fontSize: "10.5", fontFamily: "ui-monospace, monospace" }, label),
-                    h("rect", { x: 150, y: y + 2, width: 190, height: 13, rx: 4, fill: "rgba(255,255,255,0.06)" }),
+                    h("text", { x: 0, y: y + 12, fill: "var(--text-secondary, var(--nm-fg-secondary))", fontSize: "10.5", style: { fontFamily: "inherit" } }, label),
+                    h("rect", { x: 150, y: y + 2, width: 190, height: 13, rx: 4, fill: "var(--surface-inset, var(--nm-inset))" }),
                     h("rect", { x: 150, y: y + 2, width: barW, height: 13, rx: 4, fill: color }),
                     h(
                       "text",
-                      { x: 348, y: y + 12, fill: "var(--text-primary, #f3f4f6)", fontSize: "10", fontFamily: "ui-monospace, monospace" },
+                      { x: 348, y: y + 12, fill: "var(--text-primary, var(--nm-fg))", fontSize: "10", style: { fontFamily: "inherit", fontVariantNumeric: "tabular-nums" } },
                       `${score.toFixed(1)} · ${fmtMs(m.latencyMs)}${typeof prodPct === "number" ? ` · ${Math.round(prodPct)}%` : ""}`
                     )
                   );
@@ -416,24 +423,24 @@ export function createModelRankingTabComponent(
               h(
                 "div",
                 { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                h("span", { style: { fontSize: "12.5px", fontWeight: 700 } }, "Saúde por Provedor (API NexusMind)"),
-                h("span", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, `${cpProviders.length} provedores`)
+                h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Saúde por provedor (API NexusMind)"),
+                h("span", { className: "nm-num", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, `${cpProviders.length} provedores`)
               ),
               cpProviders.map((p) => {
                 const pct = Math.max(0, Math.min(100, Number(p.healthPct || 0)));
-                const toneColor = pct >= 70 ? "var(--green-11, #3dd68c)" : pct >= 40 ? "var(--amber-11, #fbbf24)" : "var(--red-11, #f87171)";
+                const toneColor = pct >= 70 ? "var(--nm-ok)" : pct >= 40 ? "var(--nm-warn)" : "var(--nm-danger)";
                 return h(
                   "div",
                   { key: p.provider, style: { display: "flex", flexDirection: "column", gap: "4px" } },
                   h(
                     "div",
                     { style: { display: "flex", justifyContent: "space-between", fontSize: "11.5px" } },
-                    h("span", { className: "nm-mono", style: { fontWeight: 600 } }, String(p.provider || "").replace("nexusmind_", "")),
-                    h("span", { className: "nm-mono", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${p.approved}/${p.total} aprov. · ${p.online} online · ${fmtMs(p.avgLatencyMs)}`)
+                    h("span", { style: { fontWeight: 600 } }, String(p.provider || "").replace("nexusmind_", "")),
+                    h("span", { className: "nm-num", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${p.approved}/${p.total} aprov. · ${p.online} online · ${fmtMs(p.avgLatencyMs)}`)
                   ),
                   h(
                     "div",
-                    { style: { height: "8px", borderRadius: "999px", backgroundColor: "rgba(255,255,255,0.07)", overflow: "hidden" } },
+                    { style: { height: "8px", borderRadius: "999px", backgroundColor: "var(--surface-inset, var(--nm-inset))", overflow: "hidden" } },
                     h("div", { style: { width: `${Math.max(4, pct)}%`, height: "100%", borderRadius: "999px", backgroundColor: toneColor } })
                   )
                 );
@@ -529,7 +536,7 @@ export function createModelRankingTabComponent(
               flexWrap: "wrap",
               gap: "10px",
               paddingTop: "8px",
-              borderTop: "1px solid var(--border-primary, #2a2a2a)",
+              borderTop: "1px solid var(--border-primary, var(--nm-border))",
             },
           },
           h(
@@ -538,20 +545,21 @@ export function createModelRankingTabComponent(
             // Estratégia
             h(
               "label",
-              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
+              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "var(--text-secondary, var(--nm-muted))" } },
               "Critério:",
               h(
                 "select",
                 {
+                  className: "nm-select",
                   value: policy.strategy,
                   onChange: (e: any) => updatePolicy((p) => ({ ...p, strategy: e.target.value as RoutingStrategy })),
                   style: {
-                    backgroundColor: "var(--surface-inset, #101010)",
-                    color: "var(--text-primary, #ffffff)",
-                    border: "1px solid var(--border-primary, #333333)",
+                    backgroundColor: "var(--surface-inset, var(--nm-inset))",
+                    color: "var(--text-primary, var(--nm-fg))",
+                    border: "1px solid var(--border-primary, var(--nm-border))",
                     borderRadius: "6px",
                     padding: "4px 8px",
-                    fontSize: "11px",
+                    fontSize: "11.5px",
                   },
                 },
                 STRATEGY_OPTIONS.map((s) => h("option", { key: s.id, value: s.id }, s.label))
@@ -560,29 +568,30 @@ export function createModelRankingTabComponent(
             // Teto de custo por requisição
             h(
               "label",
-              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
+              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "var(--text-secondary, var(--nm-muted))" } },
               "Teto custo/req:",
               h(
                 "select",
                 {
+                  className: "nm-select",
                   value: policy.maxCostPerReqUsd === null ? "" : String(policy.maxCostPerReqUsd),
                   onChange: (e: any) => {
                     const v = e.target.value ? Number(e.target.value) : null;
                     updatePolicy((p) => ({ ...p, maxCostPerReqUsd: v }));
                   },
                   style: {
-                    backgroundColor: "var(--surface-inset, #101010)",
-                    color: "var(--text-primary, #ffffff)",
-                    border: "1px solid var(--border-primary, #333333)",
+                    backgroundColor: "var(--surface-inset, var(--nm-inset))",
+                    color: "var(--text-primary, var(--nm-fg))",
+                    border: "1px solid var(--border-primary, var(--nm-border))",
                     borderRadius: "6px",
                     padding: "4px 8px",
-                    fontSize: "11px",
+                    fontSize: "11.5px",
                   },
                 },
                 h("option", { value: "" }, "Sem teto"),
-                h("option", { value: "0.005" }, "≤ $0.005"),
-                h("option", { value: "0.02" }, "≤ $0.020"),
-                h("option", { value: "0.05" }, "≤ $0.050")
+                h("option", { value: "0.005" }, "≤ US$ 0,005"),
+                h("option", { value: "0.02" }, "≤ US$ 0,020"),
+                h("option", { value: "0.05" }, "≤ US$ 0,050")
               )
             ),
             // Toggle Forçar :free (explicitamente pedido)
@@ -656,7 +665,7 @@ export function createModelRankingTabComponent(
           h(
             "span",
             { className: "nm-pill", "data-tone": "accent" },
-            activeWinner?.pinned ? "FIXADO" : "AUTO #1"
+            activeWinner?.pinned ? "Fixado" : "Auto #1"
           ),
           h(
             "span",
@@ -666,13 +675,13 @@ export function createModelRankingTabComponent(
           activeWinner &&
             h(
               "span",
-              { className: "nm-mono nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-              `score ${activeWinner.score} · ${activeWinner.calls.toLocaleString("pt-BR")} reqs · ${fmtCost(activeWinner.avgCostUsd)}`
+              { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } },
+              `score ${activeWinner.score}, ${activeWinner.calls.toLocaleString("pt-BR")} reqs, ${fmtCost(activeWinner.avgCostUsd)}`
             ),
           h(
             "span",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `(${usageSampleSize.toLocaleString("pt-BR")} chamadas · ${policy.autoAssignBlocked.length} bloqueados p/ auto)`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `(${usageSampleSize.toLocaleString("pt-BR")} chamadas, ${policy.autoAssignBlocked.length} bloqueados p/ auto)`
           )
         ),
         agentsList.length > 0 &&
@@ -721,15 +730,13 @@ export function createModelRankingTabComponent(
               "tr",
               {
                 style: {
-                  borderBottom: "1px solid var(--border-primary, #2e2e2e)",
+                  borderBottom: "1px solid var(--border-primary, var(--nm-border))",
                   textAlign: "left",
-                  color: "var(--text-tertiary, #808080)",
-                  fontSize: "10px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.04em",
+                  color: "var(--text-secondary, var(--nm-muted))",
+                  fontSize: "11.5px",
                 },
               },
-              ["#", "Modelo", "Auto-Designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map((col) =>
+              ["#", "Modelo", "Auto-designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map((col) =>
                 h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
               )
             )
@@ -743,7 +750,7 @@ export function createModelRankingTabComponent(
                   null,
                   h(
                     "td",
-                    { colSpan: 10, style: { padding: "24px", textAlign: "center", color: "var(--text-tertiary, #808080)" } },
+                    { colSpan: 10, style: { padding: "24px", textAlign: "center", color: "var(--text-secondary, var(--nm-muted))" } },
                     "Nenhum modelo corresponde aos critérios atuais."
                   )
                 )
@@ -751,43 +758,43 @@ export function createModelRankingTabComponent(
                   const isPinned = pinnedForTier === row.model;
                   const healthLabel =
                     row.online === true
-                      ? `OK · ${fmtMs(row.pingLatencyMs)}`
+                      ? `OK (${fmtMs(row.pingLatencyMs)})`
                       : row.online === false
-                      ? `Erro`
+                      ? "Erro"
                       : "—";
                   const healthColor =
-                    row.online === true ? "var(--green-11, #3dd68c)" : row.online === false ? "var(--red-11, #ff9592)" : "var(--text-tertiary, #808080)";
+                    row.online === true ? "var(--nm-ok)" : row.online === false ? "var(--nm-danger)" : "var(--text-secondary, var(--nm-muted))";
 
                   return h(
                     "tr",
                     {
                       key: row.model,
                       style: {
-                        borderBottom: "1px solid rgba(255,255,255,0.04)",
+                        borderBottom: "1px solid var(--border-primary, var(--nm-border))",
                         opacity: row.autoAssignBlocked ? 0.65 : 1,
                       },
                     },
-                    h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-tertiary, #808080)" } }, `${idx + 1}`),
+                    h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, `${idx + 1}`),
                     h(
                       "td",
-                      { style: { padding: "8px 12px", fontWeight: "500", color: "var(--text-primary, #ffffff)" } },
+                      { style: { padding: "8px 12px", fontWeight: "500", color: "var(--text-primary, var(--nm-fg))" } },
                       h("span", null, row.model),
                       h(
                         "span",
-                        { style: { marginLeft: "6px", fontSize: "10px", color: "var(--text-tertiary, #808080)", fontFamily: "monospace" } },
+                        { style: { marginLeft: "6px", fontSize: "11px", color: "var(--text-secondary, var(--nm-muted))" } },
                         row.group.replace("nexusmind_", "")
                       ),
                       row.isFree &&
                         h(
                           "span",
-                          { style: { marginLeft: "6px", fontSize: "9px", padding: "1px 5px", borderRadius: "4px", backgroundColor: "var(--affordance-subtle, #282828)", color: "var(--text-secondary, #c7c7c7)" } },
-                          "FREE"
+                          { className: "nm-pill", style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" } },
+                          "Grátis"
                         ),
                       isPinned &&
                         h(
                           "span",
-                          { className: "nm-pill", "data-tone": "accent", style: { marginLeft: "6px", fontSize: "9.5px", padding: "1px 6px" } },
-                          "FIXADO"
+                          { className: "nm-pill", "data-tone": "accent", style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" } },
+                          "Fixado"
                         )
                     ),
                     // Controle 1-clique em 3 estados: Auto | VIP | Bloq.
@@ -834,7 +841,7 @@ export function createModelRankingTabComponent(
                     ),
                     h(
                       "td",
-                      { style: { padding: "8px 12px", fontFamily: "monospace", fontWeight: "600", color: "var(--nm-fg)" } },
+                      { className: "nm-num", style: { padding: "8px 12px", fontWeight: "600", color: "var(--nm-fg)" } },
                       `${row.score}`,
                       row.toolCallOk !== null &&
                         h(
@@ -883,10 +890,9 @@ export function createModelRankingTabComponent(
                               h(
                                 "span",
                                 {
-                                  className: "nm-mono",
                                   style: {
-                                    fontSize: "10px",
-                                    color: "var(--text-tertiary, #a4a4a4)",
+                                    fontSize: "10.5px",
+                                    color: "var(--text-secondary, var(--nm-muted))",
                                     whiteSpace: "nowrap",
                                     overflow: "hidden",
                                     textOverflow: "ellipsis",
@@ -900,12 +906,12 @@ export function createModelRankingTabComponent(
                     ),
                     h(
                       "td",
-                      { style: { padding: "8px 12px", fontFamily: "monospace", fontSize: "11px", color: row.quarantined ? "var(--nm-danger)" : healthColor } },
+                      { className: "nm-num", style: { padding: "8px 12px", fontSize: "11.5px", color: row.quarantined ? "var(--nm-danger)" : healthColor } },
                       row.quarantined ? "Quarentena" : healthLabel
                     ),
-                    h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-secondary, #c7c7c7)" } }, row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"),
-                    h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-tertiary, #a4a4a4)" } }, fmtMs(row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs)),
-                    h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-tertiary, #a4a4a4)" } }, fmtCost(row.avgCostUsd, { isFree: row.isFree, estimatedProbeUsd: qualityBench?.[row.model]?.estimatedCostUsd ?? null })),
+                    h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-fg-secondary))" } }, row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"),
+                    h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtMs(row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs)),
+                    h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtCost(row.avgCostUsd, { isFree: row.isFree, estimatedProbeUsd: qualityBench?.[row.model]?.estimatedCostUsd ?? null })),
                     h(
                       "td",
                       { style: { padding: "8px 12px", whiteSpace: "nowrap" } },
@@ -915,33 +921,23 @@ export function createModelRankingTabComponent(
                         h(
                           "button",
                           {
+                            type: "button",
+                            className: "nm-btn",
+                            "data-variant": isPinned ? "soft" : "ghost",
                             onClick: () => togglePinForTier(row.model),
                             title: isPinned ? "Desafixar deste tier" : `Fixar como padrão para ${selectedTier}`,
-                            style: {
-                              padding: "3px 7px",
-                              borderRadius: "5px",
-                              border: "1px solid var(--border-primary, #333333)",
-                              backgroundColor: isPinned ? "var(--affordance-selected, #333333)" : "transparent",
-                              color: "var(--text-secondary, #c7c7c7)",
-                              fontSize: "10px",
-                              cursor: "pointer",
-                            },
+                            style: { padding: "3px 8px", fontSize: "11px" },
                           },
                           isPinned ? "Desafixar" : "Fixar"
                         ),
                         h(
                           "button",
                           {
+                            type: "button",
+                            className: "nm-btn",
+                            "data-variant": "ghost",
                             onClick: () => onTestSingleModel(row.model),
-                            style: {
-                              padding: "3px 7px",
-                              borderRadius: "5px",
-                              border: "1px solid var(--border-primary, #333333)",
-                              backgroundColor: "transparent",
-                              color: "var(--text-secondary, #c7c7c7)",
-                              fontSize: "10px",
-                              cursor: "pointer",
-                            },
+                            style: { padding: "3px 8px", fontSize: "11px" },
                           },
                           "Testar"
                         ),
@@ -950,18 +946,12 @@ export function createModelRankingTabComponent(
                           h(
                             "button",
                             {
+                              type: "button",
+                              className: "nm-btn",
+                              "data-variant": "soft",
                               onClick: () => handleApplyModel(row.model, row.group),
                               disabled: applyingModel === row.model,
-                              style: {
-                                padding: "3px 8px",
-                                borderRadius: "5px",
-                                border: "none",
-                                backgroundColor: "var(--affordance-subtle, #282828)",
-                                color: "var(--text-primary, #ffffff)",
-                                fontSize: "10px",
-                                fontWeight: "600",
-                                cursor: "pointer",
-                              },
+                              style: { padding: "3px 8px", fontSize: "11px", fontWeight: "600" },
                             },
                             applyingModel === row.model ? "..." : "Aplicar"
                           )
