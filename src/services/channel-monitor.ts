@@ -376,13 +376,13 @@ async function requestChannelMonitorEndpoint<T>(
     return fallbackStaleOrError("Token de autenticação ausente");
   }
 
-  const hostRequest = (ctx as any)?.host?.request;
-  if (typeof hostRequest !== "function") {
+  const host = (ctx as any)?.host;
+  if (!host || typeof host.request !== "function") {
     return fallbackStaleOrError("ctx.host.request indisponível neste runtime");
   }
 
   try {
-    const res = await hostRequest({
+    const res = await host.request({
       url,
       method: "GET",
       headers: {
