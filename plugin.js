@@ -4641,7 +4641,7 @@ const MCP_EMPTY_HEALTH_MESSAGE = "Sem medição de saúde ainda";
 const MCP_DEFAULT_MAX_CONCURRENCY = 6;
 const MCP_DEFAULT_USAGE_MAX_PAGES = 5;
 const MCP_MAX_PAGE_SIZE = 100;
-function getDefaultStorage() {
+function getDefaultStorage$1() {
   try {
     if (typeof localStorage !== "undefined" && localStorage) {
       return localStorage;
@@ -4688,6 +4688,11 @@ function isMcpUnauthorizedError(httpStatus, rawMessage) {
   if (httpStatus === 401) return true;
   const lower = String(rawMessage || "").toLowerCase();
   return lower.includes("invalid token") || lower.includes("unauthorized") || lower.includes("token expired") || lower.includes("expired token") || lower.includes("invalid_token");
+}
+function isMcpToolNotFoundError(httpStatus, rawMessage) {
+  if (httpStatus === 404 || httpStatus === 501) return true;
+  const lower = String(rawMessage || "").toLowerCase();
+  return lower.includes("unknown tool") || lower.includes("tool not found") || lower.includes("method not found") || lower.includes("not found: user_get_model_catalog") || lower.includes("unrecognized tool") || lower.includes("unsupported tool");
 }
 function shouldUseMcp(token, explicitPreferMcp) {
   if (typeof explicitPreferMcp === "boolean") return explicitPreferMcp;
@@ -4921,7 +4926,7 @@ function cleanQueryObject(raw) {
 }
 function createNexusMindMcpClient(ctx, options) {
   const mcpUrl = (options.mcpUrl || NEXUSMIND_MCP_API_URL).replace(/\/+$/, "");
-  const storage = options.storage !== void 0 ? options.storage : getDefaultStorage();
+  const storage = options.storage !== void 0 ? options.storage : getDefaultStorage$1();
   const timeoutMs = options.timeoutMs ?? 15e3;
   const userAgent = options.userAgent ?? "BuzzDesktop/2.3";
   const nowFn = options.now ?? (() => Date.now());
@@ -5272,6 +5277,20 @@ function createNexusMindMcpClient(ctx, options) {
         return { ...obj, platform_quotas: list };
       }
     }),
+    /** 8. user_get_model_catalog (T179/T181: catálogo vivo por chave/grupo com hash e if_none_match) */
+    getModelCatalog: (params = {}, opts) => {
+      const query = cleanQueryObject({
+        if_none_match: params.if_none_match
+      });
+      return callTool(
+        "user_get_model_catalog",
+        Object.keys(query).length > 0 ? { query } : {},
+        {
+          // Não usar cache interno do callTool quando if_none_match é enviado (o service de catálogo gerencia o cache + hash)
+          bypassCache: (opts == null ? void 0 : opts.bypassCache) ?? true
+        }
+      );
+    },
     /**
      * Curva diária de 7 ou 30 dias usando `user_get_usage_stats` (1 chamada por dia),
      * concorrência máxima de 6 em paralelo e cache permanente em localStorage por dia fechado.
@@ -11863,6 +11882,1675 @@ function createTrendAreaChartComponent(React) {
     );
   };
 }
+function resolveGatewayOrigin() {
+  try {
+    const u = new URL(NEXUSMIND_API_BASE_URL);
+    const host = u.hostname.startsWith("api.") ? u.hostname : `api.${u.hostname}`;
+    return `${u.protocol}//${host}`;
+  } catch {
+    return `${"https:"}//${"api.nexusmind.digital"}`;
+  }
+}
+const GATEWAY_ANTHROPIC_BASE_URL = resolveGatewayOrigin();
+const GATEWAY_OPENAI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1`;
+const GATEWAY_GEMINI_NATIVE_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1beta`;
+function envVarFor(prefix) {
+  return `${prefix}_API_KEY`;
+}
+const PLATFORM_PRESENTATION_MAP = Object.freeze({
+  openai: {
+    platformKey: "openai",
+    label: "OpenAI",
+    logoKey: "openai",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("OPENAI"),
+    defaultModel: "gpt-6.1-terra",
+    defaultCtx: 131072,
+    defaultOut: 8192,
+    isGeneric: false
+  },
+  anthropic: {
+    platformKey: "anthropic",
+    label: "Anthropic",
+    logoKey: "claude",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "anthropic",
+    baseUrl: GATEWAY_ANTHROPIC_BASE_URL,
+    piApi: "anthropic-messages",
+    piBaseUrl: GATEWAY_ANTHROPIC_BASE_URL,
+    apiKeyEnv: envVarFor("ANTHROPIC"),
+    defaultModel: "claude-sonnet-4-6",
+    defaultCtx: 2e5,
+    defaultOut: 8192,
+    isGeneric: false
+  },
+  gemini: {
+    platformKey: "gemini",
+    label: "Gemini",
+    logoKey: "gemini",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    nativeBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("GEMINI"),
+    defaultModel: "gemini-2.5-flash",
+    defaultCtx: 1048576,
+    defaultOut: 65536,
+    isGeneric: false
+  },
+  antigravity: {
+    platformKey: "antigravity",
+    label: "Antigravity",
+    logoKey: "gemini",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("ANTIGRAVITY"),
+    defaultModel: "gemini-2.5-flash",
+    defaultCtx: 1048576,
+    defaultOut: 65536,
+    isGeneric: false
+  },
+  grok: {
+    platformKey: "grok",
+    label: "Grok",
+    logoKey: "grok",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor("GROK"),
+    defaultModel: "grok-4.5",
+    defaultCtx: 131072,
+    defaultOut: 8192,
+    isGeneric: false
+  }
+});
+const CANONICAL_PLATFORM_PROVIDER_IDS = Object.freeze({
+  openai: "nexusmind_openai",
+  anthropic: "nexusmind_anthropic",
+  gemini: "nexusmind_gemini",
+  antigravity: "nexusmind_antigravity",
+  grok: "nexusmind_grok"
+});
+function normalizePlatformKey(rawPlatform, groupName) {
+  const p = String(rawPlatform || "").trim().toLowerCase();
+  if (p === "claude") return "anthropic";
+  if (p === "xai") return "grok";
+  if (p === "google" || p === "google-ai" || p === "vertex-gemini") return "gemini";
+  if (p) return p;
+  const n = String(groupName || "").trim().toLowerCase();
+  if (n.includes("antigravity")) return "antigravity";
+  if (n.includes("gemini")) return "gemini";
+  if (n.includes("claude") || n.includes("anthropic")) return "anthropic";
+  if (n.includes("grok") || n.includes("xai")) return "grok";
+  if (n.includes("openai") || n.includes("gpt")) return "openai";
+  return "custom";
+}
+function slugifyGroupSegment(input) {
+  return String(input || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "group";
+}
+function getPlatformPresentation(rawPlatform, groupName) {
+  const key = normalizePlatformKey(rawPlatform, groupName);
+  const known = PLATFORM_PRESENTATION_MAP[key];
+  if (known) return known;
+  const cleanLabel = key === "custom" ? String(groupName || "").trim() || "Grupo" : key.charAt(0).toUpperCase() + key.slice(1);
+  const envSlug = slugifyGroupSegment(key === "custom" ? groupName || "custom" : key).toUpperCase();
+  return {
+    platformKey: key,
+    label: cleanLabel,
+    logoKey: "generic",
+    accentToken: "var(--accent-9)",
+    accentSoftToken: "var(--accent-3)",
+    accentBorderToken: "var(--accent-7)",
+    engine: "openai",
+    baseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "openai-compatible",
+    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    apiKeyEnv: envVarFor(`NEXUSMIND_${envSlug}`),
+    defaultModel: "",
+    defaultCtx: 131072,
+    defaultOut: 8192,
+    isGeneric: true
+  };
+}
+function deriveProviderIdForGroup(group, usedIds) {
+  const platformKey = normalizePlatformKey(group.platform, group.name);
+  const canonicalId = CANONICAL_PLATFORM_PROVIDER_IDS[platformKey];
+  if (canonicalId && !usedIds.has(canonicalId)) {
+    usedIds.add(canonicalId);
+    return canonicalId;
+  }
+  const baseSlug = slugifyGroupSegment(group.name || platformKey);
+  const candidate = baseSlug.startsWith("nexusmind_") ? baseSlug : `nexusmind_${baseSlug}`;
+  if (!usedIds.has(candidate)) {
+    usedIds.add(candidate);
+    return candidate;
+  }
+  const withId = `${candidate}_${group.id}`;
+  usedIds.add(withId);
+  return withId;
+}
+function formatRateMultiplier(rate) {
+  if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) return "1x";
+  const rounded = Number(rate.toFixed(2));
+  return `${rounded}x`;
+}
+function buildAccountGroupsFromApi(input) {
+  const keysList = Array.isArray(input.keys) ? input.keys : [];
+  const ratesMap = input.rates && typeof input.rates === "object" ? input.rates : {};
+  const localKeys = input.localKeys && typeof input.localKeys === "object" ? input.localKeys : {};
+  const mergedGroupById = /* @__PURE__ */ new Map();
+  for (const g of Array.isArray(input.groups) ? input.groups : []) {
+    if (g && typeof g.id === "number") {
+      mergedGroupById.set(g.id, g);
+    }
+  }
+  for (const k of keysList) {
+    if ((k == null ? void 0 : k.group) && typeof k.group.id === "number" && !mergedGroupById.has(k.group.id)) {
+      mergedGroupById.set(k.group.id, k.group);
+    }
+  }
+  const activeKeyByGroupId = /* @__PURE__ */ new Map();
+  for (const k of keysList) {
+    if (!k || typeof k.group_id !== "number") continue;
+    const isKeyActive = String(k.status || "active").toLowerCase() === "active";
+    if (!isKeyActive) continue;
+    if (!activeKeyByGroupId.has(k.group_id)) {
+      activeKeyByGroupId.set(k.group_id, k);
+    }
+  }
+  const platformRank = {
+    openai: 1,
+    anthropic: 2,
+    antigravity: 3,
+    grok: 4,
+    gemini: 5
+  };
+  const sortedGroups = Array.from(mergedGroupById.values()).sort((a, b) => {
+    const pa = platformRank[normalizePlatformKey(a.platform, a.name)] ?? 99;
+    const pb = platformRank[normalizePlatformKey(b.platform, b.name)] ?? 99;
+    if (pa !== pb) return pa - pb;
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  });
+  const usedIds = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const g of sortedGroups) {
+    const providerId = deriveProviderIdForGroup(g, usedIds);
+    const presentation = getPlatformPresentation(g.platform, g.name);
+    const activeKey = activeKeyByGroupId.get(g.id) || null;
+    const localKeyVal = typeof localKeys[providerId] === "string" ? localKeys[providerId].trim() : "";
+    const apiKeyVal = typeof (activeKey == null ? void 0 : activeKey.key) === "string" ? activeKey.key.trim() : "";
+    const effectiveKey = apiKeyVal || localKeyVal;
+    const hasActiveKey = Boolean(activeKey || localKeyVal);
+    const groupStatus = String(g.status || "active").toLowerCase();
+    const isGroupActive = groupStatus === "active";
+    const enabled = isGroupActive && hasActiveKey;
+    let disabledReason = null;
+    if (!isGroupActive) {
+      disabledReason = `Grupo inativo na conta (${groupStatus})`;
+    } else if (!hasActiveKey) {
+      disabledReason = "Sem chave ativa vinculada a este grupo";
+    }
+    const overrideRate = ratesMap[String(g.id)];
+    const rateMultiplier = typeof overrideRate === "number" && Number.isFinite(overrideRate) && overrideRate > 0 ? overrideRate : typeof g.rate_multiplier === "number" && Number.isFinite(g.rate_multiplier) && g.rate_multiplier > 0 ? g.rate_multiplier : 1;
+    const cleanName = String(g.name || presentation.label).trim() || presentation.label;
+    const displayName = cleanName.toLowerCase().startsWith("nexusmind") ? cleanName : `NexusMind ${cleanName}`;
+    out.push({
+      id: providerId,
+      groupId: g.id,
+      platformKey: presentation.platformKey,
+      platformLabel: presentation.label,
+      groupName: cleanName,
+      displayName,
+      description: String(g.description || "").trim() || `Grupo ${cleanName} (${presentation.label}) via NexusMind Gateway`,
+      logoKey: presentation.logoKey,
+      accentToken: presentation.accentToken,
+      accentSoftToken: presentation.accentSoftToken,
+      accentBorderToken: presentation.accentBorderToken,
+      rateMultiplier,
+      subscriptionType: String(g.subscription_type || "standard"),
+      isExclusive: Boolean(g.is_exclusive),
+      status: groupStatus,
+      hasActiveKey,
+      enabled,
+      disabledReason,
+      activeKeyId: (activeKey == null ? void 0 : activeKey.id) ?? null,
+      activeKeyName: (activeKey == null ? void 0 : activeKey.name) ?? null,
+      defaultKey: effectiveKey,
+      defaultModel: presentation.defaultModel,
+      defaultCtx: presentation.defaultCtx,
+      defaultOut: presentation.defaultOut,
+      engine: presentation.engine,
+      baseUrl: presentation.baseUrl,
+      nativeBaseUrl: presentation.nativeBaseUrl,
+      piApi: presentation.piApi,
+      piBaseUrl: presentation.piBaseUrl,
+      apiKeyEnv: presentation.apiKeyEnv,
+      isGenericPlatform: presentation.isGeneric,
+      isOfflineFallback: false
+    });
+  }
+  return out;
+}
+function getOfflineFallbackGroups(localKeys = {}) {
+  const seeds = [
+    { id: "nexusmind_openai", platform: "openai", name: "Saldo OpenAI" },
+    { id: "nexusmind_anthropic", platform: "anthropic", name: "Saldo Claude" },
+    { id: "nexusmind_antigravity", platform: "antigravity", name: "Antigravity-Saldo" },
+    { id: "nexusmind_grok", platform: "grok", name: "Grok" },
+    { id: "nexusmind_gemini", platform: "gemini", name: "Gemini-Saldo" }
+  ];
+  return seeds.map((seed) => {
+    const pres = getPlatformPresentation(seed.platform, seed.name);
+    const localKey = typeof localKeys[seed.id] === "string" ? localKeys[seed.id].trim() : "";
+    const hasKey = Boolean(localKey);
+    return {
+      id: seed.id,
+      groupId: null,
+      platformKey: pres.platformKey,
+      platformLabel: pres.label,
+      groupName: seed.name,
+      displayName: `NexusMind ${seed.name}`,
+      description: `${seed.name} (modo offline — sem conexão)`,
+      logoKey: pres.logoKey,
+      accentToken: pres.accentToken,
+      accentSoftToken: pres.accentSoftToken,
+      accentBorderToken: pres.accentBorderToken,
+      rateMultiplier: 1,
+      subscriptionType: "standard",
+      isExclusive: false,
+      status: "offline",
+      hasActiveKey: hasKey,
+      enabled: hasKey,
+      disabledReason: hasKey ? null : "Sem conexão e sem chave local em auth.json",
+      activeKeyId: null,
+      activeKeyName: null,
+      defaultKey: localKey,
+      defaultModel: pres.defaultModel,
+      defaultCtx: pres.defaultCtx,
+      defaultOut: pres.defaultOut,
+      engine: pres.engine,
+      baseUrl: pres.baseUrl,
+      nativeBaseUrl: pres.nativeBaseUrl,
+      piApi: pres.piApi,
+      piBaseUrl: pres.piBaseUrl,
+      apiKeyEnv: pres.apiKeyEnv,
+      isGenericPlatform: pres.isGeneric,
+      isOfflineFallback: true
+    };
+  });
+}
+function accountGroupsToMap(groups) {
+  const map = {};
+  for (const g of groups) {
+    if (g == null ? void 0 : g.id) map[g.id] = g;
+  }
+  return map;
+}
+async function loadAccountGroups(ctx, options) {
+  var _a;
+  const resolvedToken = await options.getToken();
+  const useMcp = shouldUseMcp(resolvedToken, options.preferMcp);
+  let groupsRes;
+  let keysRes;
+  let ratesRes = null;
+  if (useMcp) {
+    const mcpClient = createNexusMindMcpClient(ctx, {
+      mcpUrl: options.mcpUrl,
+      getToken: () => resolvedToken,
+      storage: options.storage,
+      timeoutMs: options.timeoutMs,
+      now: options.now ? () => options.now().getTime() : void 0
+    });
+    const [gRes, kRes] = await Promise.all([
+      mcpClient.listGroups(),
+      mcpClient.listApiKeys({ page: 1, page_size: 100 })
+    ]);
+    groupsRes = gRes;
+    keysRes = kRes;
+  } else {
+    const client = createNexusMindApiClient(ctx, {
+      baseUrl: options.baseUrl,
+      getToken: () => resolvedToken,
+      storage: options.storage,
+      timeoutMs: options.timeoutMs,
+      now: options.now
+    });
+    const [gRes, kRes, rRes] = await Promise.all([
+      client.listAvailableGroups(),
+      client.listApiKeys({ page: 1, page_size: 100 }),
+      client.getUserGroupRates()
+    ]);
+    groupsRes = gRes;
+    keysRes = kRes;
+    ratesRes = rRes;
+  }
+  const rawGroups = Array.isArray(groupsRes.data) ? groupsRes.data : [];
+  const rawKeys = Array.isArray((_a = keysRes.data) == null ? void 0 : _a.items) ? keysRes.data.items : [];
+  const rawRates = (ratesRes == null ? void 0 : ratesRes.data) && typeof ratesRes.data === "object" ? ratesRes.data : null;
+  const bothFailed = (groupsRes.status === "error" || groupsRes.status === "empty") && rawGroups.length === 0 && rawKeys.length === 0;
+  if (bothFailed) {
+    return {
+      status: groupsRes.status === "error" ? "error" : "empty",
+      data: null,
+      fetched_at: groupsRes.fetched_at || keysRes.fetched_at || null,
+      source: groupsRes.source,
+      route: useMcp ? "mcp:user_list_groups" : "/groups/available",
+      error: groupsRes.error || keysRes.error
+    };
+  }
+  const built = buildAccountGroupsFromApi({
+    groups: rawGroups,
+    keys: rawKeys,
+    rates: rawRates,
+    localKeys: options.localKeys
+  });
+  const isAnyStale = groupsRes.status === "stale" || keysRes.status === "stale";
+  const status = built.length === 0 ? "empty" : isAnyStale ? "stale" : "live";
+  return {
+    status,
+    data: built,
+    fetched_at: groupsRes.fetched_at || keysRes.fetched_at || (options.now ? options.now() : /* @__PURE__ */ new Date()).toISOString(),
+    source: groupsRes.source !== "none" ? groupsRes.source : keysRes.source,
+    route: useMcp ? "mcp:user_list_groups" : "/groups/available",
+    ...groupsRes.error || keysRes.error ? { error: groupsRes.error || keysRes.error } : {}
+  };
+}
+function buildDynamicSyncProviders(groups) {
+  const out = {};
+  for (const g of groups) {
+    if (!(g == null ? void 0 : g.id)) continue;
+    out[g.id] = {
+      id: g.id,
+      groupName: g.groupName,
+      platform: g.platformKey,
+      engine: g.engine,
+      api_key_env: g.apiKeyEnv,
+      base_url: g.baseUrl,
+      ...g.nativeBaseUrl ? { native_base_url: g.nativeBaseUrl } : {},
+      display_name: g.displayName,
+      description: g.description,
+      default_ctx: g.defaultCtx,
+      default_out: g.defaultOut,
+      default_model: g.defaultModel,
+      pi_api: g.piApi,
+      pi_baseUrl: g.piBaseUrl,
+      rate_multiplier: g.rateMultiplier,
+      enabled: g.enabled
+    };
+  }
+  return out;
+}
+const MODEL_CATALOG_STORAGE_KEY = "nm_model_catalog_snapshot_v1";
+const CATALOG_STALE_MS = 5 * 60 * 1e3;
+const CATALOG_POLL_INTERVAL_MS = 10 * 60 * 1e3;
+const MISSING_LOCAL_SECRET_WARNING = "chave sem segredo neste computador";
+const PI_RESTART_NOTICE = "o Pi vê as mudanças depois de reiniciar o Buzz";
+let activeCatalogSnapshot = null;
+function setActiveCatalogSnapshot(snapshot) {
+  activeCatalogSnapshot = snapshot;
+}
+function getActiveCatalogSnapshot() {
+  return activeCatalogSnapshot;
+}
+const SHA256_K = new Uint32Array([
+  1116352408,
+  1899447441,
+  3049323471,
+  3921009573,
+  961987163,
+  1508970993,
+  2453635748,
+  2870763221,
+  3624381080,
+  310598401,
+  607225278,
+  1426881987,
+  1925078388,
+  2162078206,
+  2614888103,
+  3248222580,
+  3835390401,
+  4022224774,
+  264347078,
+  604807628,
+  770255983,
+  1249150122,
+  1555081692,
+  1996064986,
+  2554220882,
+  2821834349,
+  2952996808,
+  3210313671,
+  3336571891,
+  3584528711,
+  113926993,
+  338241895,
+  666307205,
+  773529912,
+  1294757372,
+  1396182291,
+  1695183700,
+  1986661051,
+  2177026350,
+  2456956037,
+  2730485921,
+  2820302411,
+  3259730800,
+  3345764771,
+  3516065817,
+  3600352804,
+  4094571909,
+  275423344,
+  430227734,
+  506948616,
+  659060556,
+  883997877,
+  958139571,
+  1322822218,
+  1537002063,
+  1747873779,
+  1955562222,
+  2024104815,
+  2227730452,
+  2361852424,
+  2428436474,
+  2756734187,
+  3204031479,
+  3329325298
+]);
+function utf8Bytes(str) {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(str);
+  }
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    let c = str.charCodeAt(i);
+    if (c < 128) bytes.push(c);
+    else if (c < 2048) bytes.push(192 | c >> 6, 128 | c & 63);
+    else bytes.push(224 | c >> 12, 128 | c >> 6 & 63, 128 | c & 63);
+  }
+  return new Uint8Array(bytes);
+}
+function sha256Hex(input) {
+  const bytes = utf8Bytes(input);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[bytes.length] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 4294967296), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+  let h0 = 1779033703;
+  let h1 = 3144134277;
+  let h2 = 1013904242;
+  let h3 = 2773480762;
+  let h4 = 1359893119;
+  let h5 = 2600822924;
+  let h6 = 528734635;
+  let h7 = 1541459225;
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = (w[i - 15] >>> 7 | w[i - 15] << 25) ^ (w[i - 15] >>> 18 | w[i - 15] << 14) ^ w[i - 15] >>> 3;
+      const s1 = (w[i - 2] >>> 17 | w[i - 2] << 15) ^ (w[i - 2] >>> 19 | w[i - 2] << 13) ^ w[i - 2] >>> 10;
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = (e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7);
+      const ch = e & f ^ ~e & g;
+      const temp1 = h + S1 + ch + SHA256_K[i] + w[i] >>> 0;
+      const S0 = (a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10);
+      const maj = a & b ^ a & c ^ b & c;
+      const temp2 = S0 + maj >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = d + temp1 >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2 >>> 0;
+    }
+    h0 = h0 + a >>> 0;
+    h1 = h1 + b >>> 0;
+    h2 = h2 + c >>> 0;
+    h3 = h3 + d >>> 0;
+    h4 = h4 + e >>> 0;
+    h5 = h5 + f >>> 0;
+    h6 = h6 + g >>> 0;
+    h7 = h7 + h >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("");
+}
+function stableStringify(value) {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => stableStringify(v)).join(",")}]`;
+  }
+  const obj = value;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+function computeCatalogHash(payload) {
+  const canonical = {
+    keys: [...payload.keys].sort((a, b) => a.id - b.id).map((k) => ({
+      id: k.id,
+      name: k.name,
+      status: k.status,
+      group_id: k.group_id,
+      expires_at: k.expires_at
+    })),
+    groups: [...payload.groups].sort((a, b) => a.id - b.id || a.provider_id.localeCompare(b.provider_id)).map((g) => ({
+      id: g.id,
+      provider_id: g.provider_id,
+      name: g.name,
+      platform: g.platform,
+      rate_multiplier: g.rate_multiplier,
+      has_key: g.has_key,
+      has_local_secret: g.has_local_secret,
+      accounts: g.accounts,
+      models: [...g.models].sort((a, b) => a.id.localeCompare(b.id)).map((m) => ({
+        id: m.id,
+        price: m.price,
+        context_window: m.context_window,
+        max_output: m.max_output,
+        input: [...m.input].sort(),
+        reasoning: m.reasoning,
+        available: m.available
+      }))
+    }))
+  };
+  return sha256Hex(stableStringify(canonical));
+}
+function toNullableFiniteNumber(val) {
+  if (val === null || val === void 0 || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+function toPositiveFiniteNumber(val, fallback = 1) {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+function normalizePriceSource(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "litellm" || s === "models.dev" || s === "openrouter" || s === "override" || s === "channel" || s === "none") {
+    return s;
+  }
+  return "none";
+}
+function normalizeModelPrice(rawPrice, groupMultiplier) {
+  if (!rawPrice || typeof rawPrice !== "object") {
+    return {
+      input_per_mtok: null,
+      output_per_mtok: null,
+      cache_read_per_mtok: null,
+      cache_write_per_mtok: null,
+      source: "none",
+      effective_multiplier: groupMultiplier
+    };
+  }
+  const source = normalizePriceSource(rawPrice.source);
+  const input = toNullableFiniteNumber(rawPrice.input_per_mtok);
+  const output = toNullableFiniteNumber(rawPrice.output_per_mtok);
+  const cacheRead = toNullableFiniteNumber(rawPrice.cache_read_per_mtok);
+  const cacheWrite = toNullableFiniteNumber(rawPrice.cache_write_per_mtok);
+  const effectiveMultiplier = toPositiveFiniteNumber(rawPrice.effective_multiplier, groupMultiplier);
+  if (source === "none" || input === null && output === null) {
+    return {
+      input_per_mtok: null,
+      output_per_mtok: null,
+      cache_read_per_mtok: null,
+      cache_write_per_mtok: null,
+      source: "none",
+      effective_multiplier: effectiveMultiplier
+    };
+  }
+  return {
+    input_per_mtok: input,
+    output_per_mtok: output,
+    cache_read_per_mtok: cacheRead,
+    cache_write_per_mtok: cacheWrite,
+    source,
+    effective_multiplier: effectiveMultiplier
+  };
+}
+function normalizeModelEntry(rawModel, groupMultiplier) {
+  const id = String(typeof rawModel === "string" ? rawModel : (rawModel == null ? void 0 : rawModel.id) || "").trim();
+  if (!id) return null;
+  const obj = typeof rawModel === "object" && rawModel !== null ? rawModel : {};
+  const inputArr = Array.isArray(obj.input) ? obj.input.map((v) => String(v || "").trim()).filter(Boolean) : [];
+  const thinkingArr = Array.isArray(obj.thinking_levels) ? obj.thinking_levels.map((v) => String(v || "").trim()).filter(Boolean) : void 0;
+  return {
+    id,
+    ...typeof obj.name === "string" && obj.name.trim() ? { name: obj.name.trim() } : {},
+    price: normalizeModelPrice(obj.price, groupMultiplier),
+    context_window: toNullableFiniteNumber(obj.context_window ?? obj.contextWindow),
+    max_output: toNullableFiniteNumber(obj.max_output ?? obj.maxTokens),
+    input: inputArr,
+    reasoning: typeof obj.reasoning === "boolean" ? obj.reasoning : null,
+    available: typeof obj.available === "boolean" ? obj.available : true,
+    ...thinkingArr && thinkingArr.length > 0 ? { thinking_levels: thinkingArr } : {},
+    ...typeof obj.tier === "string" && obj.tier.trim() ? { tier: obj.tier.trim() } : {}
+  };
+}
+function buildLocalKeyIndex(rawLocalKeys) {
+  const byProviderId = /* @__PURE__ */ new Map();
+  const byGroupId = /* @__PURE__ */ new Map();
+  const byKeyId = /* @__PURE__ */ new Map();
+  if (!rawLocalKeys) {
+    return { byProviderId, byGroupId, byKeyId };
+  }
+  if (Array.isArray(rawLocalKeys)) {
+    for (const entry of rawLocalKeys) {
+      const secret = String((entry == null ? void 0 : entry.secret) || "").trim();
+      if (!secret) continue;
+      if (entry.providerId) byProviderId.set(String(entry.providerId).trim(), secret);
+      if (typeof entry.groupId === "number" && Number.isFinite(entry.groupId)) {
+        byGroupId.set(entry.groupId, secret);
+      }
+      if (typeof entry.keyId === "number" && Number.isFinite(entry.keyId)) {
+        byKeyId.set(entry.keyId, secret);
+      }
+    }
+    return { byProviderId, byGroupId, byKeyId };
+  }
+  for (const [k, v] of Object.entries(rawLocalKeys)) {
+    const secret = String(v || "").trim();
+    if (!secret) continue;
+    byProviderId.set(k.trim(), secret);
+  }
+  return { byProviderId, byGroupId, byKeyId };
+}
+function maskKeyHint(rawKey, existingHint) {
+  if (existingHint && String(existingHint).trim()) return String(existingHint).trim();
+  const s = String(rawKey || "").trim();
+  if (!s) return "";
+  if (s.length <= 10) return `${s.slice(0, 3)}…`;
+  return `${s.slice(0, 6)}…${s.slice(-4)}`;
+}
+function normalizeMcpCatalogPayload(raw, opts = {}) {
+  const nowIso = opts.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const localIdx = buildLocalKeyIndex(opts.localKeys);
+  const rawKeys = Array.isArray(raw == null ? void 0 : raw.keys) ? raw.keys : [];
+  const rawGroups = Array.isArray(raw == null ? void 0 : raw.groups) ? raw.groups : [];
+  const usedProviderIds = /* @__PURE__ */ new Set();
+  const providerIdByGroupId = /* @__PURE__ */ new Map();
+  const sortedRawGroups = [...rawGroups].sort((a, b) => Number((a == null ? void 0 : a.id) ?? 0) - Number((b == null ? void 0 : b.id) ?? 0));
+  for (const rg of sortedRawGroups) {
+    const gid = Number(rg == null ? void 0 : rg.id);
+    if (!Number.isFinite(gid)) continue;
+    const explicitProvider = typeof (rg == null ? void 0 : rg.provider_id) === "string" && rg.provider_id.trim() ? rg.provider_id.trim() : null;
+    if (explicitProvider && !usedProviderIds.has(explicitProvider)) {
+      usedProviderIds.add(explicitProvider);
+      providerIdByGroupId.set(gid, explicitProvider);
+    } else {
+      const derived = deriveProviderIdForGroup(
+        { id: gid, name: String((rg == null ? void 0 : rg.name) || ""), platform: String((rg == null ? void 0 : rg.platform) || "") },
+        usedProviderIds
+      );
+      providerIdByGroupId.set(gid, derived);
+    }
+  }
+  const keys = rawKeys.filter((k) => k && typeof k === "object").map((k) => {
+    const id = Number(k.id);
+    const gid = typeof k.group_id === "number" && Number.isFinite(k.group_id) ? k.group_id : null;
+    const providerId = gid !== null ? providerIdByGroupId.get(gid) : void 0;
+    const hasLocalSecret = Boolean(
+      localIdx.byKeyId.has(id) || gid !== null && localIdx.byGroupId.has(gid) || providerId && localIdx.byProviderId.has(providerId)
+    );
+    return {
+      id: Number.isFinite(id) ? id : 0,
+      name: String(k.name || "").trim() || `Chave #${id}`,
+      status: String(k.status || "active").trim().toLowerCase(),
+      key_hint: maskKeyHint(null, k.key_hint),
+      group_id: gid,
+      expires_at: typeof k.expires_at === "string" ? k.expires_at : null,
+      has_local_secret: hasLocalSecret
+    };
+  });
+  const keysByGroupId = /* @__PURE__ */ new Map();
+  for (const k of keys) {
+    if (k.group_id === null) continue;
+    const list = keysByGroupId.get(k.group_id) || [];
+    list.push(k);
+    keysByGroupId.set(k.group_id, list);
+  }
+  const groups = sortedRawGroups.filter((g) => g && typeof g === "object").map((g) => {
+    const gid = Number(g.id);
+    const name = String(g.name || "").trim() || `Grupo #${gid}`;
+    const platform = normalizePlatformKey(g.platform, name);
+    const providerId = providerIdByGroupId.get(gid) || deriveProviderIdForGroup({ id: gid, name, platform }, usedProviderIds);
+    const rateMultiplier = toPositiveFiniteNumber(g.rate_multiplier, 1);
+    const groupKeys = keysByGroupId.get(gid) || [];
+    const hasActiveKey = groupKeys.some((k) => k.status === "active");
+    const hasKey = typeof g.has_key === "boolean" ? g.has_key : hasActiveKey;
+    const hasLocalSecret = Boolean(
+      localIdx.byProviderId.has(providerId) || localIdx.byGroupId.has(gid) || groupKeys.some((k) => k.has_local_secret)
+    );
+    const needsKeyPaste = hasKey && !hasLocalSecret;
+    const warning = needsKeyPaste ? MISSING_LOCAL_SECRET_WARNING : null;
+    const rawModels = Array.isArray(g.models) ? g.models : [];
+    const dedupedModels = /* @__PURE__ */ new Map();
+    for (const rm of rawModels) {
+      const normalized = normalizeModelEntry(rm, rateMultiplier);
+      if (normalized && !dedupedModels.has(normalized.id)) {
+        dedupedModels.set(normalized.id, normalized);
+      }
+    }
+    const rawEndpoints = g.endpoints && typeof g.endpoints === "object" ? g.endpoints : {};
+    const endpoints = {
+      openai: typeof rawEndpoints.openai === "string" && rawEndpoints.openai.trim() ? rawEndpoints.openai.trim() : GATEWAY_OPENAI_BASE_URL,
+      anthropic: typeof rawEndpoints.anthropic === "string" && rawEndpoints.anthropic.trim() ? rawEndpoints.anthropic.trim() : GATEWAY_ANTHROPIC_BASE_URL,
+      ...typeof rawEndpoints.gemini === "string" && rawEndpoints.gemini.trim() ? { gemini: rawEndpoints.gemini.trim() } : platform === "gemini" ? { gemini: GATEWAY_GEMINI_NATIVE_BASE_URL } : {}
+    };
+    const rawAccounts = g.accounts && typeof g.accounts === "object" ? g.accounts : null;
+    const accounts = rawAccounts ? {
+      active: Math.max(0, Number(rawAccounts.active) || 0),
+      rate_limited: Math.max(0, Number(rawAccounts.rate_limited) || 0),
+      error: Math.max(0, Number(rawAccounts.error) || 0)
+    } : null;
+    return {
+      id: Number.isFinite(gid) ? gid : 0,
+      provider_id: providerId,
+      name,
+      platform,
+      rate_multiplier: rateMultiplier,
+      has_key: hasKey,
+      has_local_secret: hasLocalSecret,
+      warning,
+      needs_key_paste: needsKeyPaste,
+      endpoints,
+      accounts,
+      models: Array.from(dedupedModels.values()).sort((a, b) => a.id.localeCompare(b.id)),
+      keys: groupKeys
+    };
+  });
+  const serverHash = typeof (raw == null ? void 0 : raw.hash) === "string" && raw.hash.trim() ? raw.hash.trim() : "";
+  const hash = serverHash || computeCatalogHash({ keys, groups });
+  const generatedAt = typeof (raw == null ? void 0 : raw.generated_at) === "string" && raw.generated_at.trim() ? raw.generated_at.trim() : nowIso;
+  return {
+    generated_at: generatedAt,
+    synced_at: nowIso,
+    hash,
+    source: opts.source ?? "mcp",
+    keys,
+    groups
+  };
+}
+function createEmptyCatalogDiff() {
+  return {
+    hasChanges: false,
+    affectsPi: false,
+    groupsAdded: [],
+    groupsRemoved: [],
+    keysAdded: [],
+    keysRemoved: [],
+    groupDiffs: [],
+    totalModelsAdded: 0,
+    totalModelsRemoved: 0,
+    totalPriceChanges: 0,
+    totalUnavailable: 0
+  };
+}
+function pricesDiffer(a, b) {
+  return a.input_per_mtok !== b.input_per_mtok || a.output_per_mtok !== b.output_per_mtok || a.cache_read_per_mtok !== b.cache_read_per_mtok || a.cache_write_per_mtok !== b.cache_write_per_mtok || a.source !== b.source;
+}
+function computeCatalogDiff(prev, next) {
+  if (!prev) {
+    const groupsAdded2 = next.groups.map((g) => ({
+      id: g.id,
+      providerId: g.provider_id,
+      name: g.name,
+      modelCount: g.models.length
+    }));
+    const keysAdded2 = next.keys.map((k) => ({ id: k.id, name: k.name, groupId: k.group_id }));
+    const totalModelsAdded2 = next.groups.reduce((acc, g) => acc + g.models.length, 0);
+    const totalUnavailable2 = next.groups.reduce(
+      (acc, g) => acc + g.models.filter((m) => !m.available).length,
+      0
+    );
+    const hasChanges2 = groupsAdded2.length > 0 || keysAdded2.length > 0 || totalModelsAdded2 > 0;
+    return {
+      hasChanges: hasChanges2,
+      affectsPi: totalModelsAdded2 > 0 || groupsAdded2.length > 0,
+      groupsAdded: groupsAdded2,
+      groupsRemoved: [],
+      keysAdded: keysAdded2,
+      keysRemoved: [],
+      groupDiffs: [],
+      totalModelsAdded: totalModelsAdded2,
+      totalModelsRemoved: 0,
+      totalPriceChanges: 0,
+      totalUnavailable: totalUnavailable2
+    };
+  }
+  const prevGroupsById = /* @__PURE__ */ new Map();
+  for (const g of prev.groups) prevGroupsById.set(g.id, g);
+  const nextGroupsById = /* @__PURE__ */ new Map();
+  for (const g of next.groups) nextGroupsById.set(g.id, g);
+  const prevKeysById = /* @__PURE__ */ new Map();
+  for (const k of prev.keys) prevKeysById.set(k.id, k);
+  const nextKeysById = /* @__PURE__ */ new Map();
+  for (const k of next.keys) nextKeysById.set(k.id, k);
+  const groupsAdded = [];
+  const groupsRemoved = [];
+  const keysAdded = [];
+  const keysRemoved = [];
+  const groupDiffs = [];
+  for (const k of next.keys) {
+    if (!prevKeysById.has(k.id)) {
+      keysAdded.push({ id: k.id, name: k.name, groupId: k.group_id });
+    }
+  }
+  for (const k of prev.keys) {
+    if (!nextKeysById.has(k.id)) {
+      keysRemoved.push({ id: k.id, name: k.name, groupId: k.group_id });
+    }
+  }
+  let totalModelsAdded = 0;
+  let totalModelsRemoved = 0;
+  let totalPriceChanges = 0;
+  let totalUnavailable = 0;
+  for (const ng of next.groups) {
+    const pg = prevGroupsById.get(ng.id);
+    if (!pg) {
+      groupsAdded.push({
+        id: ng.id,
+        providerId: ng.provider_id,
+        name: ng.name,
+        modelCount: ng.models.length
+      });
+      totalModelsAdded += ng.models.length;
+      totalUnavailable += ng.models.filter((m) => !m.available).length;
+      continue;
+    }
+    const prevModels = /* @__PURE__ */ new Map();
+    for (const m of pg.models) prevModels.set(m.id, m);
+    const nextModels = /* @__PURE__ */ new Map();
+    for (const m of ng.models) nextModels.set(m.id, m);
+    const modelsAdded = [];
+    const modelsRemoved = [];
+    const priceChanges = [];
+    const becameUnavailable = [];
+    const becameAvailable = [];
+    for (const nm of ng.models) {
+      const pm = prevModels.get(nm.id);
+      if (!pm) {
+        modelsAdded.push(nm.id);
+        if (!nm.available) becameUnavailable.push(nm.id);
+      } else {
+        if (pricesDiffer(pm.price, nm.price)) {
+          priceChanges.push({
+            modelId: nm.id,
+            beforeInput: pm.price.input_per_mtok,
+            afterInput: nm.price.input_per_mtok,
+            beforeOutput: pm.price.output_per_mtok,
+            afterOutput: nm.price.output_per_mtok
+          });
+        }
+        if (pm.available && !nm.available) {
+          becameUnavailable.push(nm.id);
+        } else if (!pm.available && nm.available) {
+          becameAvailable.push(nm.id);
+        }
+      }
+    }
+    for (const pm of pg.models) {
+      if (!nextModels.has(pm.id)) {
+        modelsRemoved.push(pm.id);
+      }
+    }
+    if (modelsAdded.length > 0 || modelsRemoved.length > 0 || priceChanges.length > 0 || becameUnavailable.length > 0 || becameAvailable.length > 0) {
+      groupDiffs.push({
+        groupId: ng.id,
+        providerId: ng.provider_id,
+        groupName: ng.name,
+        modelsAdded,
+        modelsRemoved,
+        priceChanges,
+        becameUnavailable,
+        becameAvailable
+      });
+      totalModelsAdded += modelsAdded.length;
+      totalModelsRemoved += modelsRemoved.length;
+      totalPriceChanges += priceChanges.length;
+      totalUnavailable += becameUnavailable.length;
+    }
+  }
+  for (const pg of prev.groups) {
+    if (!nextGroupsById.has(pg.id)) {
+      groupsRemoved.push({ id: pg.id, providerId: pg.provider_id, name: pg.name });
+      totalModelsRemoved += pg.models.length;
+    }
+  }
+  const hasChanges = groupsAdded.length > 0 || groupsRemoved.length > 0 || keysAdded.length > 0 || keysRemoved.length > 0 || groupDiffs.length > 0;
+  const affectsPi = groupsAdded.length > 0 || groupsRemoved.length > 0 || totalModelsAdded > 0 || totalModelsRemoved > 0 || totalPriceChanges > 0 || groupDiffs.some((gd) => gd.becameUnavailable.length > 0 || gd.becameAvailable.length > 0);
+  return {
+    hasChanges,
+    affectsPi,
+    groupsAdded,
+    groupsRemoved,
+    keysAdded,
+    keysRemoved,
+    groupDiffs,
+    totalModelsAdded,
+    totalModelsRemoved,
+    totalPriceChanges,
+    totalUnavailable
+  };
+}
+function formatCatalogDiffBanner(diff) {
+  if (!diff.hasChanges) return null;
+  const segments = [];
+  for (const g of diff.groupsAdded) {
+    segments.push(
+      g.modelCount > 0 ? `+grupo ${g.name} (${g.modelCount} ${g.modelCount === 1 ? "modelo" : "modelos"})` : `+grupo ${g.name}`
+    );
+  }
+  for (const g of diff.groupsRemoved) {
+    segments.push(`-grupo ${g.name}`);
+  }
+  for (const gd of diff.groupDiffs) {
+    const parts = [];
+    if (gd.modelsAdded.length > 0) {
+      parts.push(`+${gd.modelsAdded.length} ${gd.modelsAdded.length === 1 ? "modelo" : "modelos"}`);
+    }
+    if (gd.modelsRemoved.length > 0) {
+      parts.push(`-${gd.modelsRemoved.length} ${gd.modelsRemoved.length === 1 ? "modelo" : "modelos"}`);
+    }
+    if (gd.priceChanges.length > 0) {
+      parts.push(
+        `${gd.priceChanges.length} ${gd.priceChanges.length === 1 ? "preço atualizado" : "preços atualizados"}`
+      );
+    }
+    if (gd.becameUnavailable.length > 0) {
+      parts.push(
+        `${gd.becameUnavailable.length} ${gd.becameUnavailable.length === 1 ? "indisponível" : "indisponíveis"}`
+      );
+    }
+    if (gd.becameAvailable.length > 0) {
+      parts.push(
+        `${gd.becameAvailable.length} ${gd.becameAvailable.length === 1 ? "reativado" : "reativados"}`
+      );
+    }
+    if (parts.length > 0) {
+      segments.push(`${gd.groupName}: ${parts.join(", ")}`);
+    }
+  }
+  if (segments.length === 0) {
+    if (diff.keysAdded.length > 0) {
+      segments.push(`+${diff.keysAdded.length} ${diff.keysAdded.length === 1 ? "chave" : "chaves"}`);
+    }
+    if (diff.keysRemoved.length > 0) {
+      segments.push(`-${diff.keysRemoved.length} ${diff.keysRemoved.length === 1 ? "chave" : "chaves"}`);
+    }
+  }
+  if (segments.length === 0) return null;
+  const summary = segments.slice(0, 3).join(" · ") + (segments.length > 3 ? ` (+${segments.length - 3})` : "");
+  return diff.affectsPi ? `${summary} — ${PI_RESTART_NOTICE}` : summary;
+}
+function buildPiCatalogJson(snapshot, opts = {}) {
+  const providers = [];
+  for (const group of snapshot.groups) {
+    if (!group.models || group.models.length === 0) continue;
+    const platform = normalizePlatformKey(group.platform, group.name);
+    const isAnthropic = platform === "anthropic";
+    const api = isAnthropic ? "anthropic-messages" : "openai-completions";
+    const baseUrl = isAnthropic ? group.endpoints.anthropic || GATEWAY_ANTHROPIC_BASE_URL : group.endpoints.openai || GATEWAY_OPENAI_BASE_URL;
+    const models = group.models.filter((m) => m.available !== false).map((m) => {
+      const spec = {
+        id: m.id,
+        name: m.name || m.id
+      };
+      if (typeof m.context_window === "number" && Number.isFinite(m.context_window) && m.context_window > 0) {
+        spec.contextWindow = m.context_window;
+      }
+      if (typeof m.max_output === "number" && Number.isFinite(m.max_output) && m.max_output > 0) {
+        spec.maxTokens = m.max_output;
+      }
+      if (typeof m.reasoning === "boolean") {
+        spec.reasoning = m.reasoning;
+      }
+      if (Array.isArray(m.thinking_levels) && m.thinking_levels.length > 0) {
+        spec.thinkingLevels = [...m.thinking_levels];
+      }
+      if (Array.isArray(m.input) && m.input.length > 0) {
+        spec.input = [...m.input];
+      }
+      if (m.price.source !== "none" && m.price.input_per_mtok !== null && m.price.output_per_mtok !== null) {
+        spec.cost = {
+          input: m.price.input_per_mtok,
+          output: m.price.output_per_mtok,
+          ...m.price.cache_read_per_mtok !== null ? { cacheRead: m.price.cache_read_per_mtok } : {},
+          ...m.price.cache_write_per_mtok !== null ? { cacheWrite: m.price.cache_write_per_mtok } : {}
+        };
+      }
+      if (typeof m.tier === "string" && m.tier.trim()) {
+        spec.tier = m.tier.trim();
+      }
+      return spec;
+    });
+    if (models.length === 0) continue;
+    const displayName = group.name.toLowerCase().startsWith("nexusmind") ? group.name : `NexusMind ${group.name}`;
+    providers.push({
+      id: group.provider_id,
+      name: displayName,
+      api,
+      baseUrl,
+      models
+    });
+  }
+  return {
+    version: 1,
+    generatedAt: snapshot.generated_at,
+    source: opts.sourceVersion || "nexusmind-buzz-plugin",
+    providers
+  };
+}
+function buildGooseProvidersPayload(snapshot) {
+  const out = {};
+  for (const group of snapshot.groups) {
+    if (!group.models || group.models.length === 0) continue;
+    const pres = getPlatformPresentation(group.platform, group.name);
+    const engine = pres.engine;
+    const baseUrl = engine === "anthropic" ? group.endpoints.anthropic || GATEWAY_ANTHROPIC_BASE_URL : group.endpoints.openai || GATEWAY_OPENAI_BASE_URL;
+    const models = group.models.filter((m) => m.available !== false).map((m) => {
+      const spec = { name: m.id };
+      if (typeof m.context_window === "number" && Number.isFinite(m.context_window) && m.context_window > 0) {
+        spec.context_limit = m.context_window;
+      }
+      if (m.price.source !== "none" && m.price.input_per_mtok !== null && m.price.output_per_mtok !== null) {
+        spec.input_token_cost = m.price.input_per_mtok / 1e6;
+        spec.output_token_cost = m.price.output_per_mtok / 1e6;
+      }
+      return spec;
+    });
+    if (models.length === 0) continue;
+    const displayName = group.name.toLowerCase().startsWith("nexusmind") ? group.name : `NexusMind ${group.name}`;
+    out[`custom_${group.provider_id}`] = {
+      name: `custom_${group.provider_id}`,
+      engine,
+      display_name: displayName,
+      description: `Grupo ${group.name} (${pres.label}) via NexusMind Gateway`,
+      api_key_env: pres.apiKeyEnv,
+      base_url: baseUrl,
+      models,
+      supports_streaming: true,
+      requires_auth: true
+    };
+  }
+  return out;
+}
+function createDefaultTargetWriter(ctx, opts = {}) {
+  return async ({ piCatalog, gooseProviders }) => {
+    var _a;
+    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.writeFile)) {
+      return { piWritten: false, gooseWritten: false, piPath: null, goosePaths: [] };
+    }
+    const piBase = opts.piAgentDir || "~/.pi/agent/extensions/nexusmind";
+    const piPath = `${piBase.replace(/\/+$/, "")}/catalog.json`;
+    const gooseBase = opts.gooseConfigDir || "~/.config/goose/custom_providers";
+    let piWritten = false;
+    let gooseWritten = false;
+    const goosePaths = [];
+    try {
+      await ctx.host.writeFile(piPath, `${JSON.stringify(piCatalog, null, 2)}
+`);
+      piWritten = true;
+    } catch (err) {
+      return {
+        piWritten: false,
+        gooseWritten: false,
+        piPath,
+        goosePaths,
+        error: (err == null ? void 0 : err.message) ? String(err.message) : "Falha ao gravar catalog.json do Pi"
+      };
+    }
+    try {
+      for (const [providerFileKey, spec] of Object.entries(gooseProviders)) {
+        const targetPath = `${gooseBase.replace(/\/+$/, "")}/${providerFileKey}.json`;
+        await ctx.host.writeFile(targetPath, `${JSON.stringify(spec, null, 2)}
+`);
+        goosePaths.push(targetPath);
+      }
+      gooseWritten = goosePaths.length > 0;
+    } catch (err) {
+      return {
+        piWritten,
+        gooseWritten: false,
+        piPath,
+        goosePaths,
+        error: (err == null ? void 0 : err.message) ? String(err.message) : "Falha ao gravar provedores Goose"
+      };
+    }
+    return { piWritten, gooseWritten, piPath, goosePaths };
+  };
+}
+function getDefaultStorage() {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage) return localStorage;
+  } catch {
+  }
+  return null;
+}
+function readStoredSnapshot(storage) {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(MODEL_CATALOG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.hash === "string" && Array.isArray(parsed.groups)) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+function writeStoredSnapshot(storage, snapshot) {
+  if (!storage) return;
+  try {
+    storage.setItem(MODEL_CATALOG_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+  }
+}
+async function fetchFallbackCatalog(ctx, mcpClient, localKeysRaw, nowIso) {
+  var _a, _b, _c, _d;
+  const [keysRes, groupsRes] = await Promise.all([
+    mcpClient.listApiKeys({ page: 1, page_size: 100 }, { bypassCache: true }),
+    mcpClient.listGroups({ bypassCache: true })
+  ]);
+  const rawKeys = Array.isArray((_a = keysRes.data) == null ? void 0 : _a.items) ? keysRes.data.items : [];
+  const rawGroups = Array.isArray(groupsRes.data) ? groupsRes.data : [];
+  if (keysRes.status === "error" && groupsRes.status === "error" && rawKeys.length === 0 && rawGroups.length === 0) {
+    return {
+      ok: false,
+      error: ((_b = keysRes.error) == null ? void 0 : _b.message) || ((_c = groupsRes.error) == null ? void 0 : _c.message) || "Falha ao carregar chaves e grupos no fallback"
+    };
+  }
+  const mergedGroups = /* @__PURE__ */ new Map();
+  for (const g of rawGroups) {
+    if (g && typeof g.id === "number") mergedGroups.set(g.id, g);
+  }
+  for (const k of rawKeys) {
+    if ((k == null ? void 0 : k.group) && typeof k.group.id === "number" && !mergedGroups.has(k.group.id)) {
+      mergedGroups.set(k.group.id, k.group);
+    } else if (typeof (k == null ? void 0 : k.group_id) === "number" && !mergedGroups.has(k.group_id)) {
+      mergedGroups.set(k.group_id, {
+        id: k.group_id,
+        name: k.name || `Grupo #${k.group_id}`,
+        description: "",
+        platform: "",
+        rate_multiplier: 1,
+        is_exclusive: false,
+        status: "active",
+        subscription_type: "standard",
+        daily_limit_usd: null,
+        weekly_limit_usd: null,
+        monthly_limit_usd: null
+      });
+    }
+  }
+  const localIdx = buildLocalKeyIndex(localKeysRaw);
+  const usedIds = /* @__PURE__ */ new Set();
+  const sortedGroups = Array.from(mergedGroups.values()).sort((a, b) => a.id - b.id);
+  const catalogKeys = [];
+  const catalogGroups = [];
+  for (const g of sortedGroups) {
+    const platform = normalizePlatformKey(g.platform, g.name);
+    const providerId = deriveProviderIdForGroup(g, usedIds);
+    const rateMultiplier = toPositiveFiniteNumber(g.rate_multiplier, 1);
+    const groupApiKeys = rawKeys.filter((k) => k && k.group_id === g.id);
+    let resolvedSecret = localIdx.byProviderId.get(providerId) || localIdx.byGroupId.get(g.id) || "";
+    const groupKeySummaries = groupApiKeys.map((k) => {
+      const secretForKey = localIdx.byKeyId.get(k.id) || (typeof k.key === "string" && k.key.trim() ? k.key.trim() : "") || resolvedSecret;
+      if (!resolvedSecret && secretForKey) {
+        resolvedSecret = secretForKey;
+      }
+      const summary = {
+        id: k.id,
+        name: String(k.name || `Chave #${k.id}`),
+        status: String(k.status || "active").toLowerCase(),
+        key_hint: maskKeyHint(k.key, k.key_hint),
+        group_id: g.id,
+        expires_at: typeof k.expires_at === "string" ? k.expires_at : null,
+        has_local_secret: Boolean(secretForKey)
+      };
+      catalogKeys.push(summary);
+      return summary;
+    });
+    const hasActiveKey = groupKeySummaries.some((k) => k.status === "active");
+    const hasKey = hasActiveKey || Boolean(resolvedSecret);
+    const hasLocalSecret = Boolean(resolvedSecret);
+    const needsKeyPaste = hasKey && !hasLocalSecret;
+    const warning = needsKeyPaste ? MISSING_LOCAL_SECRET_WARNING : null;
+    let models = [];
+    if (hasLocalSecret && ((_d = ctx == null ? void 0 : ctx.host) == null ? void 0 : _d.request)) {
+      try {
+        const res = await ctx.host.request({
+          url: `${GATEWAY_OPENAI_BASE_URL}/models`,
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${resolvedSecret}`,
+            Accept: "application/json",
+            "User-Agent": "BuzzDesktop/2.3"
+          },
+          timeoutMs: 12e3
+        });
+        if (res.status >= 200 && res.status < 300 && res.body) {
+          const parsed = JSON.parse(res.body);
+          const list = Array.isArray(parsed == null ? void 0 : parsed.data) ? parsed.data : Array.isArray(parsed) ? parsed : [];
+          const seen = /* @__PURE__ */ new Set();
+          for (const item of list) {
+            const id = String(typeof item === "string" ? item : (item == null ? void 0 : item.id) || "").trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            models.push({
+              id,
+              price: {
+                input_per_mtok: null,
+                output_per_mtok: null,
+                cache_read_per_mtok: null,
+                cache_write_per_mtok: null,
+                source: "none",
+                effective_multiplier: rateMultiplier
+              },
+              context_window: toNullableFiniteNumber((item == null ? void 0 : item.context_window) ?? (item == null ? void 0 : item.context_length)),
+              max_output: toNullableFiniteNumber((item == null ? void 0 : item.max_output) ?? (item == null ? void 0 : item.max_completion_tokens)),
+              input: Array.isArray(item == null ? void 0 : item.input) ? item.input : [],
+              reasoning: typeof (item == null ? void 0 : item.reasoning) === "boolean" ? item.reasoning : null,
+              available: true
+            });
+          }
+          models.sort((a, b) => a.id.localeCompare(b.id));
+        }
+      } catch {
+      }
+    }
+    catalogGroups.push({
+      id: g.id,
+      provider_id: providerId,
+      name: String(g.name || `Grupo #${g.id}`).trim(),
+      platform,
+      rate_multiplier: rateMultiplier,
+      has_key: hasKey,
+      has_local_secret: hasLocalSecret,
+      warning,
+      needs_key_paste: needsKeyPaste,
+      endpoints: {
+        openai: GATEWAY_OPENAI_BASE_URL,
+        anthropic: GATEWAY_ANTHROPIC_BASE_URL,
+        ...platform === "gemini" ? { gemini: GATEWAY_GEMINI_NATIVE_BASE_URL } : {}
+      },
+      accounts: null,
+      models,
+      keys: groupKeySummaries
+    });
+  }
+  const hash = computeCatalogHash({ keys: catalogKeys, groups: catalogGroups });
+  const snapshot = {
+    generated_at: nowIso,
+    synced_at: nowIso,
+    hash,
+    source: "fallback",
+    keys: catalogKeys,
+    groups: catalogGroups
+  };
+  return { ok: true, snapshot };
+}
+function groupsWithModels(snapshot) {
+  const snap = snapshot !== void 0 ? snapshot : activeCatalogSnapshot;
+  if (!snap || !Array.isArray(snap.groups)) return [];
+  return snap.groups;
+}
+function modelsByGroup(groupIdOrProviderId, snapshot) {
+  const groups = groupsWithModels(snapshot);
+  const group = groups.find((g) => {
+    if (typeof groupIdOrProviderId === "number") return g.id === groupIdOrProviderId;
+    const key = String(groupIdOrProviderId || "").trim().toLowerCase();
+    return g.provider_id.toLowerCase() === key || g.name.toLowerCase() === key || String(g.id) === key;
+  });
+  return group ? group.models : [];
+}
+function priceOf(modelId, groupIdOrProviderId, snapshot) {
+  const needle = String(modelId || "").trim();
+  if (!needle) return null;
+  if (groupIdOrProviderId !== void 0 && groupIdOrProviderId !== null && groupIdOrProviderId !== "") {
+    const models = modelsByGroup(groupIdOrProviderId, snapshot);
+    const found = models.find((m) => m.id === needle);
+    return found ? found.price : null;
+  }
+  for (const g of groupsWithModels(snapshot)) {
+    const found = g.models.find((m) => m.id === needle);
+    if (found) return found.price;
+  }
+  return null;
+}
+function catalogGroupsToAccountGroups(groups, localKeys = {}) {
+  return (groups || []).map((g) => {
+    var _a, _b, _c;
+    const pres = getPlatformPresentation(g.platform, g.name);
+    const activeKey = g.keys.find((k) => k.status === "active") || g.keys[0] || null;
+    const localKeyVal = typeof localKeys[g.provider_id] === "string" ? localKeys[g.provider_id].trim() : "";
+    const enabled = g.has_key;
+    const disabledReason = !g.has_key ? "Sem chave ativa vinculada a este grupo" : g.warning || null;
+    const displayName = g.name.toLowerCase().startsWith("nexusmind") ? g.name : `NexusMind ${g.name}`;
+    return {
+      id: g.provider_id,
+      groupId: g.id,
+      platformKey: pres.platformKey,
+      platformLabel: pres.label,
+      groupName: g.name,
+      displayName,
+      description: `Grupo ${g.name} (${pres.label}) · ${g.models.length} modelos`,
+      logoKey: pres.logoKey,
+      accentToken: pres.accentToken,
+      accentSoftToken: pres.accentSoftToken,
+      accentBorderToken: pres.accentBorderToken,
+      rateMultiplier: g.rate_multiplier,
+      subscriptionType: "standard",
+      isExclusive: false,
+      status: "active",
+      hasActiveKey: g.has_key,
+      enabled,
+      disabledReason,
+      activeKeyId: (activeKey == null ? void 0 : activeKey.id) ?? null,
+      activeKeyName: (activeKey == null ? void 0 : activeKey.name) ?? null,
+      defaultKey: localKeyVal,
+      defaultModel: ((_a = g.models[0]) == null ? void 0 : _a.id) || pres.defaultModel,
+      defaultCtx: ((_b = g.models[0]) == null ? void 0 : _b.context_window) || pres.defaultCtx,
+      defaultOut: ((_c = g.models[0]) == null ? void 0 : _c.max_output) || pres.defaultOut,
+      engine: pres.engine,
+      baseUrl: g.endpoints.openai || pres.baseUrl,
+      nativeBaseUrl: g.endpoints.gemini || pres.nativeBaseUrl,
+      piApi: pres.piApi,
+      piBaseUrl: pres.piApi === "anthropic-messages" ? g.endpoints.anthropic || pres.piBaseUrl : g.endpoints.openai || pres.piBaseUrl,
+      apiKeyEnv: pres.apiKeyEnv,
+      isGenericPlatform: pres.isGeneric,
+      isOfflineFallback: false
+    };
+  });
+}
+function createModelCatalogService(ctx, options = {}) {
+  const storage = options.storage !== void 0 ? options.storage : getDefaultStorage();
+  const staleMs = options.staleMs ?? CATALOG_STALE_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? CATALOG_POLL_INTERVAL_MS;
+  const nowFn = options.now ?? (() => Date.now());
+  const targetWriter = options.targetWriter ?? createDefaultTargetWriter(ctx, {
+    piAgentDir: options.piAgentDir,
+    gooseConfigDir: options.gooseConfigDir
+  });
+  const mcpClient = options.mcpClient ?? createNexusMindMcpClient(ctx, {
+    mcpUrl: options.mcpUrl,
+    getToken: options.getToken ?? (() => null),
+    storage,
+    now: nowFn
+  });
+  let currentSnapshot = readStoredSnapshot(storage);
+  if (currentSnapshot) {
+    setActiveCatalogSnapshot(currentSnapshot);
+  }
+  let inFlightPromise = null;
+  let pollTimer = null;
+  const listeners = /* @__PURE__ */ new Set();
+  const emit = (result) => {
+    for (const fn of listeners) {
+      try {
+        fn(result);
+      } catch {
+      }
+    }
+  };
+  const isStale = () => {
+    if (!(currentSnapshot == null ? void 0 : currentSnapshot.synced_at)) return true;
+    const syncedMs = Date.parse(currentSnapshot.synced_at);
+    if (!Number.isFinite(syncedMs)) return true;
+    return nowFn() - syncedMs >= staleMs;
+  };
+  async function runSync(opts = {}) {
+    var _a, _b, _c;
+    const force = Boolean(opts.force);
+    const reason = opts.reason ?? (force ? "manual" : "open");
+    if (reason === "open" && !force && currentSnapshot && !isStale()) {
+      return {
+        status: "fresh",
+        reason,
+        source: "cache",
+        unchanged: true,
+        filesWritten: false,
+        snapshot: currentSnapshot,
+        diff: createEmptyCatalogDiff(),
+        banner: null,
+        writeResult: null
+      };
+    }
+    const nowIso = new Date(nowFn()).toISOString();
+    const localKeys = options.getLocalKeys ? await Promise.resolve(options.getLocalKeys()).catch(() => ({})) : {};
+    const prevSnapshot = currentSnapshot;
+    const ifNoneMatch = !force && (prevSnapshot == null ? void 0 : prevSnapshot.hash) ? prevSnapshot.hash : void 0;
+    let nextSnapshot = null;
+    let usedFallback = false;
+    if (!options.forceFallback) {
+      const mcpRes = await mcpClient.getModelCatalog(
+        ifNoneMatch ? { if_none_match: ifNoneMatch } : {},
+        { bypassCache: true }
+      );
+      if (mcpRes.status === "live" && mcpRes.data) {
+        const raw = mcpRes.data;
+        if (raw && typeof raw === "object" && raw.unchanged === true && prevSnapshot) {
+          const refreshed = {
+            ...prevSnapshot,
+            synced_at: nowIso
+          };
+          currentSnapshot = refreshed;
+          setActiveCatalogSnapshot(refreshed);
+          writeStoredSnapshot(storage, refreshed);
+          const result2 = {
+            status: "unchanged",
+            reason,
+            source: "mcp",
+            unchanged: true,
+            filesWritten: false,
+            snapshot: refreshed,
+            diff: createEmptyCatalogDiff(),
+            banner: null,
+            writeResult: null
+          };
+          emit(result2);
+          return result2;
+        }
+        nextSnapshot = normalizeMcpCatalogPayload(raw, {
+          localKeys,
+          nowIso,
+          source: "mcp"
+        });
+      } else if (mcpRes.status === "error" && isMcpToolNotFoundError((_a = mcpRes.error) == null ? void 0 : _a.http_status, (_b = mcpRes.error) == null ? void 0 : _b.message)) {
+        usedFallback = true;
+      } else {
+        const result2 = {
+          status: "error",
+          reason,
+          source: "none",
+          unchanged: true,
+          filesWritten: false,
+          snapshot: prevSnapshot,
+          diff: createEmptyCatalogDiff(),
+          banner: null,
+          writeResult: null,
+          error: ((_c = mcpRes.error) == null ? void 0 : _c.message) || "Falha ao sincronizar catálogo via MCP"
+        };
+        emit(result2);
+        return result2;
+      }
+    } else {
+      usedFallback = true;
+    }
+    if (usedFallback) {
+      const fb = await fetchFallbackCatalog(ctx, mcpClient, localKeys, nowIso);
+      if (!fb.ok) {
+        const result2 = {
+          status: "error",
+          reason,
+          source: "none",
+          unchanged: true,
+          filesWritten: false,
+          snapshot: prevSnapshot,
+          diff: createEmptyCatalogDiff(),
+          banner: null,
+          writeResult: null,
+          error: fb.error
+        };
+        emit(result2);
+        return result2;
+      }
+      nextSnapshot = fb.snapshot;
+    }
+    if (!nextSnapshot) {
+      const result2 = {
+        status: "error",
+        reason,
+        source: "none",
+        unchanged: true,
+        filesWritten: false,
+        snapshot: prevSnapshot,
+        diff: createEmptyCatalogDiff(),
+        banner: null,
+        writeResult: null,
+        error: "Catálogo vazio ou inválido"
+      };
+      emit(result2);
+      return result2;
+    }
+    if (prevSnapshot && prevSnapshot.hash === nextSnapshot.hash) {
+      const refreshed = {
+        ...prevSnapshot,
+        synced_at: nowIso
+      };
+      currentSnapshot = refreshed;
+      setActiveCatalogSnapshot(refreshed);
+      writeStoredSnapshot(storage, refreshed);
+      const result2 = {
+        status: "unchanged",
+        reason,
+        source: nextSnapshot.source,
+        unchanged: true,
+        filesWritten: false,
+        snapshot: refreshed,
+        diff: createEmptyCatalogDiff(),
+        banner: null,
+        writeResult: null
+      };
+      emit(result2);
+      return result2;
+    }
+    const diff = computeCatalogDiff(prevSnapshot, nextSnapshot);
+    const piCatalog = buildPiCatalogJson(nextSnapshot, {
+      sourceVersion: options.sourceVersion
+    });
+    const gooseProviders = buildGooseProvidersPayload(nextSnapshot);
+    const writeResult = await targetWriter({
+      snapshot: nextSnapshot,
+      piCatalog,
+      gooseProviders
+    });
+    currentSnapshot = nextSnapshot;
+    setActiveCatalogSnapshot(nextSnapshot);
+    writeStoredSnapshot(storage, nextSnapshot);
+    const banner = formatCatalogDiffBanner(diff);
+    const result = {
+      status: "updated",
+      reason,
+      source: nextSnapshot.source,
+      unchanged: false,
+      filesWritten: Boolean((writeResult == null ? void 0 : writeResult.piWritten) || (writeResult == null ? void 0 : writeResult.gooseWritten)),
+      snapshot: nextSnapshot,
+      diff,
+      banner,
+      writeResult,
+      ...(writeResult == null ? void 0 : writeResult.error) ? { error: writeResult.error } : {}
+    };
+    emit(result);
+    return result;
+  }
+  function sync(opts = {}) {
+    if (inFlightPromise) {
+      return inFlightPromise;
+    }
+    inFlightPromise = runSync(opts).finally(() => {
+      inFlightPromise = null;
+    });
+    return inFlightPromise;
+  }
+  function startAutoRefresh() {
+    stopAutoRefresh();
+    void sync({ force: false, reason: "open" });
+    pollTimer = setInterval(() => {
+      void sync({ force: false, reason: "interval" });
+    }, pollIntervalMs);
+    return () => stopAutoRefresh();
+  }
+  function stopAutoRefresh() {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+  function notifyKeyChanged() {
+    return sync({ force: true, reason: "key_change" });
+  }
+  function subscribe(listener) {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+  return {
+    sync,
+    startAutoRefresh,
+    stopAutoRefresh,
+    notifyKeyChanged,
+    subscribe,
+    isStale,
+    getSnapshot: () => currentSnapshot,
+    groupsWithModels: () => groupsWithModels(currentSnapshot),
+    modelsByGroup: (id) => modelsByGroup(id, currentSnapshot),
+    priceOf: (modelId, groupId) => priceOf(modelId, groupId, currentSnapshot)
+  };
+}
 const MONTHS_PT_BR = [
   "janeiro",
   "fevereiro",
@@ -12152,6 +13840,14 @@ function aggregateMoneyDistribution(params) {
       const stat = params.apiKeysUsage.stats[String(k.id)];
       if (stat) {
         entry.costUsd += Math.max(0, toFiniteNumber(stat.total_actual_cost) ?? 0);
+      }
+    }
+  }
+  if (Array.isArray(params.catalogGroups)) {
+    for (const cg of params.catalogGroups) {
+      const cgName = String((cg == null ? void 0 : cg.name) || "").trim();
+      if (cgName) {
+        ensureGroup(String(cg.id ?? cg.provider_id ?? cgName), cgName);
       }
     }
   }
@@ -12509,10 +14205,14 @@ async function loadOverviewDataViaMcp(ctx, opts, nowMs, todayDateKey, startDate3
       error: dashboardRes.error
     };
   })();
+  const catalogGroups = groupsWithModels(opts.catalogSnapshot ?? getActiveCatalogSnapshot());
   const groupNameById = {};
   const availableChannels = [];
+  for (const cg of catalogGroups) {
+    if (typeof cg.id === "number" && cg.name) groupNameById[cg.id] = cg.name;
+  }
   for (const g of Array.isArray(groupsRes.data) ? groupsRes.data : []) {
-    if (g && typeof g.id === "number" && g.name) groupNameById[g.id] = String(g.name);
+    if (g && typeof g.id === "number" && g.name && !groupNameById[g.id]) groupNameById[g.id] = String(g.name);
     if (g && (g.name || g.platform)) {
       availableChannels.push({
         name: String(g.name || g.platform),
@@ -12537,7 +14237,8 @@ async function loadOverviewDataViaMcp(ctx, opts, nowMs, todayDateKey, startDate3
       snapshotGroups,
       snapshotModels,
       apiKeys: apiKeysList,
-      availableChannels
+      availableChannels,
+      catalogGroups
     }),
     sampleNotice: (logsData == null ? void 0 : logsData.notice) ?? null
   };
@@ -13542,13 +15243,17 @@ function createOverviewTabComponent(ctx) {
         if (!tok && typeof props.loadToken === "function") {
           tok = String(await props.loadToken() || "").trim();
         }
-        const next = await loadOverviewData(ctx, { token: tok, nowMs: props.nowMs });
+        const next = await loadOverviewData(ctx, {
+          token: tok,
+          nowMs: props.nowMs,
+          catalogSnapshot: props.catalogSnapshot
+        });
         setSnapshot(next);
         if (typeof props.onRefresh === "function") props.onRefresh();
       } finally {
         setLoading(false);
       }
-    }, [props.token, props.loadToken, props.initialSnapshot, props.nowMs]);
+    }, [props.token, props.loadToken, props.initialSnapshot, props.nowMs, props.catalogSnapshot]);
     React.useEffect(() => {
       if (props.initialSnapshot) {
         setSnapshot(props.initialSnapshot);
@@ -18438,425 +20143,6 @@ const NEXUSMIND_THEME_CSS = `
   }
 }
 `;
-function resolveGatewayOrigin() {
-  try {
-    const u = new URL(NEXUSMIND_API_BASE_URL);
-    const host = u.hostname.startsWith("api.") ? u.hostname : `api.${u.hostname}`;
-    return `${u.protocol}//${host}`;
-  } catch {
-    return `${"https:"}//${"api.nexusmind.digital"}`;
-  }
-}
-const GATEWAY_ANTHROPIC_BASE_URL = resolveGatewayOrigin();
-const GATEWAY_OPENAI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1`;
-const GATEWAY_GEMINI_NATIVE_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1beta`;
-function envVarFor(prefix) {
-  return `${prefix}_API_KEY`;
-}
-const PLATFORM_PRESENTATION_MAP = Object.freeze({
-  openai: {
-    platformKey: "openai",
-    label: "OpenAI",
-    logoKey: "openai",
-    accentToken: "var(--accent-9)",
-    accentSoftToken: "var(--accent-3)",
-    accentBorderToken: "var(--accent-7)",
-    engine: "openai",
-    baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
-    apiKeyEnv: envVarFor("OPENAI"),
-    defaultModel: "gpt-6.1-terra",
-    defaultCtx: 131072,
-    defaultOut: 8192,
-    isGeneric: false
-  },
-  anthropic: {
-    platformKey: "anthropic",
-    label: "Anthropic",
-    logoKey: "claude",
-    accentToken: "var(--accent-9)",
-    accentSoftToken: "var(--accent-3)",
-    accentBorderToken: "var(--accent-7)",
-    engine: "anthropic",
-    baseUrl: GATEWAY_ANTHROPIC_BASE_URL,
-    piApi: "anthropic-messages",
-    piBaseUrl: GATEWAY_ANTHROPIC_BASE_URL,
-    apiKeyEnv: envVarFor("ANTHROPIC"),
-    defaultModel: "claude-sonnet-4-6",
-    defaultCtx: 2e5,
-    defaultOut: 8192,
-    isGeneric: false
-  },
-  gemini: {
-    platformKey: "gemini",
-    label: "Gemini",
-    logoKey: "gemini",
-    accentToken: "var(--accent-9)",
-    accentSoftToken: "var(--accent-3)",
-    accentBorderToken: "var(--accent-7)",
-    engine: "openai",
-    baseUrl: GATEWAY_OPENAI_BASE_URL,
-    nativeBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
-    piApi: "openai-compatible",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
-    apiKeyEnv: envVarFor("GEMINI"),
-    defaultModel: "gemini-2.5-flash",
-    defaultCtx: 1048576,
-    defaultOut: 65536,
-    isGeneric: false
-  },
-  antigravity: {
-    platformKey: "antigravity",
-    label: "Antigravity",
-    logoKey: "gemini",
-    accentToken: "var(--accent-9)",
-    accentSoftToken: "var(--accent-3)",
-    accentBorderToken: "var(--accent-7)",
-    engine: "openai",
-    baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
-    apiKeyEnv: envVarFor("ANTIGRAVITY"),
-    defaultModel: "gemini-2.5-flash",
-    defaultCtx: 1048576,
-    defaultOut: 65536,
-    isGeneric: false
-  },
-  grok: {
-    platformKey: "grok",
-    label: "Grok",
-    logoKey: "grok",
-    accentToken: "var(--accent-9)",
-    accentSoftToken: "var(--accent-3)",
-    accentBorderToken: "var(--accent-7)",
-    engine: "openai",
-    baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
-    apiKeyEnv: envVarFor("GROK"),
-    defaultModel: "grok-4.5",
-    defaultCtx: 131072,
-    defaultOut: 8192,
-    isGeneric: false
-  }
-});
-const CANONICAL_PLATFORM_PROVIDER_IDS = Object.freeze({
-  openai: "nexusmind_openai",
-  anthropic: "nexusmind_anthropic",
-  gemini: "nexusmind_gemini",
-  antigravity: "nexusmind_antigravity",
-  grok: "nexusmind_grok"
-});
-function normalizePlatformKey(rawPlatform, groupName) {
-  const p = String(rawPlatform || "").trim().toLowerCase();
-  if (p === "claude") return "anthropic";
-  if (p === "xai") return "grok";
-  if (p === "google" || p === "google-ai" || p === "vertex-gemini") return "gemini";
-  if (p) return p;
-  const n = String(groupName || "").trim().toLowerCase();
-  if (n.includes("antigravity")) return "antigravity";
-  if (n.includes("gemini")) return "gemini";
-  if (n.includes("claude") || n.includes("anthropic")) return "anthropic";
-  if (n.includes("grok") || n.includes("xai")) return "grok";
-  if (n.includes("openai") || n.includes("gpt")) return "openai";
-  return "custom";
-}
-function slugifyGroupSegment(input) {
-  return String(input || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "group";
-}
-function getPlatformPresentation(rawPlatform, groupName) {
-  const key = normalizePlatformKey(rawPlatform, groupName);
-  const known = PLATFORM_PRESENTATION_MAP[key];
-  if (known) return known;
-  const cleanLabel = key === "custom" ? String(groupName || "").trim() || "Grupo" : key.charAt(0).toUpperCase() + key.slice(1);
-  const envSlug = slugifyGroupSegment(key === "custom" ? groupName || "custom" : key).toUpperCase();
-  return {
-    platformKey: key,
-    label: cleanLabel,
-    logoKey: "generic",
-    accentToken: "var(--accent-9)",
-    accentSoftToken: "var(--accent-3)",
-    accentBorderToken: "var(--accent-7)",
-    engine: "openai",
-    baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
-    apiKeyEnv: envVarFor(`NEXUSMIND_${envSlug}`),
-    defaultModel: "",
-    defaultCtx: 131072,
-    defaultOut: 8192,
-    isGeneric: true
-  };
-}
-function deriveProviderIdForGroup(group, usedIds) {
-  const platformKey = normalizePlatformKey(group.platform, group.name);
-  const canonicalId = CANONICAL_PLATFORM_PROVIDER_IDS[platformKey];
-  if (canonicalId && !usedIds.has(canonicalId)) {
-    usedIds.add(canonicalId);
-    return canonicalId;
-  }
-  const baseSlug = slugifyGroupSegment(group.name || platformKey);
-  const candidate = baseSlug.startsWith("nexusmind_") ? baseSlug : `nexusmind_${baseSlug}`;
-  if (!usedIds.has(candidate)) {
-    usedIds.add(candidate);
-    return candidate;
-  }
-  const withId = `${candidate}_${group.id}`;
-  usedIds.add(withId);
-  return withId;
-}
-function formatRateMultiplier(rate) {
-  if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) return "1x";
-  const rounded = Number(rate.toFixed(2));
-  return `${rounded}x`;
-}
-function buildAccountGroupsFromApi(input) {
-  const keysList = Array.isArray(input.keys) ? input.keys : [];
-  const ratesMap = input.rates && typeof input.rates === "object" ? input.rates : {};
-  const localKeys = input.localKeys && typeof input.localKeys === "object" ? input.localKeys : {};
-  const mergedGroupById = /* @__PURE__ */ new Map();
-  for (const g of Array.isArray(input.groups) ? input.groups : []) {
-    if (g && typeof g.id === "number") {
-      mergedGroupById.set(g.id, g);
-    }
-  }
-  for (const k of keysList) {
-    if ((k == null ? void 0 : k.group) && typeof k.group.id === "number" && !mergedGroupById.has(k.group.id)) {
-      mergedGroupById.set(k.group.id, k.group);
-    }
-  }
-  const activeKeyByGroupId = /* @__PURE__ */ new Map();
-  for (const k of keysList) {
-    if (!k || typeof k.group_id !== "number") continue;
-    const isKeyActive = String(k.status || "active").toLowerCase() === "active";
-    if (!isKeyActive) continue;
-    if (!activeKeyByGroupId.has(k.group_id)) {
-      activeKeyByGroupId.set(k.group_id, k);
-    }
-  }
-  const platformRank = {
-    openai: 1,
-    anthropic: 2,
-    antigravity: 3,
-    grok: 4,
-    gemini: 5
-  };
-  const sortedGroups = Array.from(mergedGroupById.values()).sort((a, b) => {
-    const pa = platformRank[normalizePlatformKey(a.platform, a.name)] ?? 99;
-    const pb = platformRank[normalizePlatformKey(b.platform, b.name)] ?? 99;
-    if (pa !== pb) return pa - pb;
-    return String(a.name || "").localeCompare(String(b.name || ""));
-  });
-  const usedIds = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const g of sortedGroups) {
-    const providerId = deriveProviderIdForGroup(g, usedIds);
-    const presentation = getPlatformPresentation(g.platform, g.name);
-    const activeKey = activeKeyByGroupId.get(g.id) || null;
-    const localKeyVal = typeof localKeys[providerId] === "string" ? localKeys[providerId].trim() : "";
-    const apiKeyVal = typeof (activeKey == null ? void 0 : activeKey.key) === "string" ? activeKey.key.trim() : "";
-    const effectiveKey = apiKeyVal || localKeyVal;
-    const hasActiveKey = Boolean(activeKey || localKeyVal);
-    const groupStatus = String(g.status || "active").toLowerCase();
-    const isGroupActive = groupStatus === "active";
-    const enabled = isGroupActive && hasActiveKey;
-    let disabledReason = null;
-    if (!isGroupActive) {
-      disabledReason = `Grupo inativo na conta (${groupStatus})`;
-    } else if (!hasActiveKey) {
-      disabledReason = "Sem chave ativa vinculada a este grupo";
-    }
-    const overrideRate = ratesMap[String(g.id)];
-    const rateMultiplier = typeof overrideRate === "number" && Number.isFinite(overrideRate) && overrideRate > 0 ? overrideRate : typeof g.rate_multiplier === "number" && Number.isFinite(g.rate_multiplier) && g.rate_multiplier > 0 ? g.rate_multiplier : 1;
-    const cleanName = String(g.name || presentation.label).trim() || presentation.label;
-    const displayName = cleanName.toLowerCase().startsWith("nexusmind") ? cleanName : `NexusMind ${cleanName}`;
-    out.push({
-      id: providerId,
-      groupId: g.id,
-      platformKey: presentation.platformKey,
-      platformLabel: presentation.label,
-      groupName: cleanName,
-      displayName,
-      description: String(g.description || "").trim() || `Grupo ${cleanName} (${presentation.label}) via NexusMind Gateway`,
-      logoKey: presentation.logoKey,
-      accentToken: presentation.accentToken,
-      accentSoftToken: presentation.accentSoftToken,
-      accentBorderToken: presentation.accentBorderToken,
-      rateMultiplier,
-      subscriptionType: String(g.subscription_type || "standard"),
-      isExclusive: Boolean(g.is_exclusive),
-      status: groupStatus,
-      hasActiveKey,
-      enabled,
-      disabledReason,
-      activeKeyId: (activeKey == null ? void 0 : activeKey.id) ?? null,
-      activeKeyName: (activeKey == null ? void 0 : activeKey.name) ?? null,
-      defaultKey: effectiveKey,
-      defaultModel: presentation.defaultModel,
-      defaultCtx: presentation.defaultCtx,
-      defaultOut: presentation.defaultOut,
-      engine: presentation.engine,
-      baseUrl: presentation.baseUrl,
-      nativeBaseUrl: presentation.nativeBaseUrl,
-      piApi: presentation.piApi,
-      piBaseUrl: presentation.piBaseUrl,
-      apiKeyEnv: presentation.apiKeyEnv,
-      isGenericPlatform: presentation.isGeneric,
-      isOfflineFallback: false
-    });
-  }
-  return out;
-}
-function getOfflineFallbackGroups(localKeys = {}) {
-  const seeds = [
-    { id: "nexusmind_openai", platform: "openai", name: "Saldo OpenAI" },
-    { id: "nexusmind_anthropic", platform: "anthropic", name: "Saldo Claude" },
-    { id: "nexusmind_antigravity", platform: "antigravity", name: "Antigravity-Saldo" },
-    { id: "nexusmind_grok", platform: "grok", name: "Grok" },
-    { id: "nexusmind_gemini", platform: "gemini", name: "Gemini-Saldo" }
-  ];
-  return seeds.map((seed) => {
-    const pres = getPlatformPresentation(seed.platform, seed.name);
-    const localKey = typeof localKeys[seed.id] === "string" ? localKeys[seed.id].trim() : "";
-    const hasKey = Boolean(localKey);
-    return {
-      id: seed.id,
-      groupId: null,
-      platformKey: pres.platformKey,
-      platformLabel: pres.label,
-      groupName: seed.name,
-      displayName: `NexusMind ${seed.name}`,
-      description: `${seed.name} (modo offline — sem conexão)`,
-      logoKey: pres.logoKey,
-      accentToken: pres.accentToken,
-      accentSoftToken: pres.accentSoftToken,
-      accentBorderToken: pres.accentBorderToken,
-      rateMultiplier: 1,
-      subscriptionType: "standard",
-      isExclusive: false,
-      status: "offline",
-      hasActiveKey: hasKey,
-      enabled: hasKey,
-      disabledReason: hasKey ? null : "Sem conexão e sem chave local em auth.json",
-      activeKeyId: null,
-      activeKeyName: null,
-      defaultKey: localKey,
-      defaultModel: pres.defaultModel,
-      defaultCtx: pres.defaultCtx,
-      defaultOut: pres.defaultOut,
-      engine: pres.engine,
-      baseUrl: pres.baseUrl,
-      nativeBaseUrl: pres.nativeBaseUrl,
-      piApi: pres.piApi,
-      piBaseUrl: pres.piBaseUrl,
-      apiKeyEnv: pres.apiKeyEnv,
-      isGenericPlatform: pres.isGeneric,
-      isOfflineFallback: true
-    };
-  });
-}
-function accountGroupsToMap(groups) {
-  const map = {};
-  for (const g of groups) {
-    if (g == null ? void 0 : g.id) map[g.id] = g;
-  }
-  return map;
-}
-async function loadAccountGroups(ctx, options) {
-  var _a;
-  const resolvedToken = await options.getToken();
-  const useMcp = shouldUseMcp(resolvedToken, options.preferMcp);
-  let groupsRes;
-  let keysRes;
-  let ratesRes = null;
-  if (useMcp) {
-    const mcpClient = createNexusMindMcpClient(ctx, {
-      mcpUrl: options.mcpUrl,
-      getToken: () => resolvedToken,
-      storage: options.storage,
-      timeoutMs: options.timeoutMs,
-      now: options.now ? () => options.now().getTime() : void 0
-    });
-    const [gRes, kRes] = await Promise.all([
-      mcpClient.listGroups(),
-      mcpClient.listApiKeys({ page: 1, page_size: 100 })
-    ]);
-    groupsRes = gRes;
-    keysRes = kRes;
-  } else {
-    const client = createNexusMindApiClient(ctx, {
-      baseUrl: options.baseUrl,
-      getToken: () => resolvedToken,
-      storage: options.storage,
-      timeoutMs: options.timeoutMs,
-      now: options.now
-    });
-    const [gRes, kRes, rRes] = await Promise.all([
-      client.listAvailableGroups(),
-      client.listApiKeys({ page: 1, page_size: 100 }),
-      client.getUserGroupRates()
-    ]);
-    groupsRes = gRes;
-    keysRes = kRes;
-    ratesRes = rRes;
-  }
-  const rawGroups = Array.isArray(groupsRes.data) ? groupsRes.data : [];
-  const rawKeys = Array.isArray((_a = keysRes.data) == null ? void 0 : _a.items) ? keysRes.data.items : [];
-  const rawRates = (ratesRes == null ? void 0 : ratesRes.data) && typeof ratesRes.data === "object" ? ratesRes.data : null;
-  const bothFailed = (groupsRes.status === "error" || groupsRes.status === "empty") && rawGroups.length === 0 && rawKeys.length === 0;
-  if (bothFailed) {
-    return {
-      status: groupsRes.status === "error" ? "error" : "empty",
-      data: null,
-      fetched_at: groupsRes.fetched_at || keysRes.fetched_at || null,
-      source: groupsRes.source,
-      route: useMcp ? "mcp:user_list_groups" : "/groups/available",
-      error: groupsRes.error || keysRes.error
-    };
-  }
-  const built = buildAccountGroupsFromApi({
-    groups: rawGroups,
-    keys: rawKeys,
-    rates: rawRates,
-    localKeys: options.localKeys
-  });
-  const isAnyStale = groupsRes.status === "stale" || keysRes.status === "stale";
-  const status = built.length === 0 ? "empty" : isAnyStale ? "stale" : "live";
-  return {
-    status,
-    data: built,
-    fetched_at: groupsRes.fetched_at || keysRes.fetched_at || (options.now ? options.now() : /* @__PURE__ */ new Date()).toISOString(),
-    source: groupsRes.source !== "none" ? groupsRes.source : keysRes.source,
-    route: useMcp ? "mcp:user_list_groups" : "/groups/available",
-    ...groupsRes.error || keysRes.error ? { error: groupsRes.error || keysRes.error } : {}
-  };
-}
-function buildDynamicSyncProviders(groups) {
-  const out = {};
-  for (const g of groups) {
-    if (!(g == null ? void 0 : g.id)) continue;
-    out[g.id] = {
-      id: g.id,
-      groupName: g.groupName,
-      platform: g.platformKey,
-      engine: g.engine,
-      api_key_env: g.apiKeyEnv,
-      base_url: g.baseUrl,
-      ...g.nativeBaseUrl ? { native_base_url: g.nativeBaseUrl } : {},
-      display_name: g.displayName,
-      description: g.description,
-      default_ctx: g.defaultCtx,
-      default_out: g.defaultOut,
-      default_model: g.defaultModel,
-      pi_api: g.piApi,
-      pi_baseUrl: g.piBaseUrl,
-      rate_multiplier: g.rateMultiplier,
-      enabled: g.enabled
-    };
-  }
-  return out;
-}
 const GOOSE_MAX_MODELS_PER_GROUP = 40;
 function selectTopGooseModelsByGroup(params) {
   var _a;
@@ -19528,6 +20814,102 @@ function apply(ctx) {
       source: "none",
       route: "/groups/available"
     }));
+    const [catalogSnapshot, setCatalogSnapshot] = React.useState(
+      () => getActiveCatalogSnapshot()
+    );
+    const [missingKeyDrafts, setMissingKeyDrafts] = React.useState({});
+    const [savingLocalSecretGroup, setSavingLocalSecretGroup] = React.useState(null);
+    const catalogService = React.useMemo(
+      () => createModelCatalogService(ctx, {
+        getToken: () => loadPersistedAccountToken(ctx),
+        getLocalKeys: () => readAllLocalGroupKeys(ctx).catch(() => ({}))
+      }),
+      []
+    );
+    React.useEffect(() => {
+      const unsubscribe = catalogService.subscribe((syncRes) => {
+        if (syncRes.snapshot) {
+          setCatalogSnapshot(syncRes.snapshot);
+          if (syncRes.snapshot.groups.length > 0) {
+            const mapped = catalogGroupsToAccountGroups(syncRes.snapshot.groups);
+            setActiveAccountGroups(mapped);
+            setAccountGroupsState({
+              status: "live",
+              data: mapped,
+              fetched_at: syncRes.snapshot.synced_at,
+              source: syncRes.snapshot.source === "cache" ? "cache" : "mcp",
+              route: "user_get_model_catalog"
+            });
+          }
+        }
+        if (syncRes.banner) {
+          setStatusMessage({ type: "success", text: syncRes.banner });
+        }
+      });
+      if (isConnected) {
+        catalogService.startAutoRefresh();
+      } else {
+        catalogService.stopAutoRefresh();
+      }
+      return () => {
+        unsubscribe();
+        catalogService.stopAutoRefresh();
+      };
+    }, [catalogService, isConnected]);
+    const handleSaveGroupLocalSecret = async (providerId) => {
+      const secret = String(missingKeyDrafts[providerId] || "").trim();
+      if (!secret) {
+        setStatusMessage({ type: "error", text: "Cole a chave sk-... do grupo antes de salvar." });
+        return;
+      }
+      setSavingLocalSecretGroup(providerId);
+      try {
+        if (ctx.host && ctx.host.spawn) {
+          const pyScript = `
+import json, os, sys
+provider_id = sys.argv[1]
+secret = sys.argv[2]
+auth_path = os.path.expanduser("~/.buzz/.pi/auth.json")
+os.makedirs(os.path.dirname(auth_path), exist_ok=True)
+data = {}
+if os.path.exists(auth_path):
+    try:
+        with open(auth_path, "r", encoding="utf-8") as f:
+            parsed = json.load(f)
+            if isinstance(parsed, dict):
+                data = parsed
+    except Exception:
+        data = {}
+data[provider_id] = {"type": "api_key", "key": secret}
+tmp_path = auth_path + ".tmp"
+with open(tmp_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+os.chmod(tmp_path, 0o600)
+os.replace(tmp_path, auth_path)
+os.chmod(auth_path, 0o600)
+`;
+          await ctx.host.spawn("python", { args: [pyScript, providerId, secret] });
+        }
+        setMissingKeyDrafts((prev) => {
+          const next = { ...prev };
+          delete next[providerId];
+          return next;
+        });
+        const syncRes = await catalogService.notifyKeyChanged();
+        if (syncRes.banner) {
+          setStatusMessage({ type: "success", text: syncRes.banner });
+        } else {
+          setStatusMessage({ type: "success", text: "Chave salva localmente e catálogo atualizado." });
+        }
+      } catch (err) {
+        setStatusMessage({
+          type: "error",
+          text: `Erro ao salvar chave local: ${(err == null ? void 0 : err.message) || "falha desconhecida"}`
+        });
+      } finally {
+        setSavingLocalSecretGroup(null);
+      }
+    };
     const activeGroups = React.useMemo(
       () => Array.isArray(accountGroupsState.data) && accountGroupsState.data.length > 0 ? accountGroupsState.data : getOfflineFallbackGroups(),
       [accountGroupsState.data]
@@ -19915,6 +21297,7 @@ subprocess.run([sys.executable, script_path])
                       text: "Autenticação NexusMind concluída com sucesso! Cockpit conectado."
                     });
                     fetchTelemetry(ev.token);
+                    void catalogService.notifyKeyChanged();
                   }
                 } catch {
                 }
@@ -19938,6 +21321,7 @@ subprocess.run([sys.executable, script_path])
                   localStorage.setItem("nexusmind_connected", "true");
                   setIsConnected(true);
                   fetchTelemetry(res.token);
+                  void catalogService.notifyKeyChanged();
                 }
               } catch {
               }
@@ -19995,6 +21379,7 @@ subprocess.run([sys.executable, script_path])
       localStorage.setItem("nexusmind_connected", "true");
       setIsConnected(true);
       fetchTelemetry(key);
+      void catalogService.notifyKeyChanged();
       setStatusMessage({
         type: "success",
         text: "Chave vinculada com sucesso e salva em sessão privada (0600)! Cockpit conectado."
@@ -20340,9 +21725,28 @@ subprocess.run([sys.executable, script_path])
       setLoadingSync(true);
       setStatusMessage({
         type: "info",
-        text: "Sincronizando grupos dinâmicos e modelos validados com Goose e Pi..."
+        text: "Sincronizando catálogo dinâmico e modelos validados com Goose e Pi..."
       });
       try {
+        const catalogSync = await catalogService.sync({ force: true, reason: "manual" });
+        if (catalogSync.snapshot && catalogSync.status !== "error") {
+          setCatalogSnapshot(catalogSync.snapshot);
+          if (catalogSync.banner) {
+            setStatusMessage({ type: "success", text: catalogSync.banner });
+          } else if (catalogSync.unchanged) {
+            setStatusMessage({
+              type: "info",
+              text: "Catálogo já está sincronizado (sem mudanças no hash)."
+            });
+          } else {
+            setStatusMessage({
+              type: "success",
+              text: "Catálogo sincronizado com Goose e Pi."
+            });
+          }
+          setLoadingSync(false);
+          return;
+        }
         const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({}));
         const syncProviders = Object.values(buildDynamicSyncProviders(activeGroups));
         const effectiveKeys = {};
@@ -20913,28 +22317,77 @@ print("SYNC_SUCCESS", json.dumps(res))
               loadingSync ? "Sincronizando..." : "Sincronizar modelos"
             )
           );
-          const statusBanner = statusMessage ? h(
+          const missingSecretGroups = ((catalogSnapshot == null ? void 0 : catalogSnapshot.groups) || []).filter((g) => g.needs_key_paste);
+          const statusBanner = statusMessage || missingSecretGroups.length > 0 ? h(
             "div",
-            {
-              className: "nm-status-banner",
-              role: "status",
-              "data-tone": statusMessage.type === "success" ? "ok" : statusMessage.type === "error" ? "danger" : "info"
-            },
-            h("span", null, statusMessage.text),
-            h(
-              "button",
+            { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+            statusMessage ? h(
+              "div",
               {
-                type: "button",
-                className: "nm-status-banner-close",
-                onClick: () => setStatusMessage(null),
-                "aria-label": "Fechar mensagem"
+                className: "nm-status-banner",
+                role: "status",
+                "data-tone": statusMessage.type === "success" ? "ok" : statusMessage.type === "error" ? "danger" : "info"
               },
-              "✕"
+              h("span", null, statusMessage.text),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "nm-status-banner-close",
+                  onClick: () => setStatusMessage(null),
+                  "aria-label": "Fechar mensagem"
+                },
+                "✕"
+              )
+            ) : null,
+            ...missingSecretGroups.map(
+              (grp) => h(
+                "div",
+                {
+                  key: `missing-secret-${grp.id}`,
+                  className: "nm-status-banner",
+                  role: "status",
+                  "data-tone": "warn"
+                },
+                h(
+                  "span",
+                  null,
+                  `${grp.name}: ${grp.warning || MISSING_LOCAL_SECRET_WARNING}`
+                ),
+                h(
+                  "div",
+                  { style: { display: "flex", alignItems: "center", gap: "6px" } },
+                  h("input", {
+                    type: "password",
+                    placeholder: "Colar chave sk-... (uma vez)",
+                    value: missingKeyDrafts[grp.provider_id] || "",
+                    onChange: (e) => setMissingKeyDrafts((prev) => {
+                      var _a2;
+                      return {
+                        ...prev,
+                        [grp.provider_id]: ((_a2 = e == null ? void 0 : e.target) == null ? void 0 : _a2.value) ?? ""
+                      };
+                    }),
+                    style: { width: "200px", padding: "4px 8px", fontSize: "12px" }
+                  }),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: savingLocalSecretGroup === grp.provider_id,
+                      onClick: () => void handleSaveGroupLocalSecret(grp.provider_id),
+                      style: { padding: "4px 10px", fontSize: "12px" }
+                    },
+                    savingLocalSecretGroup === grp.provider_id ? "Salvando..." : "Salvar chave"
+                  )
+                )
+              )
             )
           ) : null;
           const sectionBody = activeSection === "overview" ? h(OverviewTab, {
             token: mcpToken !== "connected" ? mcpToken : "",
-            loadToken: () => loadPersistedAccountToken(ctx)
+            loadToken: () => loadPersistedAccountToken(ctx),
+            catalogSnapshot
           }) : activeSection === "showcase" && devShowcaseEnabled ? h(DevShowcaseTab, { hostUI }) : activeSection === "routing" ? h(RoutingTab, {
             hostUI,
             quarantinesCount: Object.keys(quarantines).length,
@@ -21807,6 +23260,8 @@ export {
   ANTIGRAVITY_ONLY_CLAUDE,
   BRAND_DISPLAY_NAMES,
   CANONICAL_GROUPS,
+  CATALOG_POLL_INTERVAL_MS,
+  CATALOG_STALE_MS,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_RANGES,
@@ -21824,8 +23279,10 @@ export {
   LOCAL_ROUTER_BASE_URL,
   MCP_EMPTY_HEALTH_MESSAGE,
   MCP_SESSION_EXPIRED_MESSAGE,
+  MISSING_LOCAL_SECRET_WARNING,
   MODELS_TAB_BULK_ACTIONS,
   MODELS_TAB_CSS,
+  MODEL_CATALOG_STORAGE_KEY,
   NEXUSMIND_API_BASE_URL,
   NEXUSMIND_AUTH_JSON_PATHS,
   NEXUSMIND_CACHE_PREFIX,
@@ -21838,6 +23295,7 @@ export {
   OFFICIAL_ENDPOINTS,
   OVERVIEW_SEMANTIC_COLORS,
   OVERVIEW_TAB_CSS,
+  PI_RESTART_NOTICE,
   PLATFORM_PRESENTATION_MAP,
   PROACTIVE_REFRESH_MARGIN_SEC,
   ROUTING_SUBSECTIONS,
@@ -21862,18 +23320,24 @@ export {
   buildChannelModelMatrixGrid,
   buildChannelMonitorQuery,
   buildDynamicSyncProviders,
+  buildGooseProvidersPayload,
   buildGroupHealthRows,
   buildModelRankingSnapshot,
+  buildPiCatalogJson,
   buildV3ShellTabs,
+  catalogGroupsToAccountGroups,
   classifyGatewayError,
   computeAverageDailySpend,
   computeBalanceRunway,
+  computeCatalogDiff,
+  computeCatalogHash,
   computePercentile,
   computeTodayDeltaVsAverage,
   countAgentsByModelFromSnapshot,
   createAccountSessionManager,
   createDevShowcaseTabComponent,
   createInitialResourceState,
+  createModelCatalogService,
   createModelsTabComponent,
   createNexusMindAgentsTabComponent,
   createNexusMindApiClient,
@@ -21905,6 +23369,7 @@ export {
   fetchUsageTabBundleViaMcp,
   formatAvailabilityPct,
   formatBlockErrorMessage,
+  formatCatalogDiffBanner,
   formatCompactTokensPtBr,
   formatCurrencyPtBr,
   formatDataAge,
@@ -21935,6 +23400,7 @@ export {
   formatUsdPtBr,
   getAccountSessionManager,
   getActiveAccountGroups,
+  getActiveCatalogSnapshot,
   getActiveGroupsMap,
   getModelAccessMode,
   getModelGroups,
@@ -21942,6 +23408,7 @@ export {
   getPlatformPresentation,
   getTodayDateKey,
   groupUsageErrorsByStatus,
+  groupsWithModels,
   hydrateCanonicalGroupKeys,
   inferCanonicalGroupForModel,
   inject,
@@ -21963,7 +23430,9 @@ export {
   mapResourceStateToDataAge,
   mergeApiKeysWithUsage,
   mergeModelsWithQualityBench,
+  modelsByGroup,
   nextTrendGradientId,
+  normalizeMcpCatalogPayload,
   normalizeMcpErrorMessage,
   normalizePlatformKey,
   normalizeTrendPoints,
@@ -21972,6 +23441,7 @@ export {
   persistModelRankingSnapshot,
   pickFailoverCandidate,
   prepareModelsList,
+  priceOf,
   quarantineModel,
   rateToPercent,
   readAllLocalGroupKeys,
@@ -22012,6 +23482,7 @@ export {
   selectBestModelByTier,
   selectTopGooseModelsByGroup,
   setActiveAccountGroups,
+  setActiveCatalogSnapshot,
   setModelAccessMode,
   shouldUseMcp,
   sliceDecisionContext,
