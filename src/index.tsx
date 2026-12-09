@@ -73,6 +73,21 @@ import {
   scanLiveAgentErrors,
 } from "./services/agentic-failover";
 
+import {
+  type AgentUsageSummary,
+  type LatencyPercentiles,
+  type TokenBreakdown,
+  type UsageByAgentReport,
+  type UsageByAgentTotals,
+  type UsageLogEntry,
+  SESSION_ID_PREFIX,
+  UNATTRIBUTED_AGENT,
+  aggregateUsageByAgent,
+  computePercentile,
+  extractAgentFromSessionId,
+  isUsageLogError,
+} from "./services/usage-by-agent";
+
 export {
   DECISION_CONTEXT_MAX_CHARS,
   sliceDecisionContext,
@@ -112,6 +127,18 @@ export {
   executeAgentFailover,
   formatFailoverErrorDisplay,
   scanLiveAgentErrors,
+  SESSION_ID_PREFIX,
+  UNATTRIBUTED_AGENT,
+  extractAgentFromSessionId,
+  computePercentile,
+  isUsageLogError,
+  aggregateUsageByAgent,
+  type UsageLogEntry,
+  type TokenBreakdown,
+  type LatencyPercentiles,
+  type AgentUsageSummary,
+  type UsageByAgentTotals,
+  type UsageByAgentReport,
 };
 
 export const GOOSE_MAX_MODELS_PER_GROUP = 40;
