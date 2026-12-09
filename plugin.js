@@ -7791,6 +7791,2874 @@ function createQualityTabComponent(ctx) {
     );
   };
 }
+const HOST_UI_AUDIT = Object.freeze({
+  packageVersion: "0.0.0-preview.1-89e2d15",
+  contextUiServiceDeclared: false,
+  existsInBuzzAuthorDesignSystem: [
+    "AlertDialog",
+    "Avatar",
+    "AvatarStack",
+    "Button",
+    "Checkbox",
+    "Dialog",
+    "EmptyState",
+    "Field",
+    "Header",
+    "IconButton",
+    "InlineChip",
+    "Input",
+    "Menu",
+    "ModalWindowDrag",
+    "NavigationItem",
+    "PanelHeader",
+    "PanelHeaderLabel",
+    "Popover",
+    "PreferenceRow",
+    "PreviewCard",
+    "RadioGroup",
+    "ScrollEdgeMaterial",
+    "Select",
+    "ShimmerText",
+    "TabDragFeedback",
+    "Tabs",
+    "Textarea",
+    "Toast",
+    "Tooltip",
+    "TypingDots",
+    "ThinkingBadge"
+  ],
+  missingFromBuzzAuthorTypes: [
+    "ctx.ui (Cordis Context service)",
+    "Accordion",
+    "SearchField",
+    "Switch",
+    "SwitchPreferenceRow",
+    "SplitButton",
+    "Badge",
+    "CountBadge",
+    "ValueChip",
+    "KeyboardShortcut",
+    "SettingsGroup",
+    "SettingsGroupExpand",
+    "LoadingRegion",
+    "MessageListRow",
+    "IdentityRow",
+    "RelativeTime (React component; only relativeTimestamp helper exists)"
+  ]
+});
+function resolveHostUI(ctx) {
+  var _a;
+  if (!ctx || typeof ctx !== "object") return null;
+  try {
+    const reflected = typeof ((_a = ctx.reflect) == null ? void 0 : _a.get) === "function" ? ctx.reflect.get("ui") : null;
+    if (reflected && typeof reflected === "object") {
+      return reflected;
+    }
+  } catch {
+  }
+  if (ctx.ui && typeof ctx.ui === "object") {
+    return ctx.ui;
+  }
+  return null;
+}
+function getAvailableHostUINames(hostUI) {
+  if (!hostUI) return [];
+  return Object.keys(hostUI).filter((k) => typeof hostUI[k] === "function");
+}
+const STATE_LABELS = {
+  live: "ao vivo",
+  stale: "desatualizado",
+  error: "erro"
+};
+function toEpochMs(value) {
+  if (value === null || value === void 0) return null;
+  if (value instanceof Date) {
+    const t = value.getTime();
+    return Number.isFinite(t) ? t : null;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return value < 1e12 ? value * 1e3 : value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+function formatRelativeAge(updatedAt, nowMs = Date.now()) {
+  const ts = toEpochMs(updatedAt);
+  if (ts === null) return "sem leitura";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1e3));
+  if (diffSec < 5) return "agora";
+  if (diffSec < 60) return `há ${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `há ${diffHour}h`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `há ${diffDay}d`;
+}
+function renderDataAge(React, props) {
+  var _a;
+  const h = React.createElement;
+  const state = props.state ?? "live";
+  const tsMs = toEpochMs(props.updatedAt);
+  const HostRelativeTime = (_a = props.hostUI) == null ? void 0 : _a.RelativeTime;
+  let ageNode;
+  if (typeof HostRelativeTime === "function" && tsMs !== null) {
+    ageNode = h(HostRelativeTime, { timestamp: tsMs });
+  } else {
+    ageNode = props.label ?? formatRelativeAge(props.updatedAt, props.nowMs);
+  }
+  return h(
+    "span",
+    {
+      className: "nm-data-age",
+      "data-state": state,
+      "data-source": props.source,
+      title: `${props.source} · ${STATE_LABELS[state]}`
+    },
+    h("span", { className: "nm-data-age-dot", "aria-hidden": "true" }),
+    h("span", { className: "nm-data-age-state" }, STATE_LABELS[state]),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", null, props.source),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", { className: "nm-num" }, ageNode)
+  );
+}
+const SESSION_ID_PREFIX = "buzz-agent:";
+const UNATTRIBUTED_AGENT = "não atribuído";
+function extractAgentFromSessionId(sessionId) {
+  if (typeof sessionId !== "string") return UNATTRIBUTED_AGENT;
+  const raw = sessionId.trim();
+  if (!raw || !raw.toLowerCase().startsWith(SESSION_ID_PREFIX)) {
+    return UNATTRIBUTED_AGENT;
+  }
+  const rest = raw.slice(SESSION_ID_PREFIX.length);
+  const colonIdx = rest.indexOf(":");
+  const slug = (colonIdx === -1 ? rest : rest.slice(0, colonIdx)).trim().toLowerCase();
+  return slug || UNATTRIBUTED_AGENT;
+}
+function computePercentile(values, p) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const ordered = [...values].sort((a, b) => a - b);
+  const n = ordered.length;
+  const idx = Math.max(0, Math.min(n - 1, Math.ceil(p / 100 * n) - 1));
+  const val = ordered[idx];
+  return Number.isInteger(val) ? val : Math.round(val * 1e3) / 1e3;
+}
+function toNonNegInt(value) {
+  if (typeof value === "boolean" || value == null) return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.trunc(num);
+}
+function toNonNegFloat(value) {
+  if (typeof value === "boolean" || value == null) return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return num;
+}
+function toOptionalMs(value) {
+  if (typeof value === "boolean" || value == null) return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
+}
+function round6(value) {
+  return Math.round(value * 1e6) / 1e6;
+}
+function isUsageLogError(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.is_error === true) return true;
+  if (typeof entry.error === "string" && entry.error.trim().length > 0) return true;
+  if (entry.error && typeof entry.error === "object" && Object.keys(entry.error).length > 0) {
+    return true;
+  }
+  const st = String(entry.status || "").trim().toLowerCase();
+  if (st === "error" || st === "failed" || st === "failure") return true;
+  for (const rawCode of [entry.status_code, entry.http_status]) {
+    if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode >= 400) {
+      return true;
+    }
+  }
+  return false;
+}
+function createBucket() {
+  return {
+    requests: 0,
+    errorCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    actualCost: 0,
+    totalCost: 0,
+    durations: [],
+    firstTokens: []
+  };
+}
+function accumulate(bucket, entry) {
+  bucket.requests += 1;
+  if (isUsageLogError(entry)) {
+    bucket.errorCount += 1;
+  }
+  bucket.inputTokens += toNonNegInt(entry.input_tokens);
+  bucket.outputTokens += toNonNegInt(entry.output_tokens);
+  bucket.cacheCreationTokens += toNonNegInt(entry.cache_creation_tokens);
+  bucket.cacheReadTokens += toNonNegInt(entry.cache_read_tokens);
+  bucket.actualCost += toNonNegFloat(entry.actual_cost);
+  bucket.totalCost += toNonNegFloat(entry.total_cost);
+  const dur = toOptionalMs(entry.duration_ms);
+  if (dur !== null) bucket.durations.push(dur);
+  const ft = toOptionalMs(entry.first_token_ms);
+  if (ft !== null) bucket.firstTokens.push(ft);
+}
+function finalizeBucket(bucket) {
+  const reqs = bucket.requests;
+  const errs = bucket.errorCount;
+  const cacheTotal = bucket.cacheCreationTokens + bucket.cacheReadTokens;
+  const totalTokens = bucket.inputTokens + bucket.outputTokens + cacheTotal;
+  return {
+    requests: reqs,
+    error_count: errs,
+    error_rate: reqs > 0 ? round6(errs / reqs) : 0,
+    tokens: {
+      input: bucket.inputTokens,
+      output: bucket.outputTokens,
+      cache_creation: bucket.cacheCreationTokens,
+      cache_read: bucket.cacheReadTokens,
+      cache: cacheTotal,
+      total: totalTokens
+    },
+    actual_cost: round6(bucket.actualCost),
+    total_cost: round6(bucket.totalCost),
+    duration_ms: {
+      p50: computePercentile(bucket.durations, 50),
+      p95: computePercentile(bucket.durations, 95)
+    },
+    first_token_ms: {
+      p50: computePercentile(bucket.firstTokens, 50),
+      p95: computePercentile(bucket.firstTokens, 95)
+    }
+  };
+}
+function aggregateUsageByAgent(logs) {
+  const buckets = /* @__PURE__ */ new Map();
+  const overall = createBucket();
+  let attributedRequests = 0;
+  let unattributedRequests = 0;
+  for (const entry of logs || []) {
+    if (!entry || typeof entry !== "object") continue;
+    const agent = extractAgentFromSessionId(entry.session_id);
+    if (agent === UNATTRIBUTED_AGENT) {
+      unattributedRequests += 1;
+    } else {
+      attributedRequests += 1;
+    }
+    let bucket = buckets.get(agent);
+    if (!bucket) {
+      bucket = createBucket();
+      buckets.set(agent, bucket);
+    }
+    accumulate(bucket, entry);
+    accumulate(overall, entry);
+  }
+  const agents = Array.from(buckets.entries()).map(([agent, bucket]) => ({
+    agent,
+    ...finalizeBucket(bucket)
+  }));
+  agents.sort((a, b) => {
+    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
+    if (b.requests !== a.requests) return b.requests - a.requests;
+    return a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0;
+  });
+  const overallSummary = finalizeBucket(overall);
+  return {
+    agents,
+    totals: {
+      ...overallSummary,
+      attributed_requests: attributedRequests,
+      unattributed_requests: unattributedRequests
+    }
+  };
+}
+const NEXUSMIND_API_BASE_URL = "https://nexusmind.digital/api/v1";
+const NEXUSMIND_MCP_ENDPOINT = `${NEXUSMIND_API_BASE_URL}/mcp`;
+const NEXUSMIND_CACHE_PREFIX = "nm_api_cache_v2:";
+function isMcpToken(token) {
+  if (!token) return false;
+  const trimmed = token.trim();
+  return trimmed.startsWith("mcp_at_") || trimmed.startsWith("mcp_");
+}
+function buildQueryString(params) {
+  if (!params) return "";
+  const parts = [];
+  for (const [key, rawVal] of Object.entries(params)) {
+    if (rawVal === void 0 || rawVal === null || rawVal === "") continue;
+    if (Array.isArray(rawVal)) {
+      const cleaned = rawVal.filter((v) => v !== void 0 && v !== null && String(v) !== "");
+      if (cleaned.length === 0) continue;
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(cleaned.map(String).join(","))}`);
+    } else {
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(rawVal))}`);
+    }
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+function unwrapApiEnvelope(rawBody, httpStatus) {
+  let parsed;
+  try {
+    parsed = rawBody ? JSON.parse(rawBody) : null;
+  } catch {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: httpStatus >= 200 && httpStatus < 300 ? "Resposta JSON inválida da API" : `HTTP ${httpStatus}`
+      }
+    };
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    const msg = parsed && typeof parsed.message === "string" && parsed.message || (parsed == null ? void 0 : parsed.error) && typeof parsed.error.message === "string" && parsed.error.message || `HTTP ${httpStatus}`;
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: msg,
+        code: typeof (parsed == null ? void 0 : parsed.code) === "number" ? parsed.code : void 0
+      }
+    };
+  }
+  if (parsed && typeof parsed === "object" && "code" in parsed) {
+    const code = Number(parsed.code);
+    if (Number.isFinite(code) && code !== 0) {
+      return {
+        ok: false,
+        error: {
+          http_status: httpStatus,
+          code,
+          message: typeof parsed.message === "string" && parsed.message ? parsed.message : `Erro da API (code ${code})`
+        }
+      };
+    }
+    if ("data" in parsed) {
+      return { ok: true, data: parsed.data };
+    }
+  }
+  return { ok: true, data: parsed };
+}
+function parseMcpToolResponse(rawBody, httpStatus) {
+  var _a, _b, _c, _d, _e, _f, _g;
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: `MCP HTTP ${httpStatus}` }
+    };
+  }
+  let jsonPayloadText = rawBody.trim();
+  if (jsonPayloadText.startsWith("event:") || jsonPayloadText.startsWith("data:")) {
+    const dataLines = jsonPayloadText.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
+    if (dataLines.length > 0) {
+      jsonPayloadText = dataLines[dataLines.length - 1];
+    }
+  }
+  let rpc;
+  try {
+    rpc = JSON.parse(jsonPayloadText);
+  } catch {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: "Resposta MCP JSON inválida" }
+    };
+  }
+  if (rpc == null ? void 0 : rpc.error) {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        code: typeof rpc.error.code === "number" ? rpc.error.code : void 0,
+        message: rpc.error.message || "Erro JSON-RPC MCP"
+      }
+    };
+  }
+  if ((_a = rpc == null ? void 0 : rpc.result) == null ? void 0 : _a.isError) {
+    const errText = ((_d = (_c = (_b = rpc.result) == null ? void 0 : _b.content) == null ? void 0 : _c[0]) == null ? void 0 : _d.text) || "MCP tool retornou isError";
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: String(errText) }
+    };
+  }
+  const innerText = (_g = (_f = (_e = rpc == null ? void 0 : rpc.result) == null ? void 0 : _e.content) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
+  if (typeof innerText === "string" && innerText.trim()) {
+    try {
+      const inner = JSON.parse(innerText);
+      if (inner && typeof inner === "object") {
+        if ("result" in inner && inner.result && typeof inner.result === "object" && "data" in inner.result) {
+          return { ok: true, data: inner.result.data };
+        }
+        if ("code" in inner && Number(inner.code) !== 0) {
+          return {
+            ok: false,
+            error: {
+              http_status: httpStatus,
+              code: Number(inner.code),
+              message: inner.message || `MCP erro code ${inner.code}`
+            }
+          };
+        }
+        if ("data" in inner) {
+          return { ok: true, data: inner.data };
+        }
+        return { ok: true, data: inner };
+      }
+    } catch {
+      return {
+        ok: false,
+        error: { http_status: httpStatus, message: "Conteúdo interno MCP inválido" }
+      };
+    }
+  }
+  if ((rpc == null ? void 0 : rpc.result) && typeof rpc.result === "object" && "structuredContent" in rpc.result) {
+    const sc = rpc.result.structuredContent;
+    if (sc && typeof sc === "object" && "data" in sc) {
+      return { ok: true, data: sc.data };
+    }
+    return { ok: true, data: sc };
+  }
+  return {
+    ok: false,
+    error: { http_status: httpStatus, message: "Resposta MCP sem payload" }
+  };
+}
+function formatDataAge(fetchedAt, nowMs = Date.now()) {
+  if (!fetchedAt) return "sem data";
+  const parsed = Date.parse(fetchedAt);
+  if (!Number.isFinite(parsed)) return "sem data";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
+  if (diffSec < 45) return "agora";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `há ${diffHours} h`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `há ${diffDays} d`;
+}
+function formatResourceStatusLabel(state, nowMs = Date.now()) {
+  var _a, _b, _c;
+  if (state.status === "live") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const via = state.source === "mcp" ? "MCP" : "ao vivo";
+    return age === "agora" ? `${via} · agora` : `${via} · ${age}`;
+  }
+  if (state.status === "stale") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const httpHint = ((_a = state.error) == null ? void 0 : _a.http_status) ? ` · HTTP ${state.error.http_status}` : "";
+    return age === "agora" ? `desatualizado${httpHint}` : `desatualizado ${age}${httpHint}`;
+  }
+  if (state.status === "empty") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    return age === "agora" ? "sem registros · agora" : `sem registros · ${age}`;
+  }
+  if ((_b = state.error) == null ? void 0 : _b.http_status) {
+    return `erro HTTP ${state.error.http_status}`;
+  }
+  return ((_c = state.error) == null ? void 0 : _c.message) ? `erro: ${state.error.message}` : "indisponível";
+}
+function createInitialResourceState(route, cacheKey, storage) {
+  const store = resolveStorage(storage);
+  if (cacheKey && store) {
+    const cached = readCacheEntry(store, cacheKey);
+    if (cached) {
+      return {
+        status: "stale",
+        data: cached.data,
+        fetched_at: cached.fetched_at,
+        source: "cache",
+        route
+      };
+    }
+  }
+  return {
+    status: "empty",
+    data: null,
+    fetched_at: null,
+    source: "none",
+    route
+  };
+}
+function resolveStorage(explicit) {
+  if (explicit !== void 0) return explicit;
+  try {
+    if (typeof localStorage !== "undefined") return localStorage;
+  } catch {
+  }
+  return null;
+}
+function readCacheEntry(storage, cacheKey) {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+function writeCacheEntry(storage, cacheKey, entry) {
+  if (!storage) return;
+  try {
+    storage.setItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
+  } catch {
+  }
+}
+function createNexusMindApiClient(ctx, options) {
+  const baseUrl = (options.baseUrl || NEXUSMIND_API_BASE_URL).replace(/\/+$/, "");
+  const mcpUrl = options.mcpUrl || `${baseUrl}/mcp`;
+  const timeoutMs = options.timeoutMs ?? 1e4;
+  const nowFn = options.now || (() => /* @__PURE__ */ new Date());
+  const userAgent = options.userAgent || "BuzzDesktop/NexusMindPlugin-v2";
+  const storage = resolveStorage(options.storage);
+  async function requestResource(params) {
+    var _a;
+    const qs = buildQueryString(params.query);
+    const route = `${params.path}${qs}`;
+    const fullUrl = `${baseUrl}${route}`;
+    const cached = readCacheEntry(storage, params.cacheKey);
+    const buildFailureState = (error) => {
+      if (cached) {
+        return {
+          status: "stale",
+          data: cached.data,
+          fetched_at: cached.fetched_at,
+          source: "cache",
+          route,
+          error
+        };
+      }
+      return {
+        status: "error",
+        data: null,
+        fetched_at: null,
+        source: "none",
+        route,
+        error
+      };
+    };
+    const buildSuccessState = (data, source) => {
+      const fetched_at = nowFn().toISOString();
+      writeCacheEntry(storage, params.cacheKey, { data, fetched_at, source });
+      const empty = data === null || data === void 0 || (params.isEmpty ? params.isEmpty(data) : false);
+      return {
+        status: empty ? "empty" : "live",
+        data,
+        fetched_at,
+        source,
+        route
+      };
+    };
+    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
+      return buildFailureState({ http_status: null, message: "ctx.host.request indisponível" });
+    }
+    const rawToken = await options.getToken();
+    const token = typeof rawToken === "string" ? rawToken.trim() : "";
+    if (!token) {
+      return buildFailureState({ http_status: 401, message: "Token de autenticação ausente" });
+    }
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "User-Agent": userAgent
+    };
+    let serializedBody;
+    if (params.method === "POST" && params.body !== void 0) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(params.body);
+    }
+    let restError = null;
+    try {
+      const res = await ctx.host.request({
+        url: fullUrl,
+        method: params.method,
+        headers,
+        body: serializedBody,
+        timeoutMs
+      });
+      const unwrapped = unwrapApiEnvelope(res.body, res.status);
+      if (unwrapped.ok) {
+        return buildSuccessState(unwrapped.data, "rest");
+      }
+      restError = unwrapped.error;
+    } catch (err) {
+      restError = {
+        http_status: null,
+        message: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar NexusMind"
+      };
+    }
+    const shouldTryMcp = Boolean(params.mcpFallback) && (restError.http_status === 401 || restError.http_status === 403) && isMcpToken(token);
+    if (shouldTryMcp && params.mcpFallback) {
+      try {
+        const mcpArgs = params.mcpFallback.buildArguments ? params.mcpFallback.buildArguments() : {};
+        const mcpRes = await ctx.host.request({
+          url: mcpUrl,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "User-Agent": userAgent
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: params.mcpFallback.toolName,
+              arguments: mcpArgs
+            }
+          }),
+          timeoutMs
+        });
+        const parsedMcp = parseMcpToolResponse(mcpRes.body, mcpRes.status);
+        if (parsedMcp.ok) {
+          return buildSuccessState(parsedMcp.data, "mcp");
+        }
+        return buildFailureState(parsedMcp.error);
+      } catch (err) {
+        return buildFailureState({
+          http_status: restError.http_status,
+          message: (err == null ? void 0 : err.message) ? String(err.message) : restError.message
+        });
+      }
+    }
+    return buildFailureState(restError);
+  }
+  return {
+    getUserProfile() {
+      return requestResource({
+        method: "GET",
+        path: "/user/profile",
+        cacheKey: "user_profile",
+        mcpFallback: { toolName: "user_get_profile" }
+      });
+    },
+    getWalletBalance() {
+      return requestResource({
+        method: "GET",
+        path: "/wallet/balance",
+        cacheKey: "wallet_balance"
+      });
+    },
+    getPlatformQuotas() {
+      return requestResource({
+        method: "GET",
+        path: "/user/platform-quotas",
+        cacheKey: "user_platform_quotas",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.platform_quotas) || d.platform_quotas.length === 0
+      });
+    },
+    getDashboardSnapshotV2(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/snapshot-v2",
+        query: params,
+        cacheKey: `dashboard_snapshot_v2:${qs || "default"}`
+      });
+    },
+    getDashboardStats() {
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/stats",
+        cacheKey: "dashboard_stats",
+        mcpFallback: { toolName: "user_get_dashboard" }
+      });
+    },
+    getDashboardTrend(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/trend",
+        query: params,
+        cacheKey: `dashboard_trend:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.trend) || d.trend.length === 0
+      });
+    },
+    getDashboardModels(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/models",
+        query: params,
+        cacheKey: `dashboard_models:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0
+      });
+    },
+    getUsageStats(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/stats",
+        query: params,
+        cacheKey: `usage_stats:${qs || "default"}`,
+        mcpFallback: {
+          toolName: "user_get_usage_stats",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsage(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage",
+        query: params,
+        cacheKey: `usage_list:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0,
+        mcpFallback: {
+          toolName: "user_list_usage",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsageErrors(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/errors",
+        query: params,
+        cacheKey: `usage_errors:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    listApiKeys(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/keys",
+        query: params,
+        cacheKey: `api_keys:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    getApiKeysUsage(apiKeyIds) {
+      const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
+      return requestResource({
+        method: "POST",
+        path: "/usage/dashboard/api-keys-usage",
+        body: { api_key_ids: apiKeyIds },
+        cacheKey: `api_keys_usage:${sortedIds.join(",") || "empty"}`,
+        isEmpty: (d) => !(d == null ? void 0 : d.stats) || Object.keys(d.stats).length === 0
+      });
+    },
+    listAvailableChannels() {
+      return requestResource({
+        method: "GET",
+        path: "/channels/available",
+        cacheKey: "channels_available",
+        isEmpty: (d) => !Array.isArray(d) || d.length === 0
+      });
+    },
+    getSubscriptionsSummary() {
+      return requestResource({
+        method: "GET",
+        path: "/subscriptions/summary",
+        cacheKey: "subscriptions_summary",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.subscriptions) || d.subscriptions.length === 0
+      });
+    },
+    getChannelMonitorV2Snapshot(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/channel-monitor-v2/snapshot",
+        query: params,
+        cacheKey: `channel_monitor_v2_snapshot:${qs || "default"}`
+      });
+    }
+  };
+}
+const MONTHS_PT_BR = [
+  "janeiro",
+  "fevereiro",
+  "março",
+  "abril",
+  "maio",
+  "junho",
+  "julho",
+  "agosto",
+  "setembro",
+  "outubro",
+  "novembro",
+  "dezembro"
+];
+const MONTHS_SHORT_PT_BR = [
+  "jan",
+  "fev",
+  "mar",
+  "abr",
+  "mai",
+  "jun",
+  "jul",
+  "ago",
+  "set",
+  "out",
+  "nov",
+  "dez"
+];
+function toFiniteNumber(val) {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim() !== "") {
+    const n = Number(val);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+function formatCurrencyPtBr(value) {
+  const n = toFiniteNumber(value);
+  if (n === null) return "—";
+  const abs = Math.abs(n);
+  const formatted = new Intl.NumberFormat("pt-BR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(abs);
+  return n < 0 ? `-US$ ${formatted}` : `US$ ${formatted}`;
+}
+function formatIntegerPtBr(value) {
+  const n = toFiniteNumber(value);
+  if (n === null) return "—";
+  return new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 }).format(Math.round(n));
+}
+function formatCompactTokensPtBr(value) {
+  const n = toFiniteNumber(value);
+  if (n === null) return "—";
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1e9) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 }).format(abs / 1e9)}B`;
+  }
+  if (abs >= 1e6) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 }).format(abs / 1e6)}M`;
+  }
+  if (abs >= 1e3) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 }).format(abs / 1e3)}k`;
+  }
+  return formatIntegerPtBr(n);
+}
+function formatLatencyPtBr(ms) {
+  const n = toFiniteNumber(ms);
+  if (n === null || n < 0) return "—";
+  if (n >= 1e3) {
+    return `${new Intl.NumberFormat("pt-BR", {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1
+    }).format(n / 1e3)} s`;
+  }
+  return `${Math.round(n)} ms`;
+}
+function formatPercentPtBr(pct, digits = 1) {
+  const n = toFiniteNumber(pct);
+  if (n === null) return "—";
+  return `${new Intl.NumberFormat("pt-BR", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits
+  }).format(n)}%`;
+}
+function formatDayMonthLongPtBr(date) {
+  const day = date.getUTCDate();
+  const month = MONTHS_PT_BR[date.getUTCMonth()] ?? "";
+  return `${day} de ${month}`;
+}
+function formatDateShortPtBr(dateKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateKey || "").trim());
+  if (!m) return String(dateKey || "");
+  const day = Number(m[3]);
+  const monthIdx = Number(m[2]) - 1;
+  const mon = MONTHS_SHORT_PT_BR[monthIdx] ?? m[2];
+  return `${day} ${mon}`;
+}
+function toUtcDateKey(ms) {
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function addUtcDaysToDateKey(dateKey, deltaDays) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateKey);
+  if (!m) return dateKey;
+  const base = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return toUtcDateKey(base + deltaDays * 864e5);
+}
+function formatBlockErrorMessage(blockName, error) {
+  const status = (error == null ? void 0 : error.http_status) ?? null;
+  if (status === 401 || status === 403) {
+    return `Não foi possível carregar ${blockName}: HTTP ${status}. Reconecte a conta.`;
+  }
+  if (typeof status === "number" && status > 0) {
+    return `Não foi possível carregar ${blockName}: HTTP ${status}.`;
+  }
+  const msg = String((error == null ? void 0 : error.message) || "").trim();
+  if (msg) {
+    return `Não foi possível carregar ${blockName}: ${msg}.`;
+  }
+  return `Não foi possível carregar ${blockName}.`;
+}
+function normalizeTrendPoints(rawPoints, todayDateKey) {
+  if (!Array.isArray(rawPoints) || rawPoints.length === 0) return [];
+  const byDate = /* @__PURE__ */ new Map();
+  for (const raw of rawPoints) {
+    const key = String((raw == null ? void 0 : raw.date) || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue;
+    if (key > todayDateKey) continue;
+    const cost = Math.max(0, toFiniteNumber(raw.actual_cost) ?? toFiniteNumber(raw.cost) ?? 0);
+    const tokens = Math.max(
+      0,
+      toFiniteNumber(raw.total_tokens) ?? (toFiniteNumber(raw.input_tokens) ?? 0) + (toFiniteNumber(raw.output_tokens) ?? 0)
+    );
+    const requests = Math.max(0, toFiniteNumber(raw.requests) ?? 0);
+    const existing = byDate.get(key);
+    if (existing) {
+      existing.cost += cost;
+      existing.tokens += tokens;
+      existing.requests += requests;
+    } else {
+      byDate.set(key, {
+        date: key,
+        labelShort: formatDateShortPtBr(key),
+        cost,
+        tokens,
+        requests,
+        isPartialToday: key === todayDateKey
+      });
+    }
+  }
+  return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+}
+function computeAverageDailySpend(points, todayDateKey, windowDays = 7) {
+  const complete = points.filter((p) => !p.isPartialToday && p.date < todayDateKey).sort((a, b) => a.date.localeCompare(b.date));
+  if (complete.length === 0) {
+    return {
+      avgDailyCost: null,
+      avgDailyTokens: null,
+      avgDailyRequests: null,
+      completeDaysUsed: 0,
+      hasHistory: false
+    };
+  }
+  const slice = complete.slice(-Math.max(1, windowDays));
+  const count = slice.length;
+  const totalCost = slice.reduce((acc, p) => acc + p.cost, 0);
+  const totalTokens = slice.reduce((acc, p) => acc + p.tokens, 0);
+  const totalRequests = slice.reduce((acc, p) => acc + p.requests, 0);
+  const avgDailyCost = totalCost / count;
+  const avgDailyTokens = totalTokens / count;
+  const avgDailyRequests = totalRequests / count;
+  return {
+    avgDailyCost,
+    avgDailyTokens,
+    avgDailyRequests,
+    completeDaysUsed: count,
+    hasHistory: avgDailyCost > 0
+  };
+}
+function computeBalanceRunway(balanceUsd, avgDailyCost, nowMs = Date.now()) {
+  if (balanceUsd === null || !Number.isFinite(balanceUsd)) {
+    return {
+      days: null,
+      avgDailyCost,
+      estimatedDateLabel: null,
+      sentence: "Ainda sem histórico para estimar a duração do saldo",
+      hasHistory: false
+    };
+  }
+  if (avgDailyCost === null || !Number.isFinite(avgDailyCost) || avgDailyCost <= 0) {
+    return {
+      days: null,
+      avgDailyCost: null,
+      estimatedDateLabel: null,
+      sentence: "Ainda sem histórico para estimar a duração do saldo",
+      hasHistory: false
+    };
+  }
+  const safeBalance = Math.max(0, balanceUsd);
+  const rawDays = safeBalance / avgDailyCost;
+  const days = Math.floor(rawDays);
+  const avgFormatted = formatCurrencyPtBr(avgDailyCost);
+  if (days <= 0) {
+    return {
+      days: 0,
+      avgDailyCost,
+      estimatedDateLabel: formatDayMonthLongPtBr(new Date(nowMs)),
+      sentence: `No ritmo dos últimos 7 dias (${avgFormatted}/dia), o saldo deve se esgotar hoje.`,
+      hasHistory: true
+    };
+  }
+  const estimatedDate = new Date(nowMs + days * 864e5);
+  const estimatedDateLabel = formatDayMonthLongPtBr(estimatedDate);
+  const dayUnit = days === 1 ? "dia" : "dias";
+  return {
+    days,
+    avgDailyCost,
+    estimatedDateLabel,
+    sentence: `No ritmo dos últimos 7 dias (${avgFormatted}/dia), dura cerca de ${formatIntegerPtBr(days)} ${dayUnit} — até ${estimatedDateLabel}.`,
+    hasHistory: true
+  };
+}
+function computeTodayDeltaVsAverage(todayValue, avg7dValue, lowerIsBetter = true) {
+  if (todayValue === null || avg7dValue === null || !Number.isFinite(todayValue) || !Number.isFinite(avg7dValue) || avg7dValue <= 0) {
+    return { pct: null, label: "sem média 7d", tone: "neutral" };
+  }
+  const pct = (todayValue - avg7dValue) / avg7dValue * 100;
+  const rounded = Math.round(pct);
+  const sign = rounded > 0 ? "+" : "";
+  const label = `${sign}${rounded}% vs média 7d`;
+  let tone = "neutral";
+  if (lowerIsBetter) {
+    tone = rounded <= 0 ? "ok" : "warn";
+  } else {
+    tone = rounded >= 0 ? "ok" : "warn";
+  }
+  return { pct, label, tone };
+}
+function aggregateMoneyDistribution(params) {
+  var _a, _b, _c;
+  const groupMap = /* @__PURE__ */ new Map();
+  const ensureGroup = (id, name) => {
+    const cleanName = String(name || id).trim() || id;
+    const key = cleanName.toLowerCase();
+    let entry = groupMap.get(key);
+    if (!entry) {
+      entry = { id, name: cleanName, costUsd: 0, requests: 0, tokens: 0 };
+      groupMap.set(key, entry);
+    }
+    return entry;
+  };
+  if (Array.isArray(params.snapshotGroups) && params.snapshotGroups.length > 0) {
+    for (const g of params.snapshotGroups) {
+      const name = String(g.group_name || (g.group_id ? `Grupo #${g.group_id}` : "Sem grupo")).trim();
+      const entry = ensureGroup(String(g.group_id ?? name), name);
+      entry.costUsd += Math.max(0, toFiniteNumber(g.actual_cost) ?? toFiniteNumber(g.cost) ?? 0);
+      entry.requests += Math.max(0, toFiniteNumber(g.requests) ?? 0);
+      entry.tokens += Math.max(0, toFiniteNumber(g.total_tokens) ?? 0);
+    }
+  } else if (Array.isArray(params.apiKeys) && params.apiKeys.length > 0 && ((_a = params.apiKeysUsage) == null ? void 0 : _a.stats)) {
+    for (const k of params.apiKeys) {
+      const grpName = String(((_b = k.group) == null ? void 0 : _b.name) || (k.group_id ? `Grupo #${k.group_id}` : k.name || `Chave #${k.id}`));
+      const entry = ensureGroup(String(k.group_id ?? k.id), grpName);
+      const stat = params.apiKeysUsage.stats[String(k.id)];
+      if (stat) {
+        entry.costUsd += Math.max(0, toFiniteNumber(stat.total_actual_cost) ?? 0);
+      }
+    }
+  }
+  if (Array.isArray(params.apiKeys)) {
+    for (const k of params.apiKeys) {
+      if ((_c = k.group) == null ? void 0 : _c.name) {
+        ensureGroup(String(k.group_id ?? k.group.id ?? k.group.name), k.group.name);
+      }
+    }
+  }
+  if (Array.isArray(params.availableChannels)) {
+    for (const ch of params.availableChannels) {
+      const chName = String(ch.name || ch.platform || "").trim();
+      if (chName) {
+        ensureGroup(String(ch.id ?? chName), chName);
+      }
+    }
+  }
+  const groupRowsRaw = Array.from(groupMap.values()).sort((a, b) => {
+    if (b.costUsd !== a.costUsd) return b.costUsd - a.costUsd;
+    return a.name.localeCompare(b.name);
+  });
+  const totalGroupCostUsd = groupRowsRaw.reduce((acc, g) => acc + g.costUsd, 0);
+  const groups = groupRowsRaw.map((g) => {
+    const unused = g.costUsd <= 0 && g.requests <= 0;
+    const sharePct = totalGroupCostUsd > 0 ? g.costUsd / totalGroupCostUsd * 100 : 0;
+    return {
+      id: g.id,
+      name: g.name,
+      costUsd: g.costUsd,
+      requests: g.requests,
+      tokens: g.tokens,
+      sharePct,
+      unused,
+      subtitle: unused ? "sem uso" : `${formatPercentPtBr(sharePct, 0)}${g.requests > 0 ? ` · ${formatIntegerPtBr(g.requests)} reqs` : ""}`
+    };
+  });
+  const modelMap = /* @__PURE__ */ new Map();
+  if (Array.isArray(params.snapshotModels)) {
+    for (const m of params.snapshotModels) {
+      const name = String(m.model || "").trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      let entry = modelMap.get(key);
+      if (!entry) {
+        entry = { id: name, name, costUsd: 0, requests: 0, tokens: 0 };
+        modelMap.set(key, entry);
+      }
+      entry.costUsd += Math.max(0, toFiniteNumber(m.actual_cost) ?? toFiniteNumber(m.cost) ?? 0);
+      entry.requests += Math.max(0, toFiniteNumber(m.requests) ?? 0);
+      entry.tokens += Math.max(0, toFiniteNumber(m.total_tokens) ?? 0);
+    }
+  }
+  const modelRowsRaw = Array.from(modelMap.values()).sort((a, b) => {
+    if (b.costUsd !== a.costUsd) return b.costUsd - a.costUsd;
+    return a.name.localeCompare(b.name);
+  });
+  const totalModelCostUsd = modelRowsRaw.reduce((acc, m) => acc + m.costUsd, 0);
+  const models = modelRowsRaw.map((m) => {
+    const unused = m.costUsd <= 0 && m.requests <= 0;
+    const sharePct = totalModelCostUsd > 0 ? m.costUsd / totalModelCostUsd * 100 : 0;
+    return {
+      id: m.id,
+      name: m.name,
+      costUsd: m.costUsd,
+      requests: m.requests,
+      tokens: m.tokens,
+      sharePct,
+      unused,
+      subtitle: unused ? "sem uso" : `${formatPercentPtBr(sharePct, 0)} · ${formatIntegerPtBr(m.requests)} reqs`
+    };
+  });
+  return {
+    groups,
+    models,
+    totalGroupCostUsd,
+    totalModelCostUsd
+  };
+}
+function healthBandToTone(band, availabilityPct) {
+  const b = String(band || "").toLowerCase();
+  if (b === "critical" || b === "error") return "err";
+  if (b === "warning" || b === "degraded") return "warn";
+  if (b === "healthy" || b === "ok") return "ok";
+  if (typeof availabilityPct === "number") {
+    if (availabilityPct < 95) return "err";
+    if (availabilityPct < 99) return "warn";
+    return "ok";
+  }
+  return "ok";
+}
+function toneToLabelPt(tone) {
+  if (tone === "err") return "Crítico";
+  if (tone === "warn") return "Instável";
+  return "Estável";
+}
+function findCauseForPlatform(platform, errors, errorRatePct, ttftP50Ms) {
+  const platLower = platform.toLowerCase();
+  if (Array.isArray(errors) && errors.length > 0) {
+    for (const row of errors) {
+      if (row.ignored) continue;
+      const matchedDetail = (row.details || []).find(
+        (d) => d.platform && d.platform.toLowerCase() === platLower
+      );
+      if (matchedDetail) {
+        const statusPart = matchedDetail.status_code ? `HTTP ${matchedDetail.status_code}` : "";
+        const catPart = row.category || "erro upstream";
+        return statusPart ? `${catPart} (${statusPart})` : catPart;
+      }
+    }
+    const topErr = errors.find((r) => !r.ignored);
+    if (topErr && errorRatePct !== null && errorRatePct > 0) {
+      return `${topErr.category} (${formatPercentPtBr(rateToPercent(topErr.rate), 1)})`;
+    }
+  }
+  if (errorRatePct !== null && errorRatePct >= 1) {
+    return `Taxa de erro elevada (${formatPercentPtBr(errorRatePct, 1)})`;
+  }
+  if (ttftP50Ms !== null && ttftP50Ms >= 2500) {
+    return `Latência inicial alta (TTFT p50 ${formatLatencyPtBr(ttftP50Ms)})`;
+  }
+  return null;
+}
+function buildGroupHealthRows(bundle) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r;
+  if (!bundle) return [];
+  const errors = ((_b = (_a = bundle.errors) == null ? void 0 : _a.data) == null ? void 0 : _b.items) || [];
+  const matrixRows = ((_d = (_c = bundle.matrix) == null ? void 0 : _c.data) == null ? void 0 : _d.items) || [];
+  const modelRows = ((_f = (_e = bundle.models) == null ? void 0 : _e.data) == null ? void 0 : _f.items) || [];
+  const grouped = /* @__PURE__ */ new Map();
+  const toneRank = { ok: 0, warn: 1, err: 2 };
+  const ingest = (id, name, platform, reqCount, successRate, errorRate, ttftP50, healthOverall) => {
+    const key = name.toLowerCase();
+    const w = Math.max(1, reqCount || 1);
+    const succPct = rateToPercent(successRate);
+    const errPct = rateToPercent(errorRate);
+    const tone = healthBandToTone(healthOverall, succPct);
+    let entry = grouped.get(key);
+    if (!entry) {
+      entry = {
+        id,
+        name,
+        platform,
+        weightSum: 0,
+        successWeighted: 0,
+        errorWeighted: 0,
+        ttftValues: [],
+        worstTone: tone
+      };
+      grouped.set(key, entry);
+    }
+    entry.weightSum += w;
+    if (succPct !== null) entry.successWeighted += succPct * w;
+    if (errPct !== null) entry.errorWeighted += errPct * w;
+    if (typeof ttftP50 === "number" && Number.isFinite(ttftP50)) entry.ttftValues.push(ttftP50);
+    if (toneRank[tone] > toneRank[entry.worstTone]) entry.worstTone = tone;
+  };
+  if (matrixRows.length > 0) {
+    for (const r of matrixRows) {
+      const label = r.group_name || r.platform || "Grupo";
+      ingest(
+        String(r.group_id ?? r.platform ?? label),
+        label,
+        r.platform || label,
+        ((_g = r.metrics) == null ? void 0 : _g.request_count) || 0,
+        (_h = r.metrics) == null ? void 0 : _h.success_rate,
+        (_i = r.metrics) == null ? void 0 : _i.error_rate,
+        (_k = (_j = r.metrics) == null ? void 0 : _j.ttft) == null ? void 0 : _k.p50_ms,
+        (_l = r.health) == null ? void 0 : _l.overall
+      );
+    }
+  } else if (modelRows.length > 0) {
+    for (const r of modelRows) {
+      const label = r.platform || "Gateway";
+      ingest(
+        label,
+        label,
+        label,
+        ((_m = r.metrics) == null ? void 0 : _m.request_count) || 0,
+        (_n = r.metrics) == null ? void 0 : _n.success_rate,
+        (_o = r.metrics) == null ? void 0 : _o.error_rate,
+        (_q = (_p = r.metrics) == null ? void 0 : _p.ttft) == null ? void 0 : _q.p50_ms,
+        (_r = r.health) == null ? void 0 : _r.overall
+      );
+    }
+  }
+  return Array.from(grouped.values()).map((g) => {
+    const availabilityPct = g.weightSum > 0 ? g.successWeighted / g.weightSum : null;
+    const errorRatePct = g.weightSum > 0 ? g.errorWeighted / g.weightSum : null;
+    const ttftP50Ms = g.ttftValues.length > 0 ? g.ttftValues.reduce((a, b) => a + b, 0) / g.ttftValues.length : null;
+    const cause = g.worstTone !== "ok" ? findCauseForPlatform(g.platform, errors, errorRatePct, ttftP50Ms) : null;
+    return {
+      id: g.id,
+      name: g.name,
+      tone: g.worstTone,
+      statusLabel: toneToLabelPt(g.worstTone),
+      availabilityPct,
+      ttftP50Ms,
+      errorRatePct,
+      cause
+    };
+  }).sort((a, b) => {
+    if (toneRank[b.tone] !== toneRank[a.tone]) return toneRank[b.tone] - toneRank[a.tone];
+    return a.name.localeCompare(b.name);
+  });
+}
+function wrapHostContextForChannelMonitor(ctx) {
+  if (!ctx || typeof ctx !== "object") return ctx;
+  const origHost = ctx.host;
+  if (!origHost || typeof origHost.request !== "function") return ctx;
+  return {
+    ...ctx,
+    host: {
+      ...origHost,
+      request: (opts) => origHost.request(opts)
+    }
+  };
+}
+function toBlockError(route, err) {
+  const message = err instanceof Error ? err.message : String(err || "Erro inesperado");
+  return {
+    status: "error",
+    data: null,
+    fetched_at: null,
+    source: "none",
+    route,
+    error: { http_status: null, message }
+  };
+}
+function mapState(state, transform) {
+  return {
+    status: state.status,
+    data: state.data ? transform(state.data) : null,
+    fetched_at: state.fetched_at,
+    source: state.source,
+    route: state.route,
+    error: state.error
+  };
+}
+async function loadOverviewData(ctx, opts) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
+  const nowMs = opts.nowMs ?? Date.now();
+  const todayDateKey = toUtcDateKey(nowMs);
+  const startDate30d = addUtcDaysToDateKey(todayDateKey, -29);
+  const token = String(opts.token || "").trim();
+  const client = opts.client ?? createNexusMindApiClient(ctx, {
+    getToken: () => token,
+    baseUrl: opts.baseUrl,
+    storage: opts.storage,
+    now: () => new Date(nowMs),
+    userAgent: "BuzzDesktop/3.0"
+  });
+  const safeChannelCtx = wrapHostContextForChannelMonitor(ctx);
+  const fetchMonitor = opts.channelMonitorFetcher ?? fetchChannelMonitorBundle;
+  const [
+    profileRes,
+    walletRes,
+    statsRes,
+    snapshotRes,
+    keysRes,
+    channelsRes,
+    usageRes,
+    monitorRes
+  ] = await Promise.all([
+    client.getUserProfile().catch((e) => toBlockError("/user/profile", e)),
+    client.getWalletBalance().catch((e) => toBlockError("/wallet/balance", e)),
+    client.getDashboardStats().catch((e) => toBlockError("/usage/dashboard/stats", e)),
+    client.getDashboardSnapshotV2({
+      start_date: startDate30d,
+      end_date: todayDateKey,
+      granularity: "day",
+      include_trend: true,
+      include_model_stats: true,
+      include_group_stats: true
+    }).catch((e) => toBlockError("/usage/dashboard/snapshot-v2", e)),
+    client.listApiKeys({ page: 1, page_size: 100 }).catch((e) => toBlockError("/keys", e)),
+    client.listAvailableChannels().catch((e) => toBlockError("/groups/available", e)),
+    client.listUsage({
+      start_date: startDate30d,
+      end_date: todayDateKey,
+      page: 1,
+      page_size: 200
+    }).catch((e) => toBlockError("/usage", e)),
+    fetchMonitor(safeChannelCtx, token, { range: "24h" }, "platform_group_model").catch(
+      (e) => ({ __error: e })
+    )
+  ]);
+  let trendFallbackRes = null;
+  if (snapshotRes.status === "error" || !snapshotRes.data || !Array.isArray(snapshotRes.data.trend)) {
+    trendFallbackRes = await client.getDashboardTrend({
+      start_date: startDate30d,
+      end_date: todayDateKey,
+      granularity: "day"
+    }).catch(() => null);
+  }
+  const apiKeysList = Array.isArray((_a = keysRes.data) == null ? void 0 : _a.items) ? keysRes.data.items : [];
+  let apiKeysUsageData = null;
+  if ((!((_b = snapshotRes.data) == null ? void 0 : _b.groups) || snapshotRes.data.groups.length === 0) && apiKeysList.length > 0) {
+    const ids = apiKeysList.map((k) => k.id).filter((id) => typeof id === "number" && id > 0).slice(0, 100);
+    if (ids.length > 0) {
+      const usageBatch = await client.getApiKeysUsage(ids).catch(() => null);
+      if (usageBatch == null ? void 0 : usageBatch.data) apiKeysUsageData = usageBatch.data;
+    }
+  }
+  let balanceBlock;
+  const profBalance = toFiniteNumber((_c = profileRes.data) == null ? void 0 : _c.balance);
+  const walletBalance = toFiniteNumber((_d = walletRes.data) == null ? void 0 : _d.balance_usd);
+  if (profBalance !== null && profileRes.data) {
+    balanceBlock = mapState(profileRes, (u) => ({
+      balanceUsd: profBalance,
+      username: u.username ?? null,
+      email: u.email ?? null,
+      activeApiKeys: toFiniteNumber(u.active_api_keys)
+    }));
+  } else if (walletBalance !== null && walletRes.data) {
+    balanceBlock = mapState(walletRes, () => {
+      var _a2, _b2, _c2;
+      return {
+        balanceUsd: walletBalance,
+        username: ((_a2 = profileRes.data) == null ? void 0 : _a2.username) ?? null,
+        email: ((_b2 = profileRes.data) == null ? void 0 : _b2.email) ?? null,
+        activeApiKeys: toFiniteNumber((_c2 = profileRes.data) == null ? void 0 : _c2.active_api_keys)
+      };
+    });
+  } else if (profileRes.status === "error") {
+    balanceBlock = {
+      status: "error",
+      data: null,
+      fetched_at: profileRes.fetched_at,
+      source: profileRes.source,
+      route: profileRes.route,
+      error: profileRes.error
+    };
+  } else if (walletRes.status === "error") {
+    balanceBlock = {
+      status: "error",
+      data: null,
+      fetched_at: walletRes.fetched_at,
+      source: walletRes.source,
+      route: walletRes.route,
+      error: walletRes.error
+    };
+  } else {
+    balanceBlock = {
+      status: "empty",
+      data: { balanceUsd: null, username: null, email: null, activeApiKeys: null },
+      fetched_at: profileRes.fetched_at ?? walletRes.fetched_at,
+      source: profileRes.source,
+      route: "/user/profile"
+    };
+  }
+  const rawTrend = ((_e = snapshotRes.data) == null ? void 0 : _e.trend) && snapshotRes.data.trend.length > 0 ? snapshotRes.data.trend : ((_f = trendFallbackRes == null ? void 0 : trendFallbackRes.data) == null ? void 0 : _f.trend) ?? null;
+  const trendSourceState = ((_g = snapshotRes.data) == null ? void 0 : _g.trend) && snapshotRes.data.trend.length > 0 ? snapshotRes : trendFallbackRes ?? snapshotRes;
+  const normalizedTrend = normalizeTrendPoints(rawTrend, todayDateKey);
+  const average7d = computeAverageDailySpend(normalizedTrend, todayDateKey, 7);
+  const runway = computeBalanceRunway(
+    ((_h = balanceBlock.data) == null ? void 0 : _h.balanceUsd) ?? null,
+    average7d.avgDailyCost,
+    nowMs
+  );
+  const trendBlock = trendSourceState.status === "error" && normalizedTrend.length === 0 ? {
+    status: "error",
+    data: null,
+    fetched_at: trendSourceState.fetched_at,
+    source: trendSourceState.source,
+    route: trendSourceState.route,
+    error: trendSourceState.error
+  } : {
+    status: normalizedTrend.length === 0 && trendSourceState.status === "live" ? "empty" : trendSourceState.status,
+    data: { points: normalizedTrend, average7d, runway },
+    fetched_at: trendSourceState.fetched_at,
+    source: trendSourceState.source,
+    route: trendSourceState.route,
+    error: trendSourceState.error
+  };
+  const todayPoint = normalizedTrend.find((p) => p.isPartialToday) ?? null;
+  const todayBlock = statsRes.status === "error" && !todayPoint ? {
+    status: "error",
+    data: null,
+    fetched_at: statsRes.fetched_at,
+    source: statsRes.source,
+    route: statsRes.route,
+    error: statsRes.error
+  } : (() => {
+    var _a2, _b2, _c2, _d2;
+    const s = statsRes.data;
+    const costUsd = toFiniteNumber(s == null ? void 0 : s.today_actual_cost) ?? toFiniteNumber(s == null ? void 0 : s.today_cost) ?? (todayPoint ? todayPoint.cost : null);
+    const tokens = toFiniteNumber(s == null ? void 0 : s.today_tokens) ?? (todayPoint ? todayPoint.tokens : null);
+    const requests = toFiniteNumber(s == null ? void 0 : s.today_requests) ?? (todayPoint ? todayPoint.requests : null);
+    const monitorTtft = monitorRes && !monitorRes.__error ? toFiniteNumber((_d2 = (_c2 = (_b2 = (_a2 = monitorRes.snapshot) == null ? void 0 : _a2.data) == null ? void 0 : _b2.metrics) == null ? void 0 : _c2.ttft) == null ? void 0 : _d2.p50_ms) : null;
+    const ttftMs = monitorTtft ?? toFiniteNumber(s == null ? void 0 : s.average_duration_ms);
+    return {
+      status: statsRes.status === "error" ? "stale" : statsRes.status,
+      data: {
+        costUsd,
+        tokens,
+        requests,
+        ttftMs,
+        costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true),
+        tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true),
+        requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true)
+      },
+      fetched_at: statsRes.fetched_at ?? trendBlock.fetched_at,
+      source: statsRes.source,
+      route: statsRes.route,
+      error: statsRes.error
+    };
+  })();
+  const moneyDistribution = aggregateMoneyDistribution({
+    snapshotGroups: (_i = snapshotRes.data) == null ? void 0 : _i.groups,
+    snapshotModels: (_j = snapshotRes.data) == null ? void 0 : _j.models,
+    apiKeys: apiKeysList,
+    apiKeysUsage: apiKeysUsageData,
+    availableChannels: channelsRes.data ?? void 0
+  });
+  const moneyHasData = moneyDistribution.groups.length > 0 || moneyDistribution.models.length > 0;
+  const moneyBlock = snapshotRes.status === "error" && !moneyHasData ? {
+    status: "error",
+    data: null,
+    fetched_at: snapshotRes.fetched_at,
+    source: snapshotRes.source,
+    route: snapshotRes.route,
+    error: snapshotRes.error
+  } : {
+    status: !moneyHasData ? "empty" : snapshotRes.status,
+    data: moneyDistribution,
+    fetched_at: snapshotRes.fetched_at ?? keysRes.fetched_at,
+    source: snapshotRes.source,
+    route: snapshotRes.route,
+    error: snapshotRes.error
+  };
+  let healthBlock;
+  if (monitorRes && monitorRes.__error) {
+    healthBlock = toBlockError(
+      "/channel-monitor-v2/matrix",
+      monitorRes.__error
+    );
+  } else {
+    const bundle = monitorRes;
+    const rows = buildGroupHealthRows(bundle);
+    const primary = ((_k = bundle.matrix) == null ? void 0 : _k.status) !== "empty" ? bundle.matrix : bundle.models;
+    const healthRoute = ((_l = bundle.matrix) == null ? void 0 : _l.status) !== "empty" ? "/channel-monitor-v2/matrix" : "/channel-monitor-v2/models";
+    if (rows.length === 0 && (primary == null ? void 0 : primary.status) === "error") {
+      healthBlock = {
+        status: "error",
+        data: null,
+        fetched_at: primary.fetched_at,
+        source: "none",
+        route: healthRoute,
+        error: {
+          http_status: primary.http_status ?? null,
+          message: primary.error || "Falha ao carregar saúde dos grupos"
+        }
+      };
+    } else {
+      healthBlock = {
+        status: rows.length === 0 ? "empty" : (primary == null ? void 0 : primary.status) === "stale" ? "stale" : "live",
+        data: rows,
+        fetched_at: (primary == null ? void 0 : primary.fetched_at) ?? ((_m = bundle.snapshot) == null ? void 0 : _m.fetched_at) ?? null,
+        source: (primary == null ? void 0 : primary.status) === "stale" ? "cache" : "channel-monitor-v2",
+        route: healthRoute,
+        error: (primary == null ? void 0 : primary.error) ? { http_status: primary.http_status ?? null, message: primary.error } : void 0
+      };
+    }
+  }
+  let agentsBlock;
+  if (usageRes.status === "error" && !usageRes.data) {
+    agentsBlock = {
+      status: "error",
+      data: null,
+      fetched_at: usageRes.fetched_at,
+      source: usageRes.source,
+      route: usageRes.route,
+      error: usageRes.error
+    };
+  } else {
+    const items = Array.isArray((_n = usageRes.data) == null ? void 0 : _n.items) ? usageRes.data.items : [];
+    const report = aggregateUsageByAgent(items);
+    const hasAttributedAgents = report.totals.attributed_requests > 0;
+    agentsBlock = {
+      status: hasAttributedAgents ? usageRes.status === "stale" ? "stale" : "live" : "empty",
+      data: {
+        report,
+        hasAttributedAgents
+      },
+      fetched_at: usageRes.fetched_at,
+      source: usageRes.source,
+      route: usageRes.route,
+      error: usageRes.error
+    };
+  }
+  return {
+    generatedAt: new Date(nowMs).toISOString(),
+    todayDateKey,
+    balance: balanceBlock,
+    trend: trendBlock,
+    today: todayBlock,
+    money: moneyBlock,
+    health: healthBlock,
+    agents: agentsBlock
+  };
+}
+const OVERVIEW_SEMANTIC_COLORS = Object.freeze({
+  dark: { ok: "#4cc38a", warn: "#e0a43a", err: "#e5484d" },
+  light: { ok: "#1f9d63", warn: "#b7791f", err: "#d13438" }
+});
+const OVERVIEW_TAB_CSS = `
+[data-overview-tab="true"] {
+  --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.dark.ok});
+  --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.dark.warn});
+  --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.dark.err});
+  --ov-bg-panel: var(--bg-panel, var(--surface-panel, Canvas));
+  --ov-surface-inset: var(--surface-inset, var(--bg-app, Canvas));
+  --ov-border: var(--border-primary, var(--border-standard, currentColor));
+  --ov-border-strong: var(--border-prominent, var(--border-control, currentColor));
+  --ov-fg: var(--text-primary, CanvasText);
+  --ov-fg-sec: var(--text-secondary, CanvasText);
+  --ov-fg-ter: var(--text-tertiary, GrayText);
+  --ov-accent: var(--affordance-accent-prominent, var(--accent-9, AccentColor));
+  --ov-accent-soft: var(--accent-3, color-mix(in srgb, var(--ov-accent) 14%, transparent));
+  --ov-accent-border: var(--accent-7, color-mix(in srgb, var(--ov-accent) 42%, transparent));
+  --ov-on-accent: var(--text-on-accent, Canvas);
+  --ov-subtle: var(--affordance-subtle, color-mix(in srgb, currentColor 6%, transparent));
+  --ov-selected: var(--affordance-selected, color-mix(in srgb, currentColor 12%, transparent));
+
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-family: inherit;
+  color: var(--ov-fg);
+  min-width: 0;
+}
+
+@media (prefers-color-scheme: light) {
+  [data-overview-tab="true"]:not([data-theme="dark"]) {
+    --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.light.ok});
+    --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.light.warn});
+    --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.light.err});
+  }
+}
+
+[data-theme="light"] [data-overview-tab="true"],
+[data-overview-tab="true"][data-theme="light"] {
+  --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.light.ok});
+  --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.light.warn});
+  --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.light.err});
+}
+
+[data-overview-tab="true"] * {
+  box-sizing: border-box;
+}
+
+[data-overview-tab="true"] button {
+  font-family: inherit;
+}
+
+.ov-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-card {
+  background: var(--ov-bg-panel);
+  border: 1px solid var(--ov-border);
+  border-radius: 16px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ov-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ov-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ov-fg);
+  letter-spacing: -0.01em;
+}
+
+.ov-meta-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ov-fg-ter);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.ov-dot[data-tone="ok"] { background: var(--ov-ok); }
+.ov-dot[data-tone="warn"] { background: var(--ov-warn); }
+.ov-dot[data-tone="err"] { background: var(--ov-err); }
+.ov-dot[data-tone="neutral"] { background: var(--ov-fg-ter); }
+
+/* ── Hero de autonomia ────────────────────────────────────────────────────── */
+.ov-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.ov-hero-balance-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ov-hero-kicker {
+  font-size: 12.5px;
+  color: var(--ov-fg-sec);
+  font-weight: 500;
+}
+
+.ov-hero-balance {
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--ov-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-hero-sentence {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ov-fg-sec);
+}
+
+.ov-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ov-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--ov-surface-inset);
+  border: 1px solid var(--ov-border);
+}
+
+.ov-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ov-fg-ter);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.ov-seg-btn:hover {
+  color: var(--ov-fg);
+}
+
+.ov-seg-btn[data-active="true"] {
+  background: var(--ov-selected);
+  color: var(--ov-fg);
+  font-weight: 600;
+}
+
+.ov-refresh-btn {
+  border: 1px solid var(--ov-border);
+  background: var(--ov-subtle);
+  color: var(--ov-fg-sec);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.ov-refresh-btn:hover:not(:disabled) {
+  border-color: var(--ov-border-strong);
+  color: var(--ov-fg);
+}
+
+.ov-refresh-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ── Gráfico SVG de área ──────────────────────────────────────────────────── */
+.ov-chart-wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.ov-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.ov-chart-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ov-fg-ter);
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-chart-tooltip {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  background: var(--ov-surface-inset);
+  border: 1px solid var(--ov-border-strong);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  color: var(--ov-fg);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 2;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-hero-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ov-border);
+}
+
+/* ── Faixa "Hoje" (1 faixa horizontal com divisórias, não 4 cards) ────────── */
+.ov-today-wrap {
+  background: var(--ov-bg-panel);
+  border: 1px solid var(--ov-border);
+  border-radius: 16px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ov-today-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px 10px;
+  border-bottom: 1px solid var(--ov-border);
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ov-today {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ov-today-cell {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  border-right: 1px solid var(--ov-border);
+}
+
+.ov-today-cell:last-child {
+  border-right: none;
+}
+
+.ov-today-label {
+  font-size: 12px;
+  color: var(--ov-fg-ter);
+  font-weight: 500;
+}
+
+.ov-today-val {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ov-fg);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-today-delta {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-today-delta[data-tone="ok"] { color: var(--ov-ok); }
+.ov-today-delta[data-tone="warn"] { color: var(--ov-warn); }
+.ov-today-delta[data-tone="neutral"] { color: var(--ov-fg-ter); }
+
+/* ── Grid 2 colunas (Dinheiro + Saúde) ────────────────────────────────────── */
+.ov-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ── Barras horizontais ("Para onde vai o dinheiro") ──────────────────────── */
+.ov-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ov-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ov-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.ov-bar-name {
+  color: var(--ov-fg);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-bar-name[data-unused="true"] {
+  color: var(--ov-fg-ter);
+}
+
+.ov-bar-right {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-bar-cost {
+  font-weight: 600;
+  color: var(--ov-fg);
+}
+
+.ov-bar-sub {
+  font-size: 11.5px;
+  color: var(--ov-fg-ter);
+}
+
+.ov-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ov-surface-inset);
+  overflow: hidden;
+}
+
+.ov-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ov-accent);
+  transition: width 0.2s ease;
+}
+
+/* ── Saúde dos grupos ─────────────────────────────────────────────────────── */
+.ov-health-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ov-health-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ov-border);
+}
+
+.ov-health-row:first-child { padding-top: 2px; }
+.ov-health-row:last-child { border-bottom: none; padding-bottom: 2px; }
+
+.ov-health-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ov-health-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ov-health-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ov-fg);
+}
+
+.ov-health-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ov-fg-sec);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-health-cause {
+  font-size: 11.5px;
+  padding-left: 15px;
+  color: var(--ov-warn);
+}
+
+.ov-health-cause[data-tone="err"] {
+  color: var(--ov-err);
+}
+
+/* ── Gasto por agente ─────────────────────────────────────────────────────── */
+.ov-empty-agents {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--ov-surface-inset);
+  border: 1px dashed var(--ov-border-strong);
+}
+
+.ov-empty-agents p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ov-fg-sec);
+  max-width: 68ch;
+}
+
+.ov-empty-agents-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ov-btn-disabled {
+  border: 1px solid var(--ov-border);
+  background: var(--ov-subtle);
+  color: var(--ov-fg-ter);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: 9px;
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.ov-hint {
+  font-size: 11.5px;
+  color: var(--ov-fg-ter);
+}
+
+/* ── Erros isolados por bloco e Skeleton ──────────────────────────────────── */
+.ov-block-error {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--ov-surface-inset);
+  border: 1px solid var(--ov-err);
+  color: var(--ov-err);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ov-stale-note {
+  font-size: 11.5px;
+  color: var(--ov-warn);
+}
+
+@keyframes ov-pulse {
+  0% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+  100% { opacity: 0.45; }
+}
+
+.ov-skel {
+  display: block;
+  background: var(--ov-subtle);
+  border-radius: 8px;
+  animation: ov-pulse 1.3s ease-in-out infinite;
+}
+
+/* ── Responsividade (420px / <= 760px) ────────────────────────────────────── */
+@media (max-width: 760px) {
+  .ov-grid2 {
+    grid-template-columns: 1fr;
+  }
+  .ov-today {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ov-today-cell {
+    border-right: none;
+    border-bottom: 1px solid var(--ov-border);
+  }
+  .ov-today-cell:nth-child(odd) {
+    border-right: 1px solid var(--ov-border);
+  }
+  .ov-today-cell:nth-last-child(-n+2) {
+    border-bottom: none;
+  }
+  .ov-card {
+    padding: 14px 14px;
+  }
+  .ov-hero-balance {
+    font-size: 27px;
+  }
+}
+`;
+function renderRelativeAgeNode(React, hostUI, fetchedAt, nowMs) {
+  const h = React.createElement;
+  const ts = toEpochMs(fetchedAt);
+  const HostRel = hostUI == null ? void 0 : hostUI.RelativeTime;
+  if (typeof HostRel === "function" && ts !== null) {
+    return h(HostRel, { timestamp: ts });
+  }
+  return formatRelativeAge(fetchedAt, nowMs);
+}
+function getMetricValue(point, metric) {
+  if (metric === "tokens") return point.tokens;
+  if (metric === "requests") return point.requests;
+  return point.cost;
+}
+function formatMetricValue(value, metric) {
+  if (metric === "tokens") return formatCompactTokensPtBr(value);
+  if (metric === "requests") return formatIntegerPtBr(value);
+  return formatCurrencyPtBr(value);
+}
+function getAverageForMetric(snapshot, metric) {
+  var _a;
+  const avg = (_a = snapshot == null ? void 0 : snapshot.trend.data) == null ? void 0 : _a.average7d;
+  if (!avg) return null;
+  if (metric === "tokens") return avg.avgDailyTokens;
+  if (metric === "requests") return avg.avgDailyRequests;
+  return avg.avgDailyCost;
+}
+function createOverviewTabComponent(ctx) {
+  const React = ctx.react;
+  const h = React.createElement;
+  const hostUI = resolveHostUI(ctx);
+  function BlockMeta(props) {
+    var _a, _b;
+    const status = ((_a = props.block) == null ? void 0 : _a.status) ?? "empty";
+    const tone = status === "live" ? "ok" : status === "stale" ? "warn" : status === "error" ? "err" : "neutral";
+    const stateText = status === "live" ? "ao vivo" : status === "stale" ? "cache" : status === "error" ? "erro" : "sem leitura";
+    return h(
+      "span",
+      { className: "ov-meta-line", "data-block-status": status },
+      h("span", { className: "ov-dot", "data-tone": tone, "aria-hidden": "true" }),
+      h("span", null, stateText),
+      h("span", { "aria-hidden": "true" }, "·"),
+      h("span", null, props.sourceLabel),
+      ((_b = props.block) == null ? void 0 : _b.fetched_at) && h(
+        React.Fragment,
+        null,
+        h("span", { "aria-hidden": "true" }, "·"),
+        h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
+      )
+    );
+  }
+  function SpendAreaChart(props) {
+    var _a, _b;
+    const [hoveredIdx, setHoveredIdx] = React.useState(null);
+    const visiblePoints = React.useMemo(() => {
+      if (props.points.length <= props.range) return props.points;
+      return props.points.slice(-props.range);
+    }, [props.points, props.range]);
+    if (visiblePoints.length === 0) {
+      return h(
+        "div",
+        {
+          style: {
+            padding: "20px 12px",
+            textAlign: "center",
+            fontSize: "12.5px",
+            color: "var(--ov-fg-ter)",
+            background: "var(--ov-surface-inset)",
+            borderRadius: "10px"
+          }
+        },
+        "Sem pontos de uso registrados neste período."
+      );
+    }
+    const width = 680;
+    const height = 160;
+    const padTop = 16;
+    const padBottom = 18;
+    const padLeft = 4;
+    const padRight = 4;
+    const innerW = width - padLeft - padRight;
+    const innerH = height - padTop - padBottom;
+    const values = visiblePoints.map((p) => getMetricValue(p, props.metric));
+    const maxVal = Math.max(
+      ...values,
+      props.avgValue !== null && Number.isFinite(props.avgValue) ? props.avgValue : 0,
+      0.01
+    );
+    const coords = visiblePoints.map((pt, idx) => {
+      const x = visiblePoints.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (visiblePoints.length - 1) * innerW;
+      const val = getMetricValue(pt, props.metric);
+      const y = padTop + innerH - val / maxVal * innerH;
+      return { x, y, pt, val };
+    });
+    const lastPt = coords[coords.length - 1];
+    const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
+    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
+    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
+    const tailTo = hasPartialTail ? lastPt : null;
+    const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
+    const baseY = (padTop + innerH).toFixed(1);
+    const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
+    const avgY = props.avgValue !== null && Number.isFinite(props.avgValue) && props.avgValue > 0 ? padTop + innerH - props.avgValue / maxVal * innerH : null;
+    const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
+    const firstLabel = ((_a = visiblePoints[0]) == null ? void 0 : _a.labelShort) || "";
+    const midLabel = visiblePoints.length >= 3 ? ((_b = visiblePoints[Math.floor(visiblePoints.length / 2)]) == null ? void 0 : _b.labelShort) || "" : "";
+    const lastLabel = (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? "hoje, parcial" : (lastPt == null ? void 0 : lastPt.pt.labelShort) || "";
+    const hitW = visiblePoints.length > 1 ? innerW / (visiblePoints.length - 1) : innerW;
+    return h(
+      "div",
+      {
+        className: "ov-chart-wrap",
+        "data-overview-chart": "true",
+        onMouseLeave: () => setHoveredIdx(null)
+      },
+      activeCoord && h(
+        "div",
+        { className: "ov-chart-tooltip", "data-chart-tooltip": "true" },
+        h(
+          "div",
+          { style: { fontWeight: 600 } },
+          activeCoord.pt.isPartialToday ? `${activeCoord.pt.labelShort} (hoje, parcial)` : activeCoord.pt.labelShort
+        ),
+        h("div", null, formatCurrencyPtBr(activeCoord.pt.cost)),
+        h(
+          "div",
+          { style: { color: "var(--ov-fg-ter)", fontSize: "11px" } },
+          `${formatCompactTokensPtBr(activeCoord.pt.tokens)} tokens · ${formatIntegerPtBr(activeCoord.pt.requests)} reqs`
+        )
+      ),
+      h(
+        "svg",
+        {
+          className: "ov-chart-svg",
+          viewBox: `0 0 ${width} ${height}`,
+          role: "img",
+          "aria-label": `Curva de ${props.metric} dos últimos ${props.range} dias`
+        },
+        h(
+          "defs",
+          null,
+          h(
+            "linearGradient",
+            { id: "ov-area-grad", x1: "0", y1: "0", x2: "0", y2: "1" },
+            h("stop", { offset: "0%", stopColor: "var(--ov-accent)", stopOpacity: "0.24" }),
+            h("stop", { offset: "100%", stopColor: "var(--ov-accent)", stopOpacity: "0.02" })
+          )
+        ),
+        // Linha de base
+        h("line", {
+          x1: padLeft,
+          y1: padTop + innerH,
+          x2: width - padRight,
+          y2: padTop + innerH,
+          stroke: "var(--ov-border)",
+          strokeWidth: "1"
+        }),
+        // Área preenchida (dias completos)
+        areaPath && h("path", {
+          d: areaPath,
+          fill: "url(#ov-area-grad)"
+        }),
+        // Linha média 7d tracejada
+        avgY !== null && h(
+          "g",
+          { "data-avg-line": "true" },
+          h("line", {
+            x1: padLeft,
+            y1: avgY.toFixed(1),
+            x2: width - padRight,
+            y2: avgY.toFixed(1),
+            stroke: "var(--ov-fg-ter)",
+            strokeWidth: "1",
+            strokeDasharray: "4 4",
+            opacity: "0.75"
+          }),
+          h(
+            "text",
+            {
+              x: width - padRight - 2,
+              y: Math.max(11, avgY - 4).toFixed(1),
+              textAnchor: "end",
+              fontSize: "10.5",
+              fill: "var(--ov-fg-ter)"
+            },
+            `média 7d · ${formatMetricValue(props.avgValue, props.metric)}`
+          )
+        ),
+        // Curva sólida (dias completos)
+        solidLinePath && h("path", {
+          d: solidLinePath,
+          fill: "none",
+          stroke: "var(--ov-accent)",
+          strokeWidth: "2",
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        }),
+        // Segmento tracejado para "hoje, parcial"
+        tailFrom && tailTo && h(
+          "g",
+          { "data-partial-today-segment": "true" },
+          h("line", {
+            x1: tailFrom.x.toFixed(1),
+            y1: tailFrom.y.toFixed(1),
+            x2: tailTo.x.toFixed(1),
+            y2: tailTo.y.toFixed(1),
+            stroke: "var(--ov-accent)",
+            strokeWidth: "2",
+            strokeDasharray: "4 4",
+            strokeLinecap: "round"
+          }),
+          h("circle", {
+            cx: tailTo.x.toFixed(1),
+            cy: tailTo.y.toFixed(1),
+            r: "4",
+            fill: "var(--ov-bg-panel)",
+            stroke: "var(--ov-accent)",
+            strokeWidth: "2"
+          })
+        ),
+        // Ponto destacado no hover
+        activeCoord && h(
+          "g",
+          null,
+          h("line", {
+            x1: activeCoord.x.toFixed(1),
+            y1: padTop,
+            x2: activeCoord.x.toFixed(1),
+            y2: padTop + innerH,
+            stroke: "var(--ov-border-strong)",
+            strokeWidth: "1",
+            strokeDasharray: "2 2"
+          }),
+          h("circle", {
+            cx: activeCoord.x.toFixed(1),
+            cy: activeCoord.y.toFixed(1),
+            r: "4.5",
+            fill: "var(--ov-accent)",
+            stroke: "var(--ov-bg-panel)",
+            strokeWidth: "2"
+          })
+        ),
+        // Colunas interativas de hover por dia
+        coords.map(
+          (c, idx) => h("rect", {
+            key: c.pt.date,
+            x: Math.max(0, c.x - hitW / 2).toFixed(1),
+            y: 0,
+            width: Math.max(10, hitW).toFixed(1),
+            height,
+            fill: "transparent",
+            style: { cursor: "crosshair" },
+            onMouseEnter: () => setHoveredIdx(idx),
+            onFocus: () => setHoveredIdx(idx)
+          })
+        )
+      ),
+      h(
+        "div",
+        { className: "ov-chart-axis" },
+        h("span", null, firstLabel),
+        midLabel && h("span", null, midLabel),
+        h(
+          "span",
+          {
+            style: (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? { color: "var(--ov-fg-sec)", fontWeight: 500 } : void 0
+          },
+          lastLabel
+        )
+      )
+    );
+  }
+  return function OverviewTab(props) {
+    var _a, _b, _c, _d, _e;
+    const [snapshot, setSnapshot] = React.useState(
+      () => props.initialSnapshot ?? null
+    );
+    const [loading, setLoading] = React.useState(
+      () => props.initialLoading ?? (!props.initialSnapshot && Boolean(props.token || props.loadToken))
+    );
+    const [metric, setMetric] = React.useState("cost");
+    const [range, setRange] = React.useState(30);
+    const [moneyMode, setMoneyMode] = React.useState("group");
+    const nowMs = props.nowMs ?? Date.now();
+    const refresh = React.useCallback(async () => {
+      if (props.initialSnapshot && !props.token && !props.loadToken) return;
+      setLoading(true);
+      try {
+        let tok = String(props.token || "").trim();
+        if (!tok && typeof props.loadToken === "function") {
+          tok = String(await props.loadToken() || "").trim();
+        }
+        const next = await loadOverviewData(ctx, { token: tok, nowMs: props.nowMs });
+        setSnapshot(next);
+        if (typeof props.onRefresh === "function") props.onRefresh();
+      } finally {
+        setLoading(false);
+      }
+    }, [props.token, props.loadToken, props.initialSnapshot, props.nowMs]);
+    React.useEffect(() => {
+      if (props.initialSnapshot) {
+        setSnapshot(props.initialSnapshot);
+        setLoading(Boolean(props.initialLoading));
+        return;
+      }
+      if (!props.token && !props.loadToken) return;
+      void refresh();
+    }, [props.initialSnapshot, props.initialLoading, props.token, refresh]);
+    const showSkeleton = loading && !snapshot;
+    const balanceBlock = (snapshot == null ? void 0 : snapshot.balance) ?? null;
+    const trendBlock = (snapshot == null ? void 0 : snapshot.trend) ?? null;
+    const avgForMetric = getAverageForMetric(snapshot, metric);
+    const runwaySentence = ((_a = trendBlock == null ? void 0 : trendBlock.data) == null ? void 0 : _a.runway.sentence) || "Ainda sem histórico para estimar a duração do saldo";
+    const heroSection = h(
+      "section",
+      { className: "ov-card", "data-overview-block": "autonomy" },
+      showSkeleton ? h(
+        React.Fragment,
+        null,
+        h("span", { className: "ov-skel", style: { width: "120px", height: "14px" } }),
+        h("span", { className: "ov-skel", style: { width: "210px", height: "36px" } }),
+        h("span", { className: "ov-skel", style: { width: "68%", height: "16px" } }),
+        h("span", { className: "ov-skel", style: { width: "100%", height: "148px" } })
+      ) : h(
+        React.Fragment,
+        null,
+        h(
+          "div",
+          { className: "ov-hero-top" },
+          h(
+            "div",
+            { className: "ov-hero-balance-wrap" },
+            h("span", { className: "ov-hero-kicker" }, "Saldo disponível"),
+            (balanceBlock == null ? void 0 : balanceBlock.status) === "error" ? h(
+              "div",
+              { className: "ov-block-error", "data-block-error": "balance" },
+              formatBlockErrorMessage("o saldo", balanceBlock.error)
+            ) : h(
+              "div",
+              { className: "ov-hero-balance", "data-overview-balance": "true" },
+              formatCurrencyPtBr(((_b = balanceBlock == null ? void 0 : balanceBlock.data) == null ? void 0 : _b.balanceUsd) ?? null)
+            ),
+            h(
+              "p",
+              { className: "ov-hero-sentence", "data-overview-runway": "true" },
+              runwaySentence
+            )
+          ),
+          h(
+            "div",
+            { className: "ov-controls-row" },
+            h(
+              "div",
+              { className: "ov-seg", role: "group", "aria-label": "Métrica da curva" },
+              [
+                { id: "cost", label: "Custo" },
+                { id: "tokens", label: "Tokens" },
+                { id: "requests", label: "Requisições" }
+              ].map(
+                (opt) => h(
+                  "button",
+                  {
+                    key: opt.id,
+                    type: "button",
+                    className: "ov-seg-btn",
+                    "data-metric": opt.id,
+                    "data-active": metric === opt.id ? "true" : "false",
+                    onClick: () => setMetric(opt.id)
+                  },
+                  opt.label
+                )
+              )
+            ),
+            h(
+              "div",
+              { className: "ov-seg", role: "group", "aria-label": "Janela da curva" },
+              [
+                { id: 7, label: "7 dias" },
+                { id: 30, label: "30 dias" }
+              ].map(
+                (opt) => h(
+                  "button",
+                  {
+                    key: opt.id,
+                    type: "button",
+                    className: "ov-seg-btn",
+                    "data-range": String(opt.id),
+                    "data-active": range === opt.id ? "true" : "false",
+                    onClick: () => setRange(opt.id)
+                  },
+                  opt.label
+                )
+              )
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "ov-refresh-btn",
+                disabled: loading,
+                onClick: () => void refresh()
+              },
+              loading ? "Atualizando..." : "Atualizar"
+            )
+          )
+        ),
+        (trendBlock == null ? void 0 : trendBlock.status) === "error" ? h(
+          "div",
+          { className: "ov-block-error", "data-block-error": "trend" },
+          formatBlockErrorMessage("a curva de gasto", trendBlock.error)
+        ) : h(SpendAreaChart, {
+          points: ((_c = trendBlock == null ? void 0 : trendBlock.data) == null ? void 0 : _c.points) || [],
+          metric,
+          range,
+          avgValue: avgForMetric
+        }),
+        h(
+          "div",
+          { className: "ov-hero-foot" },
+          h(BlockMeta, {
+            block: trendBlock ?? balanceBlock,
+            sourceLabel: "NexusMind API",
+            nowMs
+          }),
+          ((balanceBlock == null ? void 0 : balanceBlock.status) === "stale" || (trendBlock == null ? void 0 : trendBlock.status) === "stale") && h(
+            "span",
+            { className: "ov-stale-note" },
+            "Exibindo último snapshot em cache enquanto o gateway responde."
+          )
+        )
+      )
+    );
+    const todayBlock = (snapshot == null ? void 0 : snapshot.today) ?? null;
+    const todayData = (todayBlock == null ? void 0 : todayBlock.data) ?? null;
+    const todaySection = h(
+      "section",
+      { className: "ov-today-wrap", "data-overview-block": "today" },
+      h(
+        "div",
+        { className: "ov-today-head" },
+        h("h2", { className: "ov-section-title" }, "Hoje"),
+        h(BlockMeta, { block: todayBlock, sourceLabel: "dashboard/stats", nowMs })
+      ),
+      showSkeleton ? h(
+        "div",
+        { style: { padding: "14px 18px", display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "12px" } },
+        [0, 1, 2, 3].map(
+          (i) => h("span", { key: i, className: "ov-skel", style: { height: "54px" } })
+        )
+      ) : (todayBlock == null ? void 0 : todayBlock.status) === "error" ? h(
+        "div",
+        { style: { padding: "14px 18px" } },
+        h(
+          "div",
+          { className: "ov-block-error", "data-block-error": "today" },
+          formatBlockErrorMessage("os dados de hoje", todayBlock.error)
+        )
+      ) : h(
+        "div",
+        { className: "ov-today" },
+        h(
+          "div",
+          { className: "ov-today-cell" },
+          h("span", { className: "ov-today-label" }, "Gasto até agora"),
+          h("span", { className: "ov-today-val" }, formatCurrencyPtBr((todayData == null ? void 0 : todayData.costUsd) ?? null)),
+          h(
+            "span",
+            {
+              className: "ov-today-delta",
+              "data-tone": (todayData == null ? void 0 : todayData.costDelta.tone) ?? "neutral"
+            },
+            (todayData == null ? void 0 : todayData.costDelta.label) ?? "sem média 7d"
+          )
+        ),
+        h(
+          "div",
+          { className: "ov-today-cell" },
+          h("span", { className: "ov-today-label" }, "Tokens"),
+          h("span", { className: "ov-today-val" }, formatCompactTokensPtBr((todayData == null ? void 0 : todayData.tokens) ?? null)),
+          h(
+            "span",
+            {
+              className: "ov-today-delta",
+              "data-tone": (todayData == null ? void 0 : todayData.tokensDelta.tone) ?? "neutral"
+            },
+            (todayData == null ? void 0 : todayData.tokensDelta.label) ?? "sem média 7d"
+          )
+        ),
+        h(
+          "div",
+          { className: "ov-today-cell" },
+          h("span", { className: "ov-today-label" }, "Requisições"),
+          h("span", { className: "ov-today-val" }, formatIntegerPtBr((todayData == null ? void 0 : todayData.requests) ?? null)),
+          h(
+            "span",
+            {
+              className: "ov-today-delta",
+              "data-tone": (todayData == null ? void 0 : todayData.requestsDelta.tone) ?? "neutral"
+            },
+            (todayData == null ? void 0 : todayData.requestsDelta.label) ?? "sem média 7d"
+          )
+        ),
+        h(
+          "div",
+          { className: "ov-today-cell" },
+          h("span", { className: "ov-today-label" }, "Até o primeiro token"),
+          h("span", { className: "ov-today-val" }, formatLatencyPtBr((todayData == null ? void 0 : todayData.ttftMs) ?? null)),
+          h("span", { className: "ov-today-delta", "data-tone": "neutral" }, "mediana p50")
+        )
+      )
+    );
+    const moneyBlock = (snapshot == null ? void 0 : snapshot.money) ?? null;
+    const moneyItems = moneyMode === "group" ? ((_d = moneyBlock == null ? void 0 : moneyBlock.data) == null ? void 0 : _d.groups) || [] : ((_e = moneyBlock == null ? void 0 : moneyBlock.data) == null ? void 0 : _e.models) || [];
+    const maxMoneyCost = moneyItems.reduce((m, item) => Math.max(m, item.costUsd), 0);
+    const moneyCard = h(
+      "section",
+      { className: "ov-card", "data-overview-block": "money" },
+      h(
+        "div",
+        { className: "ov-section-head" },
+        h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: "2px" } },
+          h("h2", { className: "ov-section-title" }, "Para onde vai o dinheiro"),
+          h("span", { className: "ov-hint" }, "Últimos 30 dias")
+        ),
+        h(
+          "div",
+          { className: "ov-seg", role: "group", "aria-label": "Agrupar gasto" },
+          [
+            { id: "group", label: "Grupo" },
+            { id: "model", label: "Modelo" }
+          ].map(
+            (opt) => h(
+              "button",
+              {
+                key: opt.id,
+                type: "button",
+                className: "ov-seg-btn",
+                "data-money-mode": opt.id,
+                "data-active": moneyMode === opt.id ? "true" : "false",
+                onClick: () => setMoneyMode(opt.id)
+              },
+              opt.label
+            )
+          )
+        )
+      ),
+      showSkeleton ? h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "12px" } },
+        [0, 1, 2, 3].map(
+          (i) => h("span", { key: i, className: "ov-skel", style: { height: "28px" } })
+        )
+      ) : (moneyBlock == null ? void 0 : moneyBlock.status) === "error" ? h(
+        "div",
+        { className: "ov-block-error", "data-block-error": "money" },
+        formatBlockErrorMessage("a distribuição de gasto", moneyBlock.error)
+      ) : moneyItems.length === 0 ? h(
+        "div",
+        { style: { fontSize: "12.5px", color: "var(--ov-fg-ter)", padding: "8px 0" } },
+        "Nenhum gasto registrado nos últimos 30 dias."
+      ) : h(
+        "div",
+        { className: "ov-bars" },
+        moneyItems.slice(0, 8).map((item) => {
+          const barPct = maxMoneyCost > 0 && item.costUsd > 0 ? Math.max(3, Math.min(100, item.costUsd / maxMoneyCost * 100)) : 0;
+          return h(
+            "div",
+            { key: item.id, className: "ov-bar-row", "data-money-item": item.name },
+            h(
+              "div",
+              { className: "ov-bar-head" },
+              h(
+                "span",
+                { className: "ov-bar-name", "data-unused": item.unused ? "true" : "false" },
+                item.name
+              ),
+              h(
+                "span",
+                { className: "ov-bar-right" },
+                !item.unused && h("span", { className: "ov-bar-cost" }, formatCurrencyPtBr(item.costUsd)),
+                h("span", { className: "ov-bar-sub" }, item.subtitle)
+              )
+            ),
+            h(
+              "div",
+              { className: "ov-bar-track" },
+              h("div", {
+                className: "ov-bar-fill",
+                style: { width: `${barPct.toFixed(1)}%` }
+              })
+            )
+          );
+        })
+      )
+    );
+    const healthBlock = (snapshot == null ? void 0 : snapshot.health) ?? null;
+    const healthRows = (healthBlock == null ? void 0 : healthBlock.data) || [];
+    const healthCard = h(
+      "section",
+      { className: "ov-card", "data-overview-block": "health" },
+      h(
+        "div",
+        { className: "ov-section-head" },
+        h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: "2px" } },
+          h("h2", { className: "ov-section-title" }, "Saúde dos grupos"),
+          h("span", { className: "ov-hint" }, "Últimas 24 horas")
+        ),
+        h(BlockMeta, { block: healthBlock, sourceLabel: "channel-monitor-v2", nowMs })
+      ),
+      showSkeleton ? h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "12px" } },
+        [0, 1, 2, 3].map(
+          (i) => h("span", { key: i, className: "ov-skel", style: { height: "30px" } })
+        )
+      ) : (healthBlock == null ? void 0 : healthBlock.status) === "error" ? h(
+        "div",
+        { className: "ov-block-error", "data-block-error": "health" },
+        formatBlockErrorMessage("a saúde dos grupos", healthBlock.error)
+      ) : healthRows.length === 0 ? h(
+        "div",
+        { style: { fontSize: "12.5px", color: "var(--ov-fg-ter)", padding: "8px 0" } },
+        "Sem amostras de disponibilidade nas últimas 24 horas."
+      ) : h(
+        "div",
+        { className: "ov-health-list" },
+        healthRows.map(
+          (row) => h(
+            "div",
+            { key: row.id, className: "ov-health-row", "data-health-group": row.name },
+            h(
+              "div",
+              { className: "ov-health-main" },
+              h(
+                "span",
+                { className: "ov-health-name-wrap" },
+                h("span", { className: "ov-dot", "data-tone": row.tone, "aria-hidden": "true" }),
+                h("span", { className: "ov-health-name" }, row.name)
+              ),
+              h(
+                "span",
+                { className: "ov-health-metrics" },
+                h("span", null, formatPercentPtBr(row.availabilityPct, 1)),
+                h("span", { style: { color: "var(--ov-fg-ter)" } }, formatLatencyPtBr(row.ttftP50Ms))
+              )
+            ),
+            row.cause && h(
+              "div",
+              { className: "ov-health-cause", "data-tone": row.tone },
+              row.cause
+            )
+          )
+        )
+      )
+    );
+    const agentsBlock = (snapshot == null ? void 0 : snapshot.agents) ?? null;
+    const agentsData = (agentsBlock == null ? void 0 : agentsBlock.data) ?? null;
+    const attributedAgents = ((agentsData == null ? void 0 : agentsData.report.agents) || []).filter(
+      (a) => a.agent !== UNATTRIBUTED_AGENT
+    );
+    const maxAgentCost = attributedAgents.reduce((m, a) => Math.max(m, a.actual_cost), 0);
+    const agentsCard = h(
+      "section",
+      { className: "ov-card", "data-overview-block": "agents" },
+      h(
+        "div",
+        { className: "ov-section-head" },
+        h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: "2px" } },
+          h("h2", { className: "ov-section-title" }, "Gasto por agente"),
+          h("span", { className: "ov-hint" }, "Últimos 30 dias · via session_id")
+        ),
+        h(BlockMeta, { block: agentsBlock, sourceLabel: "usage", nowMs })
+      ),
+      showSkeleton ? h("span", { className: "ov-skel", style: { height: "72px" } }) : (agentsBlock == null ? void 0 : agentsBlock.status) === "error" ? h(
+        "div",
+        { className: "ov-block-error", "data-block-error": "agents" },
+        formatBlockErrorMessage("o gasto por agente", agentsBlock.error)
+      ) : !(agentsData == null ? void 0 : agentsData.hasAttributedAgents) || attributedAgents.length === 0 ? h(
+        "div",
+        { className: "ov-empty-agents", "data-agents-empty-state": "true" },
+        h(
+          "p",
+          null,
+          "Os agentes ainda não se identificam ao roteador. Ative a identificação para ver o gasto de cada agente aqui e nos KPIs do OrgFy. A sincronização grava uma chave local por agente; nada muda na sua conta do NexusMind."
+        ),
+        h(
+          "div",
+          { className: "ov-empty-agents-cta" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "ov-btn-disabled",
+              disabled: true,
+              "aria-disabled": "true"
+            },
+            "Ativar identificação"
+          ),
+          h("span", { className: "ov-hint" }, "Aguardando liberação")
+        )
+      ) : h(
+        "div",
+        { className: "ov-bars" },
+        attributedAgents.map((ag) => {
+          const pct = maxAgentCost > 0 && ag.actual_cost > 0 ? Math.max(3, Math.min(100, ag.actual_cost / maxAgentCost * 100)) : 0;
+          return h(
+            "div",
+            { key: ag.agent, className: "ov-bar-row", "data-agent-row": ag.agent },
+            h(
+              "div",
+              { className: "ov-bar-head" },
+              h("span", { className: "ov-bar-name" }, ag.agent),
+              h(
+                "span",
+                { className: "ov-bar-right" },
+                h("span", { className: "ov-bar-cost" }, formatCurrencyPtBr(ag.actual_cost)),
+                h(
+                  "span",
+                  { className: "ov-bar-sub" },
+                  `${formatIntegerPtBr(ag.requests)} reqs · ${formatCompactTokensPtBr(ag.tokens.total)}`
+                )
+              )
+            ),
+            h(
+              "div",
+              { className: "ov-bar-track" },
+              h("div", {
+                className: "ov-bar-fill",
+                style: { width: `${pct.toFixed(1)}%` }
+              })
+            )
+          );
+        })
+      )
+    );
+    return h(
+      "div",
+      { "data-overview-tab": "true" },
+      h("style", { "data-overview-tab-css": "true" }, OVERVIEW_TAB_CSS),
+      heroSection,
+      todaySection,
+      h("div", { className: "ov-grid2" }, moneyCard, healthCard),
+      agentsCard
+    );
+  };
+}
 const SEMANTIC_HEX_ALLOWLIST = Object.freeze({
   ok: "#3dd68c",
   warn: "#fbbf24",
@@ -8721,80 +11589,6 @@ const NEXUSMIND_THEME_CSS = `
   }
 }
 `;
-const HOST_UI_AUDIT = Object.freeze({
-  packageVersion: "0.0.0-preview.1-89e2d15",
-  contextUiServiceDeclared: false,
-  existsInBuzzAuthorDesignSystem: [
-    "AlertDialog",
-    "Avatar",
-    "AvatarStack",
-    "Button",
-    "Checkbox",
-    "Dialog",
-    "EmptyState",
-    "Field",
-    "Header",
-    "IconButton",
-    "InlineChip",
-    "Input",
-    "Menu",
-    "ModalWindowDrag",
-    "NavigationItem",
-    "PanelHeader",
-    "PanelHeaderLabel",
-    "Popover",
-    "PreferenceRow",
-    "PreviewCard",
-    "RadioGroup",
-    "ScrollEdgeMaterial",
-    "Select",
-    "ShimmerText",
-    "TabDragFeedback",
-    "Tabs",
-    "Textarea",
-    "Toast",
-    "Tooltip",
-    "TypingDots",
-    "ThinkingBadge"
-  ],
-  missingFromBuzzAuthorTypes: [
-    "ctx.ui (Cordis Context service)",
-    "Accordion",
-    "SearchField",
-    "Switch",
-    "SwitchPreferenceRow",
-    "SplitButton",
-    "Badge",
-    "CountBadge",
-    "ValueChip",
-    "KeyboardShortcut",
-    "SettingsGroup",
-    "SettingsGroupExpand",
-    "LoadingRegion",
-    "MessageListRow",
-    "IdentityRow",
-    "RelativeTime (React component; only relativeTimestamp helper exists)"
-  ]
-});
-function resolveHostUI(ctx) {
-  var _a;
-  if (!ctx || typeof ctx !== "object") return null;
-  try {
-    const reflected = typeof ((_a = ctx.reflect) == null ? void 0 : _a.get) === "function" ? ctx.reflect.get("ui") : null;
-    if (reflected && typeof reflected === "object") {
-      return reflected;
-    }
-  } catch {
-  }
-  if (ctx.ui && typeof ctx.ui === "object") {
-    return ctx.ui;
-  }
-  return null;
-}
-function getAvailableHostUINames(hostUI) {
-  if (!hostUI) return [];
-  return Object.keys(hostUI).filter((k) => typeof hostUI[k] === "function");
-}
 function renderAppShell(React, props) {
   var _a, _b;
   const h = React.createElement;
@@ -8877,68 +11671,6 @@ function renderAppShell(React, props) {
     headerNode,
     props.banner ?? null,
     h("div", { className: "nm-shell-body" }, props.children)
-  );
-}
-const STATE_LABELS = {
-  live: "ao vivo",
-  stale: "desatualizado",
-  error: "erro"
-};
-function toEpochMs(value) {
-  if (value === null || value === void 0) return null;
-  if (value instanceof Date) {
-    const t = value.getTime();
-    return Number.isFinite(t) ? t : null;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return null;
-    return value < 1e12 ? value * 1e3 : value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-function formatRelativeAge(updatedAt, nowMs = Date.now()) {
-  const ts = toEpochMs(updatedAt);
-  if (ts === null) return "sem leitura";
-  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1e3));
-  if (diffSec < 5) return "agora";
-  if (diffSec < 60) return `há ${diffSec}s`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `há ${diffMin}m`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `há ${diffHour}h`;
-  const diffDay = Math.floor(diffHour / 24);
-  return `há ${diffDay}d`;
-}
-function renderDataAge(React, props) {
-  var _a;
-  const h = React.createElement;
-  const state = props.state ?? "live";
-  const tsMs = toEpochMs(props.updatedAt);
-  const HostRelativeTime = (_a = props.hostUI) == null ? void 0 : _a.RelativeTime;
-  let ageNode;
-  if (typeof HostRelativeTime === "function" && tsMs !== null) {
-    ageNode = h(HostRelativeTime, { timestamp: tsMs });
-  } else {
-    ageNode = props.label ?? formatRelativeAge(props.updatedAt, props.nowMs);
-  }
-  return h(
-    "span",
-    {
-      className: "nm-data-age",
-      "data-state": state,
-      "data-source": props.source,
-      title: `${props.source} · ${STATE_LABELS[state]}`
-    },
-    h("span", { className: "nm-data-age-dot", "aria-hidden": "true" }),
-    h("span", { className: "nm-data-age-state" }, STATE_LABELS[state]),
-    h("span", { "aria-hidden": "true" }, "·"),
-    h("span", null, props.source),
-    h("span", { "aria-hidden": "true" }, "·"),
-    h("span", { className: "nm-num" }, ageNode)
   );
 }
 function renderStatusBorder(React, props) {
@@ -9558,661 +12290,6 @@ function createDevShowcaseTabComponent(React) {
         )
       )
     );
-  };
-}
-const NEXUSMIND_API_BASE_URL = "https://nexusmind.digital/api/v1";
-const NEXUSMIND_MCP_ENDPOINT = `${NEXUSMIND_API_BASE_URL}/mcp`;
-const NEXUSMIND_CACHE_PREFIX = "nm_api_cache_v2:";
-function isMcpToken(token) {
-  if (!token) return false;
-  const trimmed = token.trim();
-  return trimmed.startsWith("mcp_at_") || trimmed.startsWith("mcp_");
-}
-function buildQueryString(params) {
-  if (!params) return "";
-  const parts = [];
-  for (const [key, rawVal] of Object.entries(params)) {
-    if (rawVal === void 0 || rawVal === null || rawVal === "") continue;
-    if (Array.isArray(rawVal)) {
-      const cleaned = rawVal.filter((v) => v !== void 0 && v !== null && String(v) !== "");
-      if (cleaned.length === 0) continue;
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(cleaned.map(String).join(","))}`);
-    } else {
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(rawVal))}`);
-    }
-  }
-  return parts.length > 0 ? `?${parts.join("&")}` : "";
-}
-function unwrapApiEnvelope(rawBody, httpStatus) {
-  let parsed;
-  try {
-    parsed = rawBody ? JSON.parse(rawBody) : null;
-  } catch {
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        message: httpStatus >= 200 && httpStatus < 300 ? "Resposta JSON inválida da API" : `HTTP ${httpStatus}`
-      }
-    };
-  }
-  if (httpStatus < 200 || httpStatus >= 300) {
-    const msg = parsed && typeof parsed.message === "string" && parsed.message || (parsed == null ? void 0 : parsed.error) && typeof parsed.error.message === "string" && parsed.error.message || `HTTP ${httpStatus}`;
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        message: msg,
-        code: typeof (parsed == null ? void 0 : parsed.code) === "number" ? parsed.code : void 0
-      }
-    };
-  }
-  if (parsed && typeof parsed === "object" && "code" in parsed) {
-    const code = Number(parsed.code);
-    if (Number.isFinite(code) && code !== 0) {
-      return {
-        ok: false,
-        error: {
-          http_status: httpStatus,
-          code,
-          message: typeof parsed.message === "string" && parsed.message ? parsed.message : `Erro da API (code ${code})`
-        }
-      };
-    }
-    if ("data" in parsed) {
-      return { ok: true, data: parsed.data };
-    }
-  }
-  return { ok: true, data: parsed };
-}
-function parseMcpToolResponse(rawBody, httpStatus) {
-  var _a, _b, _c, _d, _e, _f, _g;
-  if (httpStatus < 200 || httpStatus >= 300) {
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: `MCP HTTP ${httpStatus}` }
-    };
-  }
-  let jsonPayloadText = rawBody.trim();
-  if (jsonPayloadText.startsWith("event:") || jsonPayloadText.startsWith("data:")) {
-    const dataLines = jsonPayloadText.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
-    if (dataLines.length > 0) {
-      jsonPayloadText = dataLines[dataLines.length - 1];
-    }
-  }
-  let rpc;
-  try {
-    rpc = JSON.parse(jsonPayloadText);
-  } catch {
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: "Resposta MCP JSON inválida" }
-    };
-  }
-  if (rpc == null ? void 0 : rpc.error) {
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        code: typeof rpc.error.code === "number" ? rpc.error.code : void 0,
-        message: rpc.error.message || "Erro JSON-RPC MCP"
-      }
-    };
-  }
-  if ((_a = rpc == null ? void 0 : rpc.result) == null ? void 0 : _a.isError) {
-    const errText = ((_d = (_c = (_b = rpc.result) == null ? void 0 : _b.content) == null ? void 0 : _c[0]) == null ? void 0 : _d.text) || "MCP tool retornou isError";
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: String(errText) }
-    };
-  }
-  const innerText = (_g = (_f = (_e = rpc == null ? void 0 : rpc.result) == null ? void 0 : _e.content) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
-  if (typeof innerText === "string" && innerText.trim()) {
-    try {
-      const inner = JSON.parse(innerText);
-      if (inner && typeof inner === "object") {
-        if ("result" in inner && inner.result && typeof inner.result === "object" && "data" in inner.result) {
-          return { ok: true, data: inner.result.data };
-        }
-        if ("code" in inner && Number(inner.code) !== 0) {
-          return {
-            ok: false,
-            error: {
-              http_status: httpStatus,
-              code: Number(inner.code),
-              message: inner.message || `MCP erro code ${inner.code}`
-            }
-          };
-        }
-        if ("data" in inner) {
-          return { ok: true, data: inner.data };
-        }
-        return { ok: true, data: inner };
-      }
-    } catch {
-      return {
-        ok: false,
-        error: { http_status: httpStatus, message: "Conteúdo interno MCP inválido" }
-      };
-    }
-  }
-  if ((rpc == null ? void 0 : rpc.result) && typeof rpc.result === "object" && "structuredContent" in rpc.result) {
-    const sc = rpc.result.structuredContent;
-    if (sc && typeof sc === "object" && "data" in sc) {
-      return { ok: true, data: sc.data };
-    }
-    return { ok: true, data: sc };
-  }
-  return {
-    ok: false,
-    error: { http_status: httpStatus, message: "Resposta MCP sem payload" }
-  };
-}
-function formatDataAge(fetchedAt, nowMs = Date.now()) {
-  if (!fetchedAt) return "sem data";
-  const parsed = Date.parse(fetchedAt);
-  if (!Number.isFinite(parsed)) return "sem data";
-  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
-  if (diffSec < 45) return "agora";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `há ${diffMin} min`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `há ${diffHours} h`;
-  const diffDays = Math.floor(diffHours / 24);
-  return `há ${diffDays} d`;
-}
-function formatResourceStatusLabel(state, nowMs = Date.now()) {
-  var _a, _b, _c;
-  if (state.status === "live") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    const via = state.source === "mcp" ? "MCP" : "ao vivo";
-    return age === "agora" ? `${via} · agora` : `${via} · ${age}`;
-  }
-  if (state.status === "stale") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    const httpHint = ((_a = state.error) == null ? void 0 : _a.http_status) ? ` · HTTP ${state.error.http_status}` : "";
-    return age === "agora" ? `desatualizado${httpHint}` : `desatualizado ${age}${httpHint}`;
-  }
-  if (state.status === "empty") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    return age === "agora" ? "sem registros · agora" : `sem registros · ${age}`;
-  }
-  if ((_b = state.error) == null ? void 0 : _b.http_status) {
-    return `erro HTTP ${state.error.http_status}`;
-  }
-  return ((_c = state.error) == null ? void 0 : _c.message) ? `erro: ${state.error.message}` : "indisponível";
-}
-function createInitialResourceState(route, cacheKey, storage) {
-  const store = resolveStorage(storage);
-  if (cacheKey && store) {
-    const cached = readCacheEntry(store, cacheKey);
-    if (cached) {
-      return {
-        status: "stale",
-        data: cached.data,
-        fetched_at: cached.fetched_at,
-        source: "cache",
-        route
-      };
-    }
-  }
-  return {
-    status: "empty",
-    data: null,
-    fetched_at: null,
-    source: "none",
-    route
-  };
-}
-function resolveStorage(explicit) {
-  if (explicit !== void 0) return explicit;
-  try {
-    if (typeof localStorage !== "undefined") return localStorage;
-  } catch {
-  }
-  return null;
-}
-function readCacheEntry(storage, cacheKey) {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
-      return parsed;
-    }
-  } catch {
-  }
-  return null;
-}
-function writeCacheEntry(storage, cacheKey, entry) {
-  if (!storage) return;
-  try {
-    storage.setItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
-  } catch {
-  }
-}
-function createNexusMindApiClient(ctx, options) {
-  const baseUrl = (options.baseUrl || NEXUSMIND_API_BASE_URL).replace(/\/+$/, "");
-  const mcpUrl = options.mcpUrl || `${baseUrl}/mcp`;
-  const timeoutMs = options.timeoutMs ?? 1e4;
-  const nowFn = options.now || (() => /* @__PURE__ */ new Date());
-  const userAgent = options.userAgent || "BuzzDesktop/NexusMindPlugin-v2";
-  const storage = resolveStorage(options.storage);
-  async function requestResource(params) {
-    var _a;
-    const qs = buildQueryString(params.query);
-    const route = `${params.path}${qs}`;
-    const fullUrl = `${baseUrl}${route}`;
-    const cached = readCacheEntry(storage, params.cacheKey);
-    const buildFailureState = (error) => {
-      if (cached) {
-        return {
-          status: "stale",
-          data: cached.data,
-          fetched_at: cached.fetched_at,
-          source: "cache",
-          route,
-          error
-        };
-      }
-      return {
-        status: "error",
-        data: null,
-        fetched_at: null,
-        source: "none",
-        route,
-        error
-      };
-    };
-    const buildSuccessState = (data, source) => {
-      const fetched_at = nowFn().toISOString();
-      writeCacheEntry(storage, params.cacheKey, { data, fetched_at, source });
-      const empty = data === null || data === void 0 || (params.isEmpty ? params.isEmpty(data) : false);
-      return {
-        status: empty ? "empty" : "live",
-        data,
-        fetched_at,
-        source,
-        route
-      };
-    };
-    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
-      return buildFailureState({ http_status: null, message: "ctx.host.request indisponível" });
-    }
-    const rawToken = await options.getToken();
-    const token = typeof rawToken === "string" ? rawToken.trim() : "";
-    if (!token) {
-      return buildFailureState({ http_status: 401, message: "Token de autenticação ausente" });
-    }
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-      "User-Agent": userAgent
-    };
-    let serializedBody;
-    if (params.method === "POST" && params.body !== void 0) {
-      headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(params.body);
-    }
-    let restError = null;
-    try {
-      const res = await ctx.host.request({
-        url: fullUrl,
-        method: params.method,
-        headers,
-        body: serializedBody,
-        timeoutMs
-      });
-      const unwrapped = unwrapApiEnvelope(res.body, res.status);
-      if (unwrapped.ok) {
-        return buildSuccessState(unwrapped.data, "rest");
-      }
-      restError = unwrapped.error;
-    } catch (err) {
-      restError = {
-        http_status: null,
-        message: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar NexusMind"
-      };
-    }
-    const shouldTryMcp = Boolean(params.mcpFallback) && (restError.http_status === 401 || restError.http_status === 403) && isMcpToken(token);
-    if (shouldTryMcp && params.mcpFallback) {
-      try {
-        const mcpArgs = params.mcpFallback.buildArguments ? params.mcpFallback.buildArguments() : {};
-        const mcpRes = await ctx.host.request({
-          url: mcpUrl,
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-            "User-Agent": userAgent
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: {
-              name: params.mcpFallback.toolName,
-              arguments: mcpArgs
-            }
-          }),
-          timeoutMs
-        });
-        const parsedMcp = parseMcpToolResponse(mcpRes.body, mcpRes.status);
-        if (parsedMcp.ok) {
-          return buildSuccessState(parsedMcp.data, "mcp");
-        }
-        return buildFailureState(parsedMcp.error);
-      } catch (err) {
-        return buildFailureState({
-          http_status: restError.http_status,
-          message: (err == null ? void 0 : err.message) ? String(err.message) : restError.message
-        });
-      }
-    }
-    return buildFailureState(restError);
-  }
-  return {
-    getUserProfile() {
-      return requestResource({
-        method: "GET",
-        path: "/user/profile",
-        cacheKey: "user_profile",
-        mcpFallback: { toolName: "user_get_profile" }
-      });
-    },
-    getWalletBalance() {
-      return requestResource({
-        method: "GET",
-        path: "/wallet/balance",
-        cacheKey: "wallet_balance"
-      });
-    },
-    getPlatformQuotas() {
-      return requestResource({
-        method: "GET",
-        path: "/user/platform-quotas",
-        cacheKey: "user_platform_quotas",
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.platform_quotas) || d.platform_quotas.length === 0
-      });
-    },
-    getDashboardSnapshotV2(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/snapshot-v2",
-        query: params,
-        cacheKey: `dashboard_snapshot_v2:${qs || "default"}`
-      });
-    },
-    getDashboardStats() {
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/stats",
-        cacheKey: "dashboard_stats",
-        mcpFallback: { toolName: "user_get_dashboard" }
-      });
-    },
-    getDashboardTrend(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/trend",
-        query: params,
-        cacheKey: `dashboard_trend:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.trend) || d.trend.length === 0
-      });
-    },
-    getDashboardModels(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/models",
-        query: params,
-        cacheKey: `dashboard_models:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0
-      });
-    },
-    getUsageStats(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/stats",
-        query: params,
-        cacheKey: `usage_stats:${qs || "default"}`,
-        mcpFallback: {
-          toolName: "user_get_usage_stats",
-          buildArguments: () => params ? { query: params } : {}
-        }
-      });
-    },
-    listUsage(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage",
-        query: params,
-        cacheKey: `usage_list:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0,
-        mcpFallback: {
-          toolName: "user_list_usage",
-          buildArguments: () => params ? { query: params } : {}
-        }
-      });
-    },
-    listUsageErrors(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/errors",
-        query: params,
-        cacheKey: `usage_errors:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
-      });
-    },
-    listApiKeys(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/keys",
-        query: params,
-        cacheKey: `api_keys:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
-      });
-    },
-    getApiKeysUsage(apiKeyIds) {
-      const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
-      return requestResource({
-        method: "POST",
-        path: "/usage/dashboard/api-keys-usage",
-        body: { api_key_ids: apiKeyIds },
-        cacheKey: `api_keys_usage:${sortedIds.join(",") || "empty"}`,
-        isEmpty: (d) => !(d == null ? void 0 : d.stats) || Object.keys(d.stats).length === 0
-      });
-    },
-    listAvailableChannels() {
-      return requestResource({
-        method: "GET",
-        path: "/channels/available",
-        cacheKey: "channels_available",
-        isEmpty: (d) => !Array.isArray(d) || d.length === 0
-      });
-    },
-    getSubscriptionsSummary() {
-      return requestResource({
-        method: "GET",
-        path: "/subscriptions/summary",
-        cacheKey: "subscriptions_summary",
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.subscriptions) || d.subscriptions.length === 0
-      });
-    },
-    getChannelMonitorV2Snapshot(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/channel-monitor-v2/snapshot",
-        query: params,
-        cacheKey: `channel_monitor_v2_snapshot:${qs || "default"}`
-      });
-    }
-  };
-}
-const SESSION_ID_PREFIX = "buzz-agent:";
-const UNATTRIBUTED_AGENT = "não atribuído";
-function extractAgentFromSessionId(sessionId) {
-  if (typeof sessionId !== "string") return UNATTRIBUTED_AGENT;
-  const raw = sessionId.trim();
-  if (!raw || !raw.toLowerCase().startsWith(SESSION_ID_PREFIX)) {
-    return UNATTRIBUTED_AGENT;
-  }
-  const rest = raw.slice(SESSION_ID_PREFIX.length);
-  const colonIdx = rest.indexOf(":");
-  const slug = (colonIdx === -1 ? rest : rest.slice(0, colonIdx)).trim().toLowerCase();
-  return slug || UNATTRIBUTED_AGENT;
-}
-function computePercentile(values, p) {
-  if (!Array.isArray(values) || values.length === 0) return null;
-  const ordered = [...values].sort((a, b) => a - b);
-  const n = ordered.length;
-  const idx = Math.max(0, Math.min(n - 1, Math.ceil(p / 100 * n) - 1));
-  const val = ordered[idx];
-  return Number.isInteger(val) ? val : Math.round(val * 1e3) / 1e3;
-}
-function toNonNegInt(value) {
-  if (typeof value === "boolean" || value == null) return 0;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.trunc(num);
-}
-function toNonNegFloat(value) {
-  if (typeof value === "boolean" || value == null) return 0;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return num;
-}
-function toOptionalMs(value) {
-  if (typeof value === "boolean" || value == null) return null;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num < 0) return null;
-  return num;
-}
-function round6(value) {
-  return Math.round(value * 1e6) / 1e6;
-}
-function isUsageLogError(entry) {
-  if (!entry || typeof entry !== "object") return false;
-  if (entry.is_error === true) return true;
-  if (typeof entry.error === "string" && entry.error.trim().length > 0) return true;
-  if (entry.error && typeof entry.error === "object" && Object.keys(entry.error).length > 0) {
-    return true;
-  }
-  const st = String(entry.status || "").trim().toLowerCase();
-  if (st === "error" || st === "failed" || st === "failure") return true;
-  for (const rawCode of [entry.status_code, entry.http_status]) {
-    if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode >= 400) {
-      return true;
-    }
-  }
-  return false;
-}
-function createBucket() {
-  return {
-    requests: 0,
-    errorCount: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheCreationTokens: 0,
-    cacheReadTokens: 0,
-    actualCost: 0,
-    totalCost: 0,
-    durations: [],
-    firstTokens: []
-  };
-}
-function accumulate(bucket, entry) {
-  bucket.requests += 1;
-  if (isUsageLogError(entry)) {
-    bucket.errorCount += 1;
-  }
-  bucket.inputTokens += toNonNegInt(entry.input_tokens);
-  bucket.outputTokens += toNonNegInt(entry.output_tokens);
-  bucket.cacheCreationTokens += toNonNegInt(entry.cache_creation_tokens);
-  bucket.cacheReadTokens += toNonNegInt(entry.cache_read_tokens);
-  bucket.actualCost += toNonNegFloat(entry.actual_cost);
-  bucket.totalCost += toNonNegFloat(entry.total_cost);
-  const dur = toOptionalMs(entry.duration_ms);
-  if (dur !== null) bucket.durations.push(dur);
-  const ft = toOptionalMs(entry.first_token_ms);
-  if (ft !== null) bucket.firstTokens.push(ft);
-}
-function finalizeBucket(bucket) {
-  const reqs = bucket.requests;
-  const errs = bucket.errorCount;
-  const cacheTotal = bucket.cacheCreationTokens + bucket.cacheReadTokens;
-  const totalTokens = bucket.inputTokens + bucket.outputTokens + cacheTotal;
-  return {
-    requests: reqs,
-    error_count: errs,
-    error_rate: reqs > 0 ? round6(errs / reqs) : 0,
-    tokens: {
-      input: bucket.inputTokens,
-      output: bucket.outputTokens,
-      cache_creation: bucket.cacheCreationTokens,
-      cache_read: bucket.cacheReadTokens,
-      cache: cacheTotal,
-      total: totalTokens
-    },
-    actual_cost: round6(bucket.actualCost),
-    total_cost: round6(bucket.totalCost),
-    duration_ms: {
-      p50: computePercentile(bucket.durations, 50),
-      p95: computePercentile(bucket.durations, 95)
-    },
-    first_token_ms: {
-      p50: computePercentile(bucket.firstTokens, 50),
-      p95: computePercentile(bucket.firstTokens, 95)
-    }
-  };
-}
-function aggregateUsageByAgent(logs) {
-  const buckets = /* @__PURE__ */ new Map();
-  const overall = createBucket();
-  let attributedRequests = 0;
-  let unattributedRequests = 0;
-  for (const entry of logs || []) {
-    if (!entry || typeof entry !== "object") continue;
-    const agent = extractAgentFromSessionId(entry.session_id);
-    if (agent === UNATTRIBUTED_AGENT) {
-      unattributedRequests += 1;
-    } else {
-      attributedRequests += 1;
-    }
-    let bucket = buckets.get(agent);
-    if (!bucket) {
-      bucket = createBucket();
-      buckets.set(agent, bucket);
-    }
-    accumulate(bucket, entry);
-    accumulate(overall, entry);
-  }
-  const agents = Array.from(buckets.entries()).map(([agent, bucket]) => ({
-    agent,
-    ...finalizeBucket(bucket)
-  }));
-  agents.sort((a, b) => {
-    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
-    if (b.requests !== a.requests) return b.requests - a.requests;
-    return a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0;
-  });
-  const overallSummary = finalizeBucket(overall);
-  return {
-    agents,
-    totals: {
-      ...overallSummary,
-      attributed_requests: attributedRequests,
-      unattributed_requests: unattributedRequests
-    }
   };
 }
 const GOOSE_MAX_MODELS_PER_GROUP = 40;
@@ -10885,6 +12962,10 @@ function apply(ctx) {
     );
     const DevShowcaseTab = React.useMemo(
       () => createDevShowcaseTabComponent(React),
+      []
+    );
+    const OverviewTab = React.useMemo(
+      () => createOverviewTabComponent(ctx),
       []
     );
     const QualityTab = React.useMemo(
@@ -12275,6 +14356,7 @@ print("SYNC_SUCCESS")
         // 1. APPSHELL NATIVO DO BUZZ 1.0.14 (PanelHeader + Tabs + ações no topo)
         (() => {
           const shellTabs = [
+            { id: "overview", label: "Visão geral" },
             { id: "catalog", label: "Modelos" },
             { id: "ranking", label: "Ranking & Roteamento" },
             { id: "quality", label: "Qualidade" },
@@ -12388,7 +14470,10 @@ print("SYNC_SUCCESS")
               "✕"
             )
           ) : null;
-          const sectionBody = activeSection === "showcase" && devShowcaseEnabled ? h(DevShowcaseTab, { hostUI }) : activeSection === "ranking" ? h(ModelRankingTab, {
+          const sectionBody = activeSection === "overview" ? h(OverviewTab, {
+            token: mcpToken !== "connected" ? mcpToken : "",
+            loadToken: () => loadPersistedAccountToken(ctx)
+          }) : activeSection === "showcase" && devShowcaseEnabled ? h(DevShowcaseTab, { hostUI }) : activeSection === "ranking" ? h(ModelRankingTab, {
             models,
             disabledModels,
             modelTests,
@@ -14128,11 +16213,14 @@ export {
   NEXUSMIND_MCP_ENDPOINT,
   NEXUSMIND_THEME_CSS,
   OFFICIAL_ENDPOINTS,
+  OVERVIEW_SEMANTIC_COLORS,
+  OVERVIEW_TAB_CSS,
   SEMANTIC_HEX_ALLOWLIST,
   SESSION_FILE_PATHS,
   SESSION_ID_PREFIX,
   UNATTRIBUTED_AGENT,
   VIP_TIER_GROUP_MAP,
+  aggregateMoneyDistribution,
   aggregateUsageByAgent,
   apply,
   applyBestModelToAgent,
@@ -14140,13 +16228,18 @@ export {
   applyVipLaddersToControlPlane,
   buildChannelModelMatrixGrid,
   buildChannelMonitorQuery,
+  buildGroupHealthRows,
   buildModelRankingSnapshot,
   classifyGatewayError,
+  computeAverageDailySpend,
+  computeBalanceRunway,
   computePercentile,
+  computeTodayDeltaVsAverage,
   createDevShowcaseTabComponent,
   createInitialResourceState,
   createNexusMindApiClient,
   createNexusMindDecisionProvider,
+  createOverviewTabComponent,
   createQualityTabComponent,
   executeAgentFailover,
   extractAgentFromSessionId,
@@ -14159,11 +16252,18 @@ export {
   fetchChannelMonitorModels,
   fetchChannelMonitorSnapshot,
   formatAvailabilityPct,
+  formatBlockErrorMessage,
+  formatCompactTokensPtBr,
+  formatCurrencyPtBr,
   formatDataAge,
+  formatDayMonthLongPtBr,
   formatErrorRatePct,
   formatFailoverErrorDisplay,
+  formatIntegerPtBr,
   formatLatencyMs,
+  formatLatencyPtBr,
   formatMatrixChannelLabel,
+  formatPercentPtBr,
   formatRelativeAge$1 as formatRelativeAge,
   formatResourceStatusLabel,
   formatTelemetryErrorCause,
@@ -14177,11 +16277,13 @@ export {
   isUsageLogError,
   isVipAgent,
   loadGatewayUsageByModel,
+  loadOverviewData,
   loadPersistedAccountToken,
   loadQuarantines,
   loadVipLaddersFromControlPlane,
   loadVipPolicy,
   mergeModelsWithQualityBench,
+  normalizeTrendPoints,
   parseVipLadderInput,
   persistModelRankingSnapshot,
   pickFailoverCandidate,
@@ -14214,5 +16316,6 @@ export {
   sliceDecisionContext,
   toggleVipAgent,
   unwrapApiEnvelope,
+  wrapHostContextForChannelMonitor,
   writePrivateSessionData
 };

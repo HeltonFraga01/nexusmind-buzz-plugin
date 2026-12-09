@@ -20,6 +20,24 @@ import { createNexusMindAgentsTabComponent } from "./components/NexusMindAgentsT
 import { createAutopilotFailoverTabComponent } from "./components/AutopilotFailoverTab";
 import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
 import { createQualityTabComponent } from "./views/QualityTab";
+import { createOverviewTabComponent, OVERVIEW_TAB_CSS, OVERVIEW_SEMANTIC_COLORS } from "./views/OverviewTab";
+import {
+  loadOverviewData,
+  normalizeTrendPoints,
+  computeAverageDailySpend,
+  computeBalanceRunway,
+  computeTodayDeltaVsAverage,
+  aggregateMoneyDistribution,
+  buildGroupHealthRows,
+  wrapHostContextForChannelMonitor,
+  formatBlockErrorMessage,
+  formatCurrencyPtBr,
+  formatCompactTokensPtBr,
+  formatIntegerPtBr,
+  formatLatencyPtBr,
+  formatPercentPtBr,
+  formatDayMonthLongPtBr,
+} from "./services/overview-data";
 import {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
@@ -215,6 +233,24 @@ export {
   type AgentUsageSummary,
   type UsageByAgentTotals,
   type UsageByAgentReport,
+  createOverviewTabComponent,
+  OVERVIEW_TAB_CSS,
+  OVERVIEW_SEMANTIC_COLORS,
+  loadOverviewData,
+  normalizeTrendPoints,
+  computeAverageDailySpend,
+  computeBalanceRunway,
+  computeTodayDeltaVsAverage,
+  aggregateMoneyDistribution,
+  buildGroupHealthRows,
+  wrapHostContextForChannelMonitor,
+  formatBlockErrorMessage,
+  formatCurrencyPtBr,
+  formatCompactTokensPtBr,
+  formatIntegerPtBr,
+  formatLatencyPtBr,
+  formatPercentPtBr,
+  formatDayMonthLongPtBr,
   createQualityTabComponent,
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
@@ -1003,7 +1039,7 @@ export function apply(ctx: Context) {
     >({});
 
     // Primary Workspace Section (Modelos | Ranking & Roteamento | Roteador Local | Autopiloto & VIP | Agentes Buzz [+ Vitrine dev])
-    type WorkspaceSection = "catalog" | "ranking" | "router" | "autopilot" | "agents" | "quality" | "showcase";
+    type WorkspaceSection = "overview" | "catalog" | "ranking" | "router" | "autopilot" | "agents" | "quality" | "showcase";
     const [activeSection, setActiveSection] = React.useState<WorkspaceSection>("catalog");
     const hostUI = React.useMemo(() => resolveHostUI(ctx), [ctx]);
     const devShowcaseEnabled = React.useMemo(() => isDevShowcaseEnabled(), []);
@@ -1035,6 +1071,11 @@ export function apply(ctx: Context) {
     );
     const DevShowcaseTab = React.useMemo(
       () => createDevShowcaseTabComponent(React),
+      []
+    );
+
+    const OverviewTab = React.useMemo(
+      () => createOverviewTabComponent(ctx),
       []
     );
 
@@ -2580,6 +2621,7 @@ print("SYNC_SUCCESS")
             // 1. APPSHELL NATIVO DO BUZZ 1.0.14 (PanelHeader + Tabs + ações no topo)
             (() => {
               const shellTabs: AppShellTab<WorkspaceSection>[] = [
+                { id: "overview", label: "Visão geral" },
                 { id: "catalog", label: "Modelos" },
                 { id: "ranking", label: "Ranking & Roteamento" },
                 { id: "quality", label: "Qualidade" },
@@ -2715,7 +2757,12 @@ print("SYNC_SUCCESS")
                 : null;
 
               const sectionBody =
-                activeSection === "showcase" && devShowcaseEnabled
+                activeSection === "overview"
+                  ? h(OverviewTab, {
+                      token: mcpToken !== "connected" ? mcpToken : "",
+                      loadToken: () => loadPersistedAccountToken(ctx),
+                    })
+                  : activeSection === "showcase" && devShowcaseEnabled
                   ? h(DevShowcaseTab, { hostUI })
                   : activeSection === "ranking"
                   ? h(ModelRankingTab, {
