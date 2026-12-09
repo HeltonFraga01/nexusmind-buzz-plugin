@@ -62,6 +62,7 @@ import {
   type FailoverEvent,
   type QuarantineEntry,
   executeAgentFailover,
+  formatFailoverErrorDisplay,
   loadAutopilotConfig,
   loadFailoverLog,
   loadQuarantines,
@@ -109,6 +110,7 @@ export {
   loadQuarantines,
   pickFailoverCandidate,
   executeAgentFailover,
+  formatFailoverErrorDisplay,
   scanLiveAgentErrors,
 };
 
@@ -3703,7 +3705,8 @@ print("SYNC_SUCCESS")
   const runBackgroundFailover = async (
     agentKeyOrName: string,
     errorText: string,
-    trigger: FailoverEvent["trigger"]
+    trigger: FailoverEvent["trigger"],
+    httpStatus?: number
   ) => {
     const dedup = String(agentKeyOrName || "").trim().toLowerCase();
     if (!dedup || bgInFlightAgents.has(dedup)) return;
@@ -3736,6 +3739,7 @@ print("SYNC_SUCCESS")
       await executeAgentFailover(ctx, CANONICAL_GROUPS as any, {
         agentKeyOrName,
         errorText,
+        httpStatus,
         trigger,
         rankingSnapshot: rankSnap,
         vipPolicy: vipPol,
@@ -3755,10 +3759,13 @@ print("SYNC_SUCCESS")
     const detail = e?.detail || e || {};
     const target = detail.agentKey || detail.agente || detail.agentName || detail.agent_pubkey;
     if (!target) return;
+    const rawStatus = Number(detail.httpStatus ?? detail.status ?? detail.statusCode);
+    const httpStatus = Number.isFinite(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
     void runBackgroundFailover(
       String(target),
       String(detail.error || detail.reason || "orgfy.failover.requested"),
-      "orgfy_event"
+      "orgfy_event",
+      httpStatus
     );
   };
 

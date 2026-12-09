@@ -27,6 +27,8 @@ import {
   type GatewayErrorKind,
   type QualityProbeResult,
   classifyGatewayError,
+  extractHttpStatusFromText,
+  formatTelemetryErrorCause,
   loadSavedQualityBench,
 } from "./quality-bench";
 
@@ -51,11 +53,45 @@ export interface FailoverEvent {
   toModel: string | null;
   toGroup: string | null;
   reason: string;
+  httpStatus?: number;
   errorKind: GatewayErrorKind;
+  errorCause?: string;
   trigger: "watchdog" | "orgfy_event" | "manual" | "tool";
   applied: boolean;
   wokeAgent: boolean;
   note?: string;
+}
+
+export function formatFailoverErrorDisplay(
+  ev: Pick<FailoverEvent, "errorKind" | "httpStatus" | "errorCause" | "reason">
+): { badge: string; detail: string } {
+  const rawText = ev.errorCause || ev.reason || "";
+  const status = extractHttpStatusFromText(rawText, ev.httpStatus);
+  const detail = ev.errorCause
+    ? ev.errorCause
+    : formatTelemetryErrorCause(ev.errorKind, ev.reason, status);
+  if (ev.errorKind !== "unknown" && ev.errorKind !== "ok") {
+    return {
+      badge: status ? `HTTP ${status} · ${ev.errorKind}` : ev.errorKind,
+      detail,
+    };
+  }
+  if (status) {
+    return {
+      badge: `HTTP ${status}`,
+      detail,
+    };
+  }
+  if (/manual/i.test(rawText)) {
+    return {
+      badge: "manual",
+      detail,
+    };
+  }
+  return {
+    badge: "erro",
+    detail,
+  };
 }
 
 export interface AutopilotConfig {
@@ -494,7 +530,13 @@ export async function executeAgentFailover(
   const fromGroup = target?.config?.provider || inferCanonicalGroupForModel(fromModel || "", groups)?.id || "nexusmind_openai";
   const vipPolicy = params.vipPolicy || loadVipPolicy();
   const vip = isVipAgent(agentName, vipPolicy);
-  const errorKind = params.errorText ? classifyGatewayError(params.errorText, params.httpStatus) : "unknown";
+  const resolvedHttpStatus = extractHttpStatusFromText(params.errorText, params.httpStatus);
+  const errorKind = params.errorText ? classifyGatewayError(params.errorText, resolvedHttpStatus) : "unknown";
+  const errorCause = formatTelemetryErrorCause(
+    errorKind,
+    params.errorText || "Failover acionado manualmente",
+    resolvedHttpStatus
+  );
 
   // Proteção do Roteador Local: nunca sobrescrever agentes em nexusmind_router / tier/*
   if (
@@ -511,7 +553,9 @@ export async function executeAgentFailover(
       toModel: fromModel,
       toGroup: "nexusmind_router",
       reason: params.errorText || "Roteador local ativo",
+      httpStatus: resolvedHttpStatus,
       errorKind,
+      errorCause,
       trigger: params.trigger,
       applied: false,
       wokeAgent: false,
@@ -585,7 +629,9 @@ export async function executeAgentFailover(
     toModel: pick.model,
     toGroup: pick.group,
     reason: params.errorText || "Failover acionado manualmente",
+    httpStatus: resolvedHttpStatus,
     errorKind,
+    errorCause,
     trigger: params.trigger,
     applied,
     wokeAgent,

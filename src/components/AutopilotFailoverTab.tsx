@@ -41,6 +41,7 @@ import {
   type FailoverEvent,
   type QuarantineEntry,
   executeAgentFailover,
+  formatFailoverErrorDisplay,
   releaseQuarantine,
 } from "../services/agentic-failover";
 
@@ -1028,8 +1029,9 @@ export function createAutopilotFailoverTabComponent(
               h(
                 "tbody",
                 null,
-                failoverLog.slice(0, 15).map((ev) =>
-                  h(
+                failoverLog.slice(0, 15).map((ev) => {
+                  const errDisp = formatFailoverErrorDisplay(ev);
+                  return h(
                     "tr",
                     { key: ev.id },
                     h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
@@ -1044,7 +1046,16 @@ export function createAutopilotFailoverTabComponent(
                       { className: "nm-mono", style: { fontSize: "11px" } },
                       `${ev.fromModel || "—"} → ${ev.toModel || "bloqueado"}`
                     ),
-                    h("td", null, h("span", { className: "nm-pill", "data-tone": "danger" }, ev.errorKind)),
+                    h(
+                      "td",
+                      { title: errDisp.detail },
+                      h(
+                        "div",
+                        { style: { display: "flex", flexDirection: "column", gap: "3px" } },
+                        h("span", { className: "nm-pill", "data-tone": errDisp.badge === "manual" ? "info" : "danger", style: { alignSelf: "flex-start" } }, errDisp.badge),
+                        h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", maxWidth: "280px", whiteSpace: "normal" } }, errDisp.detail)
+                      )
+                    ),
                     h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, ev.trigger),
                     h(
                       "td",
@@ -1055,8 +1066,8 @@ export function createAutopilotFailoverTabComponent(
                         ev.applied ? (ev.wokeAgent ? "Aplicado + Wake" : "Aplicado") : "Protegido"
                       )
                     )
-                  )
-                )
+                  );
+                })
               )
             )
       )
