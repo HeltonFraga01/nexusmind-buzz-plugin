@@ -5075,6 +5075,14 @@ const HOST_ICON_CANDIDATE_KEYS = [
   { brand: "builderlab", keys: ["BuilderlabLogoIcon", "BuilderlabLogoArtwork", "builderlab"] }
 ];
 let _loggedHostIconProbe = false;
+function safeGet(obj, key) {
+  if (!obj || typeof obj !== "object" && typeof obj !== "function") return void 0;
+  try {
+    return obj[key];
+  } catch {
+    return void 0;
+  }
+}
 function detectHostBrandIcons(ctxOrUi) {
   var _a, _b;
   const registry = { foundNames: [] };
@@ -5089,25 +5097,27 @@ function detectHostBrandIcons(ctxOrUi) {
     const reflectedUi = typeof ((_b = ctxOrUi.reflect) == null ? void 0 : _b.get) === "function" ? ctxOrUi.reflect.get("ui") : null;
     if (reflectedUi && typeof reflectedUi === "object") {
       sources.push(reflectedUi);
-      if (reflectedUi.icons && typeof reflectedUi.icons === "object") sources.push(reflectedUi.icons);
+      const reflectedUiIcons = safeGet(reflectedUi, "icons");
+      if (reflectedUiIcons && typeof reflectedUiIcons === "object") sources.push(reflectedUiIcons);
     }
   } catch {
   }
-  if (ctxOrUi.ui && typeof ctxOrUi.ui === "object") {
-    sources.push(ctxOrUi.ui);
-    if (ctxOrUi.ui.icons && typeof ctxOrUi.ui.icons === "object") sources.push(ctxOrUi.ui.icons);
+  const ui = safeGet(ctxOrUi, "ui");
+  if (ui && typeof ui === "object") {
+    sources.push(ui);
+    const uiIcons = safeGet(ui, "icons");
+    if (uiIcons && typeof uiIcons === "object") sources.push(uiIcons);
   }
-  if (ctxOrUi.icons && typeof ctxOrUi.icons === "object") {
-    sources.push(ctxOrUi.icons);
-  }
-  if (!ctxOrUi.ui && !ctxOrUi.reflect && !ctxOrUi.icons) {
+  const icons = safeGet(ctxOrUi, "icons");
+  if (icons && typeof icons === "object") sources.push(icons);
+  if (!ui && !safeGet(ctxOrUi, "reflect") && !icons) {
     sources.push(ctxOrUi);
   }
   for (const { brand, keys } of HOST_ICON_CANDIDATE_KEYS) {
     for (const src of sources) {
       let matched = false;
       for (const k of keys) {
-        const comp = src == null ? void 0 : src[k];
+        const comp = safeGet(src, k);
         if (typeof comp === "function") {
           registry[brand] = comp;
           if (!registry.foundNames.includes(k)) registry.foundNames.push(k);
@@ -9453,6 +9463,11 @@ async function fetchChannelMonitorErrors(ctx, token, filter, opts) {
   );
 }
 async function fetchChannelMonitorBundle(ctx, token, filter, groupBy = "platform_model", opts) {
+  if (isMcpToken(token)) {
+    const nowIso = ((opts == null ? void 0 : opts.now) ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
+    const empty = { status: "empty", data: null, fetched_at: nowIso, source: "none" };
+    return { dimensions: empty, snapshot: empty, models: empty, matrix: empty, errors: empty };
+  }
   const [dimensions, snapshot, models, matrix, errors] = await Promise.all([
     fetchChannelMonitorDimensions(ctx, token, filter, opts),
     fetchChannelMonitorSnapshot(ctx, token, filter, opts),

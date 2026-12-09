@@ -62,6 +62,18 @@ const HOST_ICON_CANDIDATE_KEYS: Array<{
 
 let _loggedHostIconProbe = false;
 
+// O host do Buzz entrega `ctx.ui` como proxy com injeção controlada: ler uma
+// chave não registrada lança "cannot get property X without inject" e derruba
+// a aba inteira. Toda leitura no objeto do host passa por aqui.
+function safeGet(obj: any, key: string): any {
+  if (!obj || (typeof obj !== "object" && typeof obj !== "function")) return undefined;
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
 export function detectHostBrandIcons(ctxOrUi: any): HostBrandIconsRegistry {
   const registry: HostBrandIconsRegistry = { foundNames: [] };
   if (!ctxOrUi || typeof ctxOrUi !== "object") return registry;
@@ -75,17 +87,19 @@ export function detectHostBrandIcons(ctxOrUi: any): HostBrandIconsRegistry {
     const reflectedUi = typeof ctxOrUi.reflect?.get === "function" ? ctxOrUi.reflect.get("ui") : null;
     if (reflectedUi && typeof reflectedUi === "object") {
       sources.push(reflectedUi);
-      if (reflectedUi.icons && typeof reflectedUi.icons === "object") sources.push(reflectedUi.icons);
+      const reflectedUiIcons = safeGet(reflectedUi, "icons");
+      if (reflectedUiIcons && typeof reflectedUiIcons === "object") sources.push(reflectedUiIcons);
     }
   } catch {}
-  if (ctxOrUi.ui && typeof ctxOrUi.ui === "object") {
-    sources.push(ctxOrUi.ui);
-    if (ctxOrUi.ui.icons && typeof ctxOrUi.ui.icons === "object") sources.push(ctxOrUi.ui.icons);
+  const ui = safeGet(ctxOrUi, "ui");
+  if (ui && typeof ui === "object") {
+    sources.push(ui);
+    const uiIcons = safeGet(ui, "icons");
+    if (uiIcons && typeof uiIcons === "object") sources.push(uiIcons);
   }
-  if (ctxOrUi.icons && typeof ctxOrUi.icons === "object") {
-    sources.push(ctxOrUi.icons);
-  }
-  if (!ctxOrUi.ui && !ctxOrUi.reflect && !ctxOrUi.icons) {
+  const icons = safeGet(ctxOrUi, "icons");
+  if (icons && typeof icons === "object") sources.push(icons);
+  if (!ui && !safeGet(ctxOrUi, "reflect") && !icons) {
     sources.push(ctxOrUi);
   }
 
@@ -93,7 +107,7 @@ export function detectHostBrandIcons(ctxOrUi: any): HostBrandIconsRegistry {
     for (const src of sources) {
       let matched = false;
       for (const k of keys) {
-        const comp = src?.[k];
+        const comp = safeGet(src, k);
         if (typeof comp === "function") {
           registry[brand] = comp;
           if (!registry.foundNames.includes(k)) registry.foundNames.push(k);

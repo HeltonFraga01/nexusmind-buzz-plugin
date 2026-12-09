@@ -1,3 +1,4 @@
+import { isMcpToken } from "./nexusmind-api";
 // ─────────────────────────────────────────────────────────────────────────────
 // T149 — Channel Monitor V2 Client (Sub2API /api/v1/channel-monitor-v2/*)
 // Arquivo isolado (NÃO edita nexusmind-api.ts da T145).
@@ -549,6 +550,14 @@ export async function fetchChannelMonitorBundle(
   groupBy: ChannelMonitorV2GroupBy = "platform_model",
   opts?: ChannelMonitorRequestOptions
 ): Promise<ChannelMonitorBundle> {
+  // O token do OAuth do MCP não vale nas rotas REST do channel-monitor-v2 (o
+  // middleware JWT recusa com 401) e o catálogo MCP não expõe o monitor. Em vez
+  // de mostrar "Invalid token", a aba Qualidade fica só com o benchmark local.
+  if (isMcpToken(token)) {
+    const nowIso = (opts?.now ? opts.now() : new Date()).toISOString();
+    const empty = { status: "empty", data: null, fetched_at: nowIso, source: "none" } as ChannelMonitorState<any>;
+    return { dimensions: empty, snapshot: empty, models: empty, matrix: empty, errors: empty };
+  }
   const [dimensions, snapshot, models, matrix, errors] = await Promise.all([
     fetchChannelMonitorDimensions(ctx, token, filter, opts),
     fetchChannelMonitorSnapshot(ctx, token, filter, opts),
