@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc && vite build",
     "check": "tsc --noEmit",
-    "test": "node --test verify_nexusmind_router.test.mjs verify_t141_fonte_unica_tiers.test.mjs"
+    "test": "node --test verify_nexusmind_router.test.mjs verify_t141_fonte_unica_tiers.test.mjs verify_t145_dados_honestos.test.mjs"
   },
   "devDependencies": {
     "@buzz/author": "file:vendor/buzz-author-0.0.0-preview.1-89e2d15.tgz",
