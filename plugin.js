@@ -1,3 +1,405 @@
+const LOCAL_ROUTER_HOST = "127.0.0.1";
+const LOCAL_ROUTER_PORT = 4199;
+const LOCAL_ROUTER_BASE_URL$1 = `http://${LOCAL_ROUTER_HOST}:${LOCAL_ROUTER_PORT}`;
+const LOCAL_ROUTER_TELEMETRY_PATH = "~/.buzz/.scratch/router-telemetry.jsonl";
+function parseJsonSafe(raw) {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+async function runRouterCliArgs(ctx, cliArgs) {
+  var _a;
+  if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.spawn)) {
+    throw new Error("ctx.host.spawn indisponível neste runtime.");
+  }
+  const pyCode = [
+    "import os, sys, subprocess",
+    "script = os.path.expanduser('~/.buzz/REPOS/nexusmind-buzz-plugin/scripts/local_router.py')",
+    `cmd = [sys.executable, script] + ${JSON.stringify(cliArgs)}`,
+    "res = subprocess.run(cmd, capture_output=True, text=True)",
+    "print(res.stdout or res.stderr)",
+    "sys.exit(res.returncode)"
+  ].join("\n");
+  let stdout = "";
+  const proc = await ctx.host.spawn("python", {
+    args: [pyCode],
+    onStdout: (chunk) => {
+      stdout += chunk;
+    }
+  });
+  const code = Number(await proc.exited);
+  return { code, stdout: stdout.trim() };
+}
+async function getRouterHealth(ctx) {
+  try {
+    const { stdout } = await runRouterCliArgs(ctx, ["--health-json"]);
+    const wrap = parseJsonSafe(stdout);
+    const data = wrap == null ? void 0 : wrap.body;
+    if ((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200 && (data == null ? void 0 : data.ok)) {
+      return {
+        online: true,
+        service: data.service,
+        version: data.version || "2.0",
+        pid: data.pid,
+        uptime_sec: data.uptime_sec,
+        stats: data.stats,
+        open_circuits: data.open_circuits || {},
+        open_provider_circuits: data.open_provider_circuits || {},
+        vip_sticky_policy: data.vip_sticky_policy,
+        discovery_report: data.discovery_report || null,
+        manualTierGroups: Array.isArray(data.manualTierGroups) ? data.manualTierGroups : [],
+        tierFallbackGroups: data.tierFallbackGroups || {}
+      };
+    }
+    return {
+      online: false,
+      open_circuits: {},
+      open_provider_circuits: {},
+      tierFallbackGroups: {},
+      error: (wrap == null ? void 0 : wrap.error) || "Roteador local offline na porta 4199"
+    };
+  } catch (err) {
+    return {
+      online: false,
+      open_circuits: {},
+      open_provider_circuits: {},
+      tierFallbackGroups: {},
+      error: (err == null ? void 0 : err.message) || "Roteador local offline na porta 4199"
+    };
+  }
+}
+async function getRouterMetrics(ctx) {
+  var _a;
+  try {
+    const { stdout } = await runRouterCliArgs(ctx, ["--metrics-json"]);
+    const wrap = parseJsonSafe(stdout);
+    const data = wrap == null ? void 0 : wrap.body;
+    if ((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200 && (data == null ? void 0 : data.ok)) {
+      return {
+        online: true,
+        window_size: Number(data.window_size || 0),
+        ok_count: Number(data.ok_count || 0),
+        failed_count: Number(data.failed_count || 0),
+        success_rate_pct: Number(data.success_rate_pct ?? 100),
+        hops_recovered: Number(data.hops_recovered || 0),
+        p50_latency_ms: Number(data.p50_latency_ms || 0),
+        by_tier: data.by_tier || {},
+        by_model: data.by_model || {},
+        absorbed_errors: data.absorbed_errors || {},
+        open_circuits: data.open_circuits || {},
+        open_provider_circuits: data.open_provider_circuits || {},
+        recent_events: Array.isArray(data.recent_events) ? data.recent_events : []
+      };
+    }
+  } catch {
+  }
+  if (typeof ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile) === "function") {
+    for (const p of [
+      LOCAL_ROUTER_TELEMETRY_PATH,
+      "/Users/heltonfraga/.buzz/.scratch/router-telemetry.jsonl"
+    ]) {
+      try {
+        const raw = await ctx.host.readFile(p);
+        if (!raw) continue;
+        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+        const lines = text.split("\n").filter((l) => l.trim().length > 0).slice(-300);
+        const events = [];
+        for (const l of lines) {
+          const parsed = parseJsonSafe(l);
+          if (parsed) events.push(parsed);
+        }
+        const okCount = events.filter((e) => Number(e.status) === 200).length;
+        const hops = events.filter((e) => Number(e.status) === 200 && Number(e.hop) > 0).length;
+        const lats = events.map((e) => Number(e.latency_ms || 0)).filter((n) => n > 0).sort((a, b) => a - b);
+        const p50 = lats.length > 0 ? lats[Math.floor(lats.length / 2)] : 0;
+        const byTier = {};
+        const byModel = {};
+        const absorbed = {};
+        for (const ev of events) {
+          const t = String(ev.requested_model || "unknown");
+          byTier[t] = (byTier[t] || 0) + 1;
+          if (ev.actual_model) {
+            const mk = `${ev.actual_model} (${ev.provider || "nexusmind"})`;
+            byModel[mk] = (byModel[mk] || 0) + 1;
+          }
+          for (const fa of ev.failed_attempts || []) {
+            const ak = `${fa.model} HTTP ${fa.status}`;
+            absorbed[ak] = (absorbed[ak] || 0) + 1;
+          }
+        }
+        return {
+          online: false,
+          window_size: events.length,
+          ok_count: okCount,
+          failed_count: events.length - okCount,
+          success_rate_pct: events.length > 0 ? Math.round(okCount / events.length * 1e4) / 100 : 100,
+          hops_recovered: hops,
+          p50_latency_ms: p50,
+          by_tier: byTier,
+          by_model: byModel,
+          absorbed_errors: absorbed,
+          open_circuits: {},
+          open_provider_circuits: {},
+          recent_events: events.slice(-20).reverse()
+        };
+      } catch {
+      }
+    }
+  }
+  return {
+    online: false,
+    window_size: 0,
+    ok_count: 0,
+    failed_count: 0,
+    success_rate_pct: 100,
+    hops_recovered: 0,
+    p50_latency_ms: 0,
+    by_tier: {},
+    by_model: {},
+    absorbed_errors: {},
+    open_circuits: {},
+    open_provider_circuits: {},
+    recent_events: []
+  };
+}
+async function resetRouterCircuits(ctx) {
+  try {
+    const { stdout } = await runRouterCliArgs(ctx, ["--reset-circuits"]);
+    const wrap = parseJsonSafe(stdout);
+    const data = wrap == null ? void 0 : wrap.body;
+    if ((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200 && (data == null ? void 0 : data.ok)) {
+      return {
+        ok: true,
+        message: `Circuitos limpos: ${data.models_cleared ?? 0} modelo(s) e ${data.providers_cleared ?? 0} provedor(es).`
+      };
+    }
+    return { ok: false, message: (wrap == null ? void 0 : wrap.error) || "Falha ao limpar circuitos." };
+  } catch (err) {
+    return { ok: false, message: (err == null ? void 0 : err.message) || "Roteador local não respondeu." };
+  }
+}
+async function startOrRestartLocalRouter(ctx) {
+  try {
+    const { code } = await runRouterCliArgs(ctx, ["--start-daemon"]);
+    if (code !== 0) {
+      return { ok: false, message: `Falha ao iniciar roteador (exit ${code}).` };
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    const health = await getRouterHealth(ctx);
+    if (health.online) {
+      return {
+        ok: true,
+        message: `Roteador Local v${health.version || "2.0"} ativo na porta ${LOCAL_ROUTER_PORT} (PID ${health.pid || "-"}).`
+      };
+    }
+    return {
+      ok: false,
+      message: "Processo disparado, mas /health ainda não respondeu. Verifique ~/.buzz/.scratch/local-router.log."
+    };
+  } catch (err) {
+    return { ok: false, message: `Erro ao iniciar roteador: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function stopLocalRouter(ctx) {
+  try {
+    const { code } = await runRouterCliArgs(ctx, ["--stop-daemon"]);
+    return code === 0 ? { ok: true, message: "Roteador local parado." } : { ok: false, message: `Falha ao parar roteador (exit ${code}).` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao parar roteador: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function registerRouterProviderViaPlugin(ctx) {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, ["--register-provider"]);
+    if (code === 0) {
+      return { ok: true, message: "Provedor nexusmind_router registrado no Goose e no Pi." };
+    }
+    return { ok: false, message: `Falha ao registrar provedor (exit ${code}): ${stdout.slice(0, 140)}` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao registrar provedor: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function runRouterDiscoveryEval(ctx, options = {}) {
+  try {
+    const cliArgs = ["--discover-and-eval", "--max-models", String(options.maxModels ?? 80)];
+    if (options.force) cliArgs.push("--force");
+    const { code, stdout } = await runRouterCliArgs(ctx, cliArgs);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
+      return {
+        ok: true,
+        report: parsed,
+        message: `Descoberta 4 APIs concluída: ${parsed.totalCatalog4Apis ?? 0} modelos no catálogo, ${parsed.activeCandidates ?? 0} ativos, ${parsed.approvedCount ?? 0} aprovados (${parsed.autoApprovedCount ?? 0} Auto · ${parsed.vipApprovedCount ?? 0} VIP).`
+      };
+    }
+    return { ok: false, message: `Falha na descoberta/eval (exit ${code}): ${stdout.slice(0, 140)}` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao descobrir/testar modelos: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function installRouterLaunchAgent(ctx) {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, ["--install-launchagent"]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
+      return {
+        ok: true,
+        message: parsed.loaded ? `LaunchAgent instalado e ativo (${parsed.label}). Sobrevive a reinícios do Mac.` : `Plist gravado em ${parsed.plist_path}. Execute launchctl bootstrap se necessário.`
+      };
+    }
+    return { ok: false, message: `Falha ao instalar LaunchAgent (exit ${code}).` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao instalar LaunchAgent: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function testRouterTier(ctx, tierId) {
+  const t0 = Date.now();
+  try {
+    const { stdout } = await runRouterCliArgs(ctx, ["--probe-tier", tierId]);
+    const wrap = parseJsonSafe(stdout);
+    const headers = (wrap == null ? void 0 : wrap.headers) || {};
+    return {
+      tier: tierId,
+      ok: Boolean((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200),
+      status: Number((wrap == null ? void 0 : wrap.status) || 0),
+      actualModel: headers["x-nexusmind-actual-model"] || null,
+      provider: headers["x-nexusmind-provider"] || null,
+      hop: Number(headers["x-nexusmind-fallback-hop"] || 0),
+      latencyMs: Number((wrap == null ? void 0 : wrap.latency_ms) || Date.now() - t0),
+      error: (wrap == null ? void 0 : wrap.ok) ? void 0 : String((wrap == null ? void 0 : wrap.error) || `HTTP ${(wrap == null ? void 0 : wrap.status) || "ERR"}`).slice(0, 140)
+    };
+  } catch (err) {
+    return {
+      tier: tierId,
+      ok: false,
+      status: 0,
+      actualModel: null,
+      provider: null,
+      hop: 0,
+      latencyMs: Date.now() - t0,
+      error: (err == null ? void 0 : err.message) || "Falha de comunicação com roteador local"
+    };
+  }
+}
+async function probeQualityTierViaRouter(ctx, tierId) {
+  const t0 = Date.now();
+  const { stdout } = await runRouterCliArgs(ctx, ["--probe-quality-tier", tierId]);
+  const wrap = parseJsonSafe(stdout);
+  if (!wrap || typeof wrap !== "object") {
+    return {
+      ok: false,
+      status: 0,
+      body: null,
+      headers: {},
+      latencyMs: Date.now() - t0,
+      error: stdout ? stdout.slice(0, 180) : "Resposta inválida do roteador local"
+    };
+  }
+  return {
+    ok: Boolean(wrap.ok && Number(wrap.status) >= 200 && Number(wrap.status) < 300),
+    status: Number(wrap.status || 0),
+    body: wrap.body,
+    headers: wrap.headers || {},
+    latencyMs: Number(wrap.latency_ms || Date.now() - t0),
+    error: wrap.error ? String(wrap.error) : void 0
+  };
+}
+async function saveManualTierLadder(ctx, groupKey, entries) {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, [
+      "--set-tier-ladder",
+      groupKey,
+      JSON.stringify(entries)
+    ]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
+      return {
+        ok: true,
+        message: `Escada manual salva para ${groupKey} (${entries.length} modelo${entries.length === 1 ? "" : "s"}). Roteador atualizado ao vivo.`
+      };
+    }
+    return { ok: false, message: (parsed == null ? void 0 : parsed.error) || `Falha ao salvar escada (exit ${code}): ${stdout.slice(0, 140)}` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao salvar escada manual: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function clearManualTierLadder(ctx, groupKey) {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, ["--clear-tier-ladder", groupKey]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
+      return {
+        ok: true,
+        message: `Tier ${groupKey} restaurado para ordenação automática.`
+      };
+    }
+    return { ok: false, message: (parsed == null ? void 0 : parsed.error) || `Falha ao restaurar tier (exit ${code}).` };
+  } catch (err) {
+    return { ok: false, message: `Erro ao restaurar tier: ${(err == null ? void 0 : err.message) || String(err)}` };
+  }
+}
+async function qualifyModelForTier(ctx, modelId, providerId) {
+  try {
+    const { code, stdout } = await runRouterCliArgs(ctx, ["--qualify-model", modelId, providerId]);
+    const parsed = parseJsonSafe(stdout);
+    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
+      return {
+        ok: true,
+        model: String(parsed.model || modelId),
+        provider: String(parsed.provider || providerId),
+        online: Boolean(parsed.online),
+        toolCallOk: Boolean(parsed.toolCallOk),
+        schemaFidelity: Number(parsed.schemaFidelity || 0),
+        evalApproved: Boolean(parsed.evalApproved),
+        evalScore: Number(parsed.evalScore || 0),
+        tierScores: parsed.tierScores || {},
+        latencyMs: typeof parsed.latencyMs === "number" ? parsed.latencyMs : null,
+        policyState: parsed.policyState,
+        qualifiedTiers: Array.isArray(parsed.qualifiedTiers) ? parsed.qualifiedTiers : [],
+        error: parsed.error || null,
+        testedAt: parsed.testedAt
+      };
+    }
+    return {
+      ok: false,
+      model: modelId,
+      provider: providerId,
+      online: false,
+      toolCallOk: false,
+      schemaFidelity: 0,
+      evalApproved: false,
+      evalScore: 0,
+      latencyMs: null,
+      qualifiedTiers: [],
+      error: (parsed == null ? void 0 : parsed.error) || `Falha na qualificação (exit ${code}): ${stdout.slice(0, 120)}`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      model: modelId,
+      provider: providerId,
+      online: false,
+      toolCallOk: false,
+      schemaFidelity: 0,
+      evalApproved: false,
+      evalScore: 0,
+      latencyMs: null,
+      qualifiedTiers: [],
+      error: (err == null ? void 0 : err.message) || "Erro ao executar teste de qualificação"
+    };
+  }
+}
+const VIP_TIER_GROUP_MAP = {
+  "tier/vip-iris": "group/vip-iris",
+  "tier/diretoria": "group/vip-leadership"
+};
+const CONTROL_PLANE_PATHS = [
+  "~/.buzz/.scratch/model-control-plane.json",
+  "/Users/heltonfraga/.buzz/.scratch/model-control-plane.json"
+];
 const LOCAL_STORAGE_VIP_POLICY_KEY = "nexusmind_vip_policy_v1";
 const SHARED_ROUTING_POLICY_PATH = "/Users/heltonfraga/.buzz/.scratch/nexusmind-routing-policy.json";
 const DEFAULT_VIP_MODELS = [
@@ -228,6 +630,159 @@ function toggleVipAgent(cfg, agentName) {
     ...cfg,
     vipAgentPatterns: uniqueStrings([...cfg.vipAgentPatterns, clean])
   };
+}
+function normalizeLadderEntries(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const model = String(item.model || "").trim();
+    const provider = String(item.provider || "").trim() || "nexusmind_openai";
+    if (!model) continue;
+    const key = `${model.toLowerCase()}::${provider.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      model,
+      provider,
+      ...typeof item.score === "number" ? { score: item.score } : {},
+      ...typeof item.manual === "boolean" ? { manual: item.manual } : {}
+    });
+  }
+  return out;
+}
+function extractVipLaddersFromControlPlane(cp) {
+  const groups = (cp && typeof cp === "object" ? cp.tierFallbackGroups : null) || {};
+  return {
+    "tier/vip-iris": normalizeLadderEntries(groups["group/vip-iris"]),
+    "tier/diretoria": normalizeLadderEntries(groups["group/vip-leadership"]),
+    manualTierGroups: Array.isArray(cp == null ? void 0 : cp.manualTierGroups) ? cp.manualTierGroups.map(String) : [],
+    updatedAt: typeof (cp == null ? void 0 : cp.updatedAt) === "string" ? cp.updatedAt : void 0
+  };
+}
+function applyVipLaddersToControlPlane(cp, groupKey, entries) {
+  const base = cp && typeof cp === "object" ? { ...cp } : {};
+  const existingGroups = base.tierFallbackGroups && typeof base.tierFallbackGroups === "object" ? { ...base.tierFallbackGroups } : {};
+  const normalized = normalizeLadderEntries(entries).map((e) => ({
+    ...e,
+    manual: true
+  }));
+  existingGroups[groupKey] = normalized;
+  const manualGroups = new Set(
+    Array.isArray(base.manualTierGroups) ? base.manualTierGroups.map(String) : []
+  );
+  manualGroups.add(groupKey);
+  return {
+    ...base,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    manualTierGroups: Array.from(manualGroups),
+    tierFallbackGroups: existingGroups
+  };
+}
+function parseVipLadderInput(rawText, resolveProvider) {
+  const tokens = String(rawText || "").split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const token of tokens) {
+    let model = token;
+    let provider = "";
+    const parenMatch = token.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+    if (parenMatch) {
+      model = parenMatch[1].trim();
+      provider = parenMatch[2].trim();
+    } else if (token.includes("@") && !token.startsWith("@")) {
+      const [mPart, pPart] = token.split("@", 2);
+      model = mPart.trim();
+      provider = pPart.trim();
+    }
+    if (!model) continue;
+    if (!provider) {
+      provider = String(resolveProvider(model) || "nexusmind_openai").trim();
+    }
+    if (!provider.startsWith("nexusmind_")) {
+      provider = `nexusmind_${provider}`;
+    }
+    const key = model.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ model, provider, manual: true });
+  }
+  return out;
+}
+async function readControlPlaneRaw(ctx) {
+  const host = ctx == null ? void 0 : ctx.host;
+  if (typeof (host == null ? void 0 : host.readFile) === "function") {
+    for (const p of CONTROL_PLANE_PATHS) {
+      try {
+        const raw = await host.readFile(p);
+        if (!raw) continue;
+        const txt = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+        const parsed = JSON.parse(txt);
+        if (parsed && typeof parsed === "object") return parsed;
+      } catch {
+      }
+    }
+  }
+  if (typeof (host == null ? void 0 : host.spawn) === "function") {
+    try {
+      const py = [
+        "import os",
+        "p = os.path.expanduser('~/.buzz/.scratch/model-control-plane.json')",
+        "print(open(p, 'r', encoding='utf-8').read()) if os.path.exists(p) else print('')"
+      ].join("\n");
+      let stdout = "";
+      const proc = await host.spawn("python", {
+        args: [py],
+        onStdout: (chunk) => {
+          stdout += chunk;
+        }
+      });
+      await proc.exited;
+      const trimmed = stdout.trim();
+      if (trimmed) {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object") return parsed;
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+async function loadVipLaddersFromControlPlane(ctx) {
+  const cp = await readControlPlaneRaw(ctx);
+  if (!cp) return null;
+  return extractVipLaddersFromControlPlane(cp);
+}
+async function saveVipLadderToControlPlane(ctx, tierId, entries) {
+  const groupKey = VIP_TIER_GROUP_MAP[tierId];
+  const clean = normalizeLadderEntries(entries).map((e) => ({
+    model: e.model,
+    provider: e.provider
+  }));
+  if (clean.length === 0) {
+    return { ok: false, message: `Informe ao menos 1 modelo para ${tierId}.`, groupKey };
+  }
+  const host = ctx == null ? void 0 : ctx.host;
+  if (typeof (host == null ? void 0 : host.spawn) === "function") {
+    const res = await saveManualTierLadder(ctx, groupKey, clean);
+    return { ok: res.ok, message: res.message, groupKey };
+  }
+  if (typeof (host == null ? void 0 : host.writeFile) === "function") {
+    try {
+      const existing = await readControlPlaneRaw(ctx) || {};
+      const updated = applyVipLaddersToControlPlane(existing, groupKey, clean);
+      await host.writeFile(CONTROL_PLANE_PATHS[1], JSON.stringify(updated, null, 2) + "\n");
+      return {
+        ok: true,
+        message: `Escada ${tierId} (${groupKey}) gravada em model-control-plane.json (${clean.length} modelos).`,
+        groupKey
+      };
+    } catch (err) {
+      return { ok: false, message: `Erro ao gravar model-control-plane.json: ${(err == null ? void 0 : err.message) || err}`, groupKey };
+    }
+  }
+  return { ok: false, message: "Host indisponível para gravar model-control-plane.json.", groupKey };
 }
 const DECISION_CONTEXT_MAX_CHARS = 48e3;
 function sliceDecisionContext(state, maxChars = DECISION_CONTEXT_MAX_CHARS) {
@@ -1479,6 +2034,61 @@ async function persistModelRankingSnapshot(ctx, snapshot) {
   }
   return false;
 }
+const LOCAL_ROUTER_BASE_URL = "http://127.0.0.1:4199";
+function isLocalRouterTierModel(modelId, groupId) {
+  const m = String(modelId || "").trim().toLowerCase();
+  const g = String(groupId || "").trim().toLowerCase();
+  return m.startsWith("tier/") || g === "nexusmind_router";
+}
+function resolveQualityProbeEndpoint(modelId, group) {
+  if (isLocalRouterTierModel(modelId, group == null ? void 0 : group.id)) {
+    return {
+      url: `${LOCAL_ROUTER_BASE_URL}/v1/chat/completions`,
+      isLocalRouter: true,
+      isAnthropic: false,
+      groupId: "nexusmind_router"
+    };
+  }
+  const isAnthropic = (group == null ? void 0 : group.id) === "nexusmind_anthropic";
+  return {
+    url: isAnthropic ? "https://api.nexusmind.digital/v1/messages" : "https://api.nexusmind.digital/v1/chat/completions",
+    isLocalRouter: false,
+    isAnthropic,
+    groupId: (group == null ? void 0 : group.id) || "nexusmind_openai"
+  };
+}
+function extractHttpStatusFromText(errorText, explicitStatus) {
+  if (typeof explicitStatus === "number" && Number.isFinite(explicitStatus) && explicitStatus > 0) {
+    return explicitStatus;
+  }
+  const txt = String(errorText || "");
+  const m = txt.match(/\bHTTP\s*(\d{3})\b/i) || txt.match(/\((\d{3})\)/);
+  if (m) {
+    const code = Number(m[1]);
+    if (Number.isFinite(code) && code >= 100 && code <= 599) return code;
+  }
+  return void 0;
+}
+function formatTelemetryErrorCause(errorKind, errorText, explicitStatus) {
+  const status = extractHttpStatusFromText(errorText, explicitStatus);
+  const cleanMsg = String(errorText || "").replace(/\s+/g, " ").trim().slice(0, 140);
+  const hasStatusInMsg = Boolean(status && new RegExp(`\\b(?:HTTP\\s*)?${status}\\b`, "i").test(cleanMsg));
+  if (errorKind !== "unknown" && errorKind !== "ok") {
+    const prefix = status ? `HTTP ${status} (${errorKind})` : errorKind;
+    if (!cleanMsg || cleanMsg.toLowerCase() === errorKind) return prefix;
+    return `${prefix} · ${cleanMsg}`;
+  }
+  if (status && cleanMsg) {
+    return hasStatusInMsg ? cleanMsg : `HTTP ${status} · ${cleanMsg}`;
+  }
+  if (status) {
+    return `HTTP ${status} · Erro retornado pelo gateway`;
+  }
+  if (cleanMsg) {
+    return cleanMsg;
+  }
+  return "Erro sem detalhes retornados pelo gateway";
+}
 function estimateProbeCostUsd(modelId, inputTokens, outputTokens) {
   const m = String(modelId || "").toLowerCase();
   if (m.includes(":free") || m.includes("-free") || m.endsWith("free")) return 0;
@@ -1623,26 +2233,46 @@ async function saveQualityBench(ctx, results) {
   await writeTextFileWithFallback(ctx, SHARED_QUALITY_BENCH_PATH, payload);
 }
 async function runModelQualityProbe(ctx, modelId, group) {
-  var _a, _b;
+  var _a, _b, _c, _d;
   const testedAt = (/* @__PURE__ */ new Date()).toISOString();
   const host = ctx == null ? void 0 : ctx.host;
-  if (typeof (host == null ? void 0 : host.request) !== "function") {
+  const route = resolveQualityProbeEndpoint(modelId, group);
+  const { url, isLocalRouter, isAnthropic, groupId } = route;
+  if (isLocalRouter && typeof (host == null ? void 0 : host.spawn) !== "function" && typeof (host == null ? void 0 : host.request) !== "function") {
     return {
       model: modelId,
-      group: group.id,
+      group: groupId,
       testedAt,
       online: false,
       toolCallOk: false,
       streamOk: false,
       latencyMs: null,
       qualityScore: 0,
+      endpoint: url,
+      errorKind: "unknown",
+      errorMsg: "ctx.host.spawn e ctx.host.request indisponíveis para roteador local"
+    };
+  }
+  if (!isLocalRouter && typeof (host == null ? void 0 : host.request) !== "function") {
+    return {
+      model: modelId,
+      group: groupId,
+      testedAt,
+      online: false,
+      toolCallOk: false,
+      streamOk: false,
+      latencyMs: null,
+      qualityScore: 0,
+      endpoint: url,
       errorKind: "unknown",
       errorMsg: "ctx.host.request indisponível"
     };
   }
-  const isAnthropic = group.id === "nexusmind_anthropic";
-  const url = isAnthropic ? "https://api.nexusmind.digital/v1/messages" : "https://api.nexusmind.digital/v1/chat/completions";
-  const headers = isAnthropic ? {
+  const headers = isLocalRouter ? {
+    Authorization: "Bearer local-router",
+    "Content-Type": "application/json",
+    "User-Agent": "BuzzDesktop/NexusMindQualityBench"
+  } : isAnthropic ? {
     "x-api-key": group.defaultKey,
     Authorization: `Bearer ${group.defaultKey}`,
     "anthropic-version": "2023-06-01",
@@ -1701,59 +2331,98 @@ async function runModelQualityProbe(ctx, modelId, group) {
   };
   const t0 = Date.now();
   try {
-    const res = await host.request({
-      url,
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      timeoutMs: 14e3
-    });
-    const latencyMs = Date.now() - t0;
-    const rawBody = String((res == null ? void 0 : res.body) || "");
-    if (!res || res.status < 200 || res.status >= 300) {
-      const errKind = classifyGatewayError(rawBody, res == null ? void 0 : res.status);
+    let status = 0;
+    let rawBody = "";
+    let parsed = null;
+    let latencyMs = 0;
+    let resolvedModel = null;
+    let resolvedProvider = null;
+    if (isLocalRouter && typeof (host == null ? void 0 : host.spawn) === "function") {
+      const localRes = await probeQualityTierViaRouter(ctx, modelId);
+      status = localRes.status;
+      latencyMs = localRes.latencyMs;
+      resolvedModel = ((_a = localRes.headers) == null ? void 0 : _a["x-nexusmind-actual-model"]) || null;
+      resolvedProvider = ((_b = localRes.headers) == null ? void 0 : _b["x-nexusmind-provider"]) || null;
+      if (localRes.body && typeof localRes.body === "object") {
+        parsed = localRes.body;
+        rawBody = JSON.stringify(localRes.body);
+      } else if (typeof localRes.body === "string") {
+        rawBody = localRes.body;
+      } else if (localRes.error) {
+        rawBody = localRes.error;
+      }
+    } else {
+      const res = await host.request({
+        url,
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        timeoutMs: isLocalRouter ? 25e3 : 14e3
+      });
+      latencyMs = Date.now() - t0;
+      status = Number((res == null ? void 0 : res.status) || 0);
+      rawBody = String((res == null ? void 0 : res.body) || "");
+      const resHeaders = (res == null ? void 0 : res.headers) || {};
+      resolvedModel = resHeaders["x-nexusmind-actual-model"] || resHeaders["X-NexusMind-Actual-Model"] || null;
+      resolvedProvider = resHeaders["x-nexusmind-provider"] || resHeaders["X-NexusMind-Provider"] || null;
+    }
+    if (!status || status < 200 || status >= 300) {
+      const errKind = classifyGatewayError(rawBody, status || void 0);
       return {
         model: modelId,
-        group: group.id,
+        group: groupId,
         testedAt,
         online: false,
         toolCallOk: false,
         streamOk: false,
         latencyMs,
         qualityScore: 0,
+        httpStatus: status || void 0,
+        endpoint: url,
+        resolvedModel,
+        resolvedProvider,
         errorKind: errKind,
-        errorMsg: `HTTP ${(res == null ? void 0 : res.status) ?? "err"} · ${rawBody.slice(0, 120)}`
+        errorMsg: `HTTP ${status || "err"} · ${rawBody.slice(0, 140)}`
       };
     }
-    let parsed = null;
-    try {
-      parsed = JSON.parse(rawBody);
-    } catch {
-      return {
-        model: modelId,
-        group: group.id,
-        testedAt,
-        online: false,
-        toolCallOk: false,
-        streamOk: false,
-        latencyMs,
-        qualityScore: 0,
-        errorKind: "stream_cut",
-        errorMsg: "Resposta JSON truncada/inválida"
-      };
+    if (!parsed) {
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        return {
+          model: modelId,
+          group: groupId,
+          testedAt,
+          online: false,
+          toolCallOk: false,
+          streamOk: false,
+          latencyMs,
+          qualityScore: 0,
+          httpStatus: status,
+          endpoint: url,
+          resolvedModel,
+          resolvedProvider,
+          errorKind: "stream_cut",
+          errorMsg: "Resposta JSON truncada/inválida"
+        };
+      }
     }
     if (parsed == null ? void 0 : parsed.error) {
       const errText = typeof parsed.error === "string" ? parsed.error : JSON.stringify(parsed.error);
-      const errKind = classifyGatewayError(errText, res.status);
+      const errKind = classifyGatewayError(errText, status);
       return {
         model: modelId,
-        group: group.id,
+        group: groupId,
         testedAt,
         online: false,
         toolCallOk: false,
         streamOk: false,
         latencyMs,
         qualityScore: 0,
+        httpStatus: status,
+        endpoint: url,
+        resolvedModel,
+        resolvedProvider,
         errorKind: errKind,
         errorMsg: errText.slice(0, 140)
       };
@@ -1770,7 +2439,7 @@ async function runModelQualityProbe(ctx, modelId, group) {
         streamOk = true;
       }
     } else {
-      const msg = (_b = (_a = parsed == null ? void 0 : parsed.choices) == null ? void 0 : _a[0]) == null ? void 0 : _b.message;
+      const msg = (_d = (_c = parsed == null ? void 0 : parsed.choices) == null ? void 0 : _c[0]) == null ? void 0 : _d.message;
       const toolCalls = Array.isArray(msg == null ? void 0 : msg.tool_calls) ? msg.tool_calls : [];
       const tc = toolCalls.find((c) => {
         var _a2;
@@ -1796,10 +2465,10 @@ async function runModelQualityProbe(ctx, modelId, group) {
     const usage = (parsed == null ? void 0 : parsed.usage) || {};
     const inputTokens = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
     const outputTokens = Number(usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
-    const estimatedCostUsd = estimateProbeCostUsd(modelId, inputTokens, outputTokens);
+    const estimatedCostUsd = estimateProbeCostUsd(resolvedModel || modelId, inputTokens, outputTokens);
     return {
       model: modelId,
-      group: group.id,
+      group: groupId,
       testedAt,
       online: true,
       toolCallOk,
@@ -1809,22 +2478,29 @@ async function runModelQualityProbe(ctx, modelId, group) {
       inputTokens,
       outputTokens,
       estimatedCostUsd,
+      httpStatus: status,
+      endpoint: url,
+      resolvedModel,
+      resolvedProvider,
       errorKind: "ok",
       ...toolCallOk ? {} : { errorMsg: "Respondeu texto mas não executou tool_call estruturado" }
     };
   } catch (err) {
     const latencyMs = Date.now() - t0;
     const msg = String((err == null ? void 0 : err.message) || err);
+    const httpStatus = extractHttpStatusFromText(msg);
     return {
       model: modelId,
-      group: group.id,
+      group: groupId,
       testedAt,
       online: false,
       toolCallOk: false,
       streamOk: false,
       latencyMs,
       qualityScore: 0,
-      errorKind: classifyGatewayError(msg),
+      httpStatus,
+      endpoint: url,
+      errorKind: classifyGatewayError(msg, httpStatus),
       errorMsg: msg.slice(0, 140)
     };
   }
@@ -3544,6 +4220,33 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
     );
   };
 }
+function formatFailoverErrorDisplay(ev) {
+  const rawText = ev.errorCause || ev.reason || "";
+  const status = extractHttpStatusFromText(rawText, ev.httpStatus);
+  const detail = ev.errorCause ? ev.errorCause : formatTelemetryErrorCause(ev.errorKind, ev.reason, status);
+  if (ev.errorKind !== "unknown" && ev.errorKind !== "ok") {
+    return {
+      badge: status ? `HTTP ${status} · ${ev.errorKind}` : ev.errorKind,
+      detail
+    };
+  }
+  if (status) {
+    return {
+      badge: `HTTP ${status}`,
+      detail
+    };
+  }
+  if (/manual/i.test(rawText)) {
+    return {
+      badge: "manual",
+      detail
+    };
+  }
+  return {
+    badge: "erro",
+    detail
+  };
+}
 const DEFAULT_AUTOPILOT_CONFIG = {
   enabled: true,
   wakeOnFailover: true,
@@ -3873,7 +4576,13 @@ async function executeAgentFailover(ctx, groups, params) {
   const fromGroup = ((_c = target == null ? void 0 : target.config) == null ? void 0 : _c.provider) || ((_d = inferCanonicalGroupForModel(fromModel || "", groups)) == null ? void 0 : _d.id) || "nexusmind_openai";
   const vipPolicy = params.vipPolicy || loadVipPolicy();
   const vip = isVipAgent(agentName, vipPolicy);
-  const errorKind = params.errorText ? classifyGatewayError(params.errorText, params.httpStatus) : "unknown";
+  const resolvedHttpStatus = extractHttpStatusFromText(params.errorText, params.httpStatus);
+  const errorKind = params.errorText ? classifyGatewayError(params.errorText, resolvedHttpStatus) : "unknown";
+  const errorCause = formatTelemetryErrorCause(
+    errorKind,
+    params.errorText || "Failover acionado manualmente",
+    resolvedHttpStatus
+  );
   if (String(fromGroup).toLowerCase() === "nexusmind_router" || String(fromModel || "").toLowerCase().startsWith("tier/")) {
     const protectedEvt = {
       id: `fo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -3885,7 +4594,9 @@ async function executeAgentFailover(ctx, groups, params) {
       toModel: fromModel,
       toGroup: "nexusmind_router",
       reason: params.errorText || "Roteador local ativo",
+      httpStatus: resolvedHttpStatus,
       errorKind,
+      errorCause,
       trigger: params.trigger,
       applied: false,
       wokeAgent: false,
@@ -3951,7 +4662,9 @@ async function executeAgentFailover(ctx, groups, params) {
     toModel: pick.model,
     toGroup: pick.group,
     reason: params.errorText || "Failover acionado manualmente",
+    httpStatus: resolvedHttpStatus,
     errorKind,
+    errorCause,
     trigger: params.trigger,
     applied,
     wokeAgent,
@@ -4071,12 +4784,26 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
     const [singleTestingModel, setSingleTestingModel] = React.useState(null);
     const [benchFilter, setBenchFilter] = React.useState("all");
     const [failoverBusyAgent, setFailoverBusyAgent] = React.useState(null);
-    const [vipChainInput, setVipChainInput] = React.useState(
+    const [cpVipLadders, setCpVipLadders] = React.useState(null);
+    const [irisLadderInput, setIrisLadderInput] = React.useState(
       () => (vipPolicy.vipFallbackChain || []).join(", ")
     );
+    const [diretoriaLadderInput, setDiretoriaLadderInput] = React.useState(
+      () => (vipPolicy.vipFallbackChain || []).join(", ")
+    );
+    const [savingVipTier, setSavingVipTier] = React.useState(null);
+    const refreshVipLadders = React.useCallback(async () => {
+      const loaded = await loadVipLaddersFromControlPlane(ctx);
+      if (!loaded) return;
+      setCpVipLadders(loaded);
+      const irisList = loaded["tier/vip-iris"].map((e) => e.model);
+      const dirList = loaded["tier/diretoria"].map((e) => e.model);
+      if (irisList.length > 0) setIrisLadderInput(irisList.join(", "));
+      if (dirList.length > 0) setDiretoriaLadderInput(dirList.join(", "));
+    }, []);
     React.useEffect(() => {
-      setVipChainInput((vipPolicy.vipFallbackChain || []).join(", "));
-    }, [vipPolicy.vipFallbackChain]);
+      void refreshVipLadders();
+    }, [refreshVipLadders]);
     const buzzAgents = React.useMemo(() => {
       var _a, _b;
       try {
@@ -4118,6 +4845,18 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
       return map;
     }, [models, buzzAgents]);
     const resolveGroupForModel2 = (modelId) => {
+      if (isLocalRouterTierModel(modelId)) {
+        return {
+          id: "nexusmind_router",
+          platformKey: "router",
+          groupName: "Roteador Local",
+          displayName: "NexusMind Local Router (4199)",
+          defaultKey: "local-router",
+          defaultModel: modelId,
+          defaultCtx: 131072,
+          defaultOut: 8192
+        };
+      }
       const hinted = providerHintByModel.get(modelId.toLowerCase());
       if (hinted && groups[hinted]) return groups[hinted];
       if (modelId.includes("/") || modelId.toLowerCase().includes(":free")) {
@@ -4139,14 +4878,16 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
       })),
       [buzzAgents]
     );
-    const allVipTargetModels = React.useMemo(
-      () => uniqueModels([
+    const allVipTargetModels = React.useMemo(() => {
+      const cpIris = ((cpVipLadders == null ? void 0 : cpVipLadders["tier/vip-iris"]) || []).map((e) => e.model);
+      const cpDir = ((cpVipLadders == null ? void 0 : cpVipLadders["tier/diretoria"]) || []).map((e) => e.model);
+      const controlPlaneModels = [...cpIris, ...cpDir];
+      return uniqueModels([
         ...vipAgentActiveModels,
-        ...vipPolicy.vipModels || [],
-        ...vipPolicy.vipFallbackChain || []
-      ]),
-      [vipAgentActiveModels, vipPolicy.vipModels, vipPolicy.vipFallbackChain]
-    );
+        ...controlPlaneModels.length > 0 ? controlPlaneModels : vipPolicy.vipFallbackChain || [],
+        ...vipPolicy.vipModels || []
+      ]);
+    }, [vipAgentActiveModels, cpVipLadders, vipPolicy.vipModels, vipPolicy.vipFallbackChain]);
     const vipModelSet = React.useMemo(
       () => new Set(allVipTargetModels.map(normalizeModelId)),
       [allVipTargetModels]
@@ -4283,13 +5024,37 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         setFailoverBusyAgent(null);
       }
     };
-    const handleSaveVipChain = () => {
-      const nextChain = vipChainInput.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
-      onUpdateVipPolicy({
-        ...vipPolicy,
-        vipFallbackChain: nextChain.length > 0 ? nextChain : vipPolicy.vipFallbackChain
-      });
-      onNotify({ type: "success", text: `Cadeia VIP salva (${nextChain.length} modelos).` });
+    const handleSaveVipTierLadder = async (tierId, rawText) => {
+      const entries = parseVipLadderInput(rawText, (m) => resolveGroupForModel2(m).id);
+      if (entries.length === 0) {
+        onNotify({ type: "error", text: `Informe ao menos 1 modelo para ${tierId}.` });
+        return;
+      }
+      setSavingVipTier(tierId);
+      try {
+        const res = await saveVipLadderToControlPlane(ctx, tierId, entries);
+        if (!res.ok) {
+          onNotify({ type: "error", text: res.message });
+          return;
+        }
+        const nextLadders = {
+          "tier/vip-iris": tierId === "tier/vip-iris" ? entries : (cpVipLadders == null ? void 0 : cpVipLadders["tier/vip-iris"]) || [],
+          "tier/diretoria": tierId === "tier/diretoria" ? entries : (cpVipLadders == null ? void 0 : cpVipLadders["tier/diretoria"]) || [],
+          manualTierGroups: Array.from(/* @__PURE__ */ new Set([...(cpVipLadders == null ? void 0 : cpVipLadders.manualTierGroups) || [], res.groupKey])),
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        setCpVipLadders(nextLadders);
+        const mergedChain = uniqueModels([
+          ...nextLadders["tier/vip-iris"].map((e) => e.model),
+          ...nextLadders["tier/diretoria"].map((e) => e.model)
+        ]);
+        if (mergedChain.length > 0) {
+          onUpdateVipPolicy({ ...vipPolicy, vipFallbackChain: mergedChain });
+        }
+        onNotify({ type: "success", text: res.message });
+      } finally {
+        setSavingVipTier(null);
+      }
     };
     const handleQuickProtectVips = () => {
       const next = applyQuickVipPreset(vipPolicy, models);
@@ -4536,24 +5301,63 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         h(
           "div",
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Cadeia de Fallback Exclusiva VIP (Iris & Conselho)"),
-          h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, "Agentes VIP só trocam se falharem, e nunca caem para modelos fracos")
+          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (Fonte Única: model-control-plane.json)"),
+          h(
+            "span",
+            { className: "nm-mono", style: { fontSize: "10.5px", color: "var(--nm-muted)" } },
+            cpVipLadders ? "Sincronizado com group/vip-iris e group/vip-leadership" : "Carregando model-control-plane.json..."
+          )
         ),
         h(
           "div",
-          { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
-          h("input", {
-            type: "text",
-            className: "nm-input nm-mono",
-            value: vipChainInput,
-            onChange: (e) => setVipChainInput(e.target.value),
-            placeholder: "claude-sonnet-4-6, claude-sonnet-5-5, claude-opus-4-6, gpt-6.1-terra",
-            style: { flex: "1", minWidth: "260px" }
-          }),
+          { style: { display: "flex", flexDirection: "column", gap: "8px" } },
           h(
-            "button",
-            { type: "button", className: "nm-btn", "data-variant": "soft", onClick: handleSaveVipChain },
-            "Salvar Cadeia VIP"
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h("span", { className: "nm-pill", "data-tone": "warn", style: { minWidth: "108px", justifyContent: "center" } }, "tier/vip-iris"),
+            h("input", {
+              type: "text",
+              className: "nm-input nm-mono",
+              value: irisLadderInput,
+              onChange: (e) => setIrisLadderInput(e.target.value),
+              placeholder: "gemini-4-hydrogen-sonar, gemini-4-hydrogen-high, claude-sonnet-4-6",
+              style: { flex: "1", minWidth: "260px" }
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "soft",
+                disabled: savingVipTier === "tier/vip-iris",
+                onClick: () => handleSaveVipTierLadder("tier/vip-iris", irisLadderInput)
+              },
+              savingVipTier === "tier/vip-iris" ? "Salvando..." : "Salvar Iris"
+            )
+          ),
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h("span", { className: "nm-pill", "data-tone": "info", style: { minWidth: "108px", justifyContent: "center" } }, "tier/diretoria"),
+            h("input", {
+              type: "text",
+              className: "nm-input nm-mono",
+              value: diretoriaLadderInput,
+              onChange: (e) => setDiretoriaLadderInput(e.target.value),
+              placeholder: "gemini-4-hydrogen-high, claude-sonnet-4-6, gemini-4-hydrogen-sonar",
+              style: { flex: "1", minWidth: "260px" }
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "soft",
+                disabled: savingVipTier === "tier/diretoria",
+                onClick: () => handleSaveVipTierLadder("tier/diretoria", diretoriaLadderInput)
+              },
+              savingVipTier === "tier/diretoria" ? "Salvando..." : "Salvar Diretoria"
+            )
           )
         ),
         allVipTargetModels.length > 0 && h(
@@ -4721,7 +5525,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                   h(
                     "span",
                     { style: { marginLeft: "6px", fontSize: "10px", color: "var(--nm-muted)" } },
-                    String(b.group || "").replace("nexusmind_", "")
+                    b.resolvedModel ? `→ ${b.resolvedModel}` : String(b.group || "").replace("nexusmind_", "")
                   )
                 ),
                 h(
@@ -4802,8 +5606,9 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           h(
             "tbody",
             null,
-            failoverLog.slice(0, 15).map(
-              (ev) => h(
+            failoverLog.slice(0, 15).map((ev) => {
+              const errDisp = formatFailoverErrorDisplay(ev);
+              return h(
                 "tr",
                 { key: ev.id },
                 h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
@@ -4818,7 +5623,16 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                   { className: "nm-mono", style: { fontSize: "11px" } },
                   `${ev.fromModel || "—"} → ${ev.toModel || "bloqueado"}`
                 ),
-                h("td", null, h("span", { className: "nm-pill", "data-tone": "danger" }, ev.errorKind)),
+                h(
+                  "td",
+                  { title: errDisp.detail },
+                  h(
+                    "div",
+                    { style: { display: "flex", flexDirection: "column", gap: "3px" } },
+                    h("span", { className: "nm-pill", "data-tone": errDisp.badge === "manual" ? "info" : "danger", style: { alignSelf: "flex-start" } }, errDisp.badge),
+                    h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", maxWidth: "280px", whiteSpace: "normal" } }, errDisp.detail)
+                  )
+                ),
                 h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, ev.trigger),
                 h(
                   "td",
@@ -4829,384 +5643,13 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                     ev.applied ? ev.wokeAgent ? "Aplicado + Wake" : "Aplicado" : "Protegido"
                   )
                 )
-              )
-            )
+              );
+            })
           )
         )
       )
     );
   };
-}
-const LOCAL_ROUTER_HOST = "127.0.0.1";
-const LOCAL_ROUTER_PORT = 4199;
-const LOCAL_ROUTER_BASE_URL = `http://${LOCAL_ROUTER_HOST}:${LOCAL_ROUTER_PORT}`;
-const LOCAL_ROUTER_TELEMETRY_PATH = "~/.buzz/.scratch/router-telemetry.jsonl";
-function parseJsonSafe(raw) {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-async function runRouterCliArgs(ctx, cliArgs) {
-  var _a;
-  if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.spawn)) {
-    throw new Error("ctx.host.spawn indisponível neste runtime.");
-  }
-  const pyCode = [
-    "import os, sys, subprocess",
-    "script = os.path.expanduser('~/.buzz/REPOS/nexusmind-buzz-plugin/scripts/local_router.py')",
-    `cmd = [sys.executable, script] + ${JSON.stringify(cliArgs)}`,
-    "res = subprocess.run(cmd, capture_output=True, text=True)",
-    "print(res.stdout or res.stderr)",
-    "sys.exit(res.returncode)"
-  ].join("\n");
-  let stdout = "";
-  const proc = await ctx.host.spawn("python", {
-    args: [pyCode],
-    onStdout: (chunk) => {
-      stdout += chunk;
-    }
-  });
-  const code = Number(await proc.exited);
-  return { code, stdout: stdout.trim() };
-}
-async function getRouterHealth(ctx) {
-  try {
-    const { stdout } = await runRouterCliArgs(ctx, ["--health-json"]);
-    const wrap = parseJsonSafe(stdout);
-    const data = wrap == null ? void 0 : wrap.body;
-    if ((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200 && (data == null ? void 0 : data.ok)) {
-      return {
-        online: true,
-        service: data.service,
-        version: data.version || "2.0",
-        pid: data.pid,
-        uptime_sec: data.uptime_sec,
-        stats: data.stats,
-        open_circuits: data.open_circuits || {},
-        open_provider_circuits: data.open_provider_circuits || {},
-        vip_sticky_policy: data.vip_sticky_policy,
-        discovery_report: data.discovery_report || null,
-        manualTierGroups: Array.isArray(data.manualTierGroups) ? data.manualTierGroups : [],
-        tierFallbackGroups: data.tierFallbackGroups || {}
-      };
-    }
-    return {
-      online: false,
-      open_circuits: {},
-      open_provider_circuits: {},
-      tierFallbackGroups: {},
-      error: (wrap == null ? void 0 : wrap.error) || "Roteador local offline na porta 4199"
-    };
-  } catch (err) {
-    return {
-      online: false,
-      open_circuits: {},
-      open_provider_circuits: {},
-      tierFallbackGroups: {},
-      error: (err == null ? void 0 : err.message) || "Roteador local offline na porta 4199"
-    };
-  }
-}
-async function getRouterMetrics(ctx) {
-  var _a;
-  try {
-    const { stdout } = await runRouterCliArgs(ctx, ["--metrics-json"]);
-    const wrap = parseJsonSafe(stdout);
-    const data = wrap == null ? void 0 : wrap.body;
-    if ((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200 && (data == null ? void 0 : data.ok)) {
-      return {
-        online: true,
-        window_size: Number(data.window_size || 0),
-        ok_count: Number(data.ok_count || 0),
-        failed_count: Number(data.failed_count || 0),
-        success_rate_pct: Number(data.success_rate_pct ?? 100),
-        hops_recovered: Number(data.hops_recovered || 0),
-        p50_latency_ms: Number(data.p50_latency_ms || 0),
-        by_tier: data.by_tier || {},
-        by_model: data.by_model || {},
-        absorbed_errors: data.absorbed_errors || {},
-        open_circuits: data.open_circuits || {},
-        open_provider_circuits: data.open_provider_circuits || {},
-        recent_events: Array.isArray(data.recent_events) ? data.recent_events : []
-      };
-    }
-  } catch {
-  }
-  if (typeof ((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.readFile) === "function") {
-    for (const p of [
-      LOCAL_ROUTER_TELEMETRY_PATH,
-      "/Users/heltonfraga/.buzz/.scratch/router-telemetry.jsonl"
-    ]) {
-      try {
-        const raw = await ctx.host.readFile(p);
-        if (!raw) continue;
-        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-        const lines = text.split("\n").filter((l) => l.trim().length > 0).slice(-300);
-        const events = [];
-        for (const l of lines) {
-          const parsed = parseJsonSafe(l);
-          if (parsed) events.push(parsed);
-        }
-        const okCount = events.filter((e) => Number(e.status) === 200).length;
-        const hops = events.filter((e) => Number(e.status) === 200 && Number(e.hop) > 0).length;
-        const lats = events.map((e) => Number(e.latency_ms || 0)).filter((n) => n > 0).sort((a, b) => a - b);
-        const p50 = lats.length > 0 ? lats[Math.floor(lats.length / 2)] : 0;
-        const byTier = {};
-        const byModel = {};
-        const absorbed = {};
-        for (const ev of events) {
-          const t = String(ev.requested_model || "unknown");
-          byTier[t] = (byTier[t] || 0) + 1;
-          if (ev.actual_model) {
-            const mk = `${ev.actual_model} (${ev.provider || "nexusmind"})`;
-            byModel[mk] = (byModel[mk] || 0) + 1;
-          }
-          for (const fa of ev.failed_attempts || []) {
-            const ak = `${fa.model} HTTP ${fa.status}`;
-            absorbed[ak] = (absorbed[ak] || 0) + 1;
-          }
-        }
-        return {
-          online: false,
-          window_size: events.length,
-          ok_count: okCount,
-          failed_count: events.length - okCount,
-          success_rate_pct: events.length > 0 ? Math.round(okCount / events.length * 1e4) / 100 : 100,
-          hops_recovered: hops,
-          p50_latency_ms: p50,
-          by_tier: byTier,
-          by_model: byModel,
-          absorbed_errors: absorbed,
-          open_circuits: {},
-          open_provider_circuits: {},
-          recent_events: events.slice(-20).reverse()
-        };
-      } catch {
-      }
-    }
-  }
-  return {
-    online: false,
-    window_size: 0,
-    ok_count: 0,
-    failed_count: 0,
-    success_rate_pct: 100,
-    hops_recovered: 0,
-    p50_latency_ms: 0,
-    by_tier: {},
-    by_model: {},
-    absorbed_errors: {},
-    open_circuits: {},
-    open_provider_circuits: {},
-    recent_events: []
-  };
-}
-async function resetRouterCircuits(ctx) {
-  try {
-    const { stdout } = await runRouterCliArgs(ctx, ["--reset-circuits"]);
-    const wrap = parseJsonSafe(stdout);
-    const data = wrap == null ? void 0 : wrap.body;
-    if ((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200 && (data == null ? void 0 : data.ok)) {
-      return {
-        ok: true,
-        message: `Circuitos limpos: ${data.models_cleared ?? 0} modelo(s) e ${data.providers_cleared ?? 0} provedor(es).`
-      };
-    }
-    return { ok: false, message: (wrap == null ? void 0 : wrap.error) || "Falha ao limpar circuitos." };
-  } catch (err) {
-    return { ok: false, message: (err == null ? void 0 : err.message) || "Roteador local não respondeu." };
-  }
-}
-async function startOrRestartLocalRouter(ctx) {
-  try {
-    const { code } = await runRouterCliArgs(ctx, ["--start-daemon"]);
-    if (code !== 0) {
-      return { ok: false, message: `Falha ao iniciar roteador (exit ${code}).` };
-    }
-    await new Promise((r) => setTimeout(r, 900));
-    const health = await getRouterHealth(ctx);
-    if (health.online) {
-      return {
-        ok: true,
-        message: `Roteador Local v${health.version || "2.0"} ativo na porta ${LOCAL_ROUTER_PORT} (PID ${health.pid || "-"}).`
-      };
-    }
-    return {
-      ok: false,
-      message: "Processo disparado, mas /health ainda não respondeu. Verifique ~/.buzz/.scratch/local-router.log."
-    };
-  } catch (err) {
-    return { ok: false, message: `Erro ao iniciar roteador: ${(err == null ? void 0 : err.message) || String(err)}` };
-  }
-}
-async function stopLocalRouter(ctx) {
-  try {
-    const { code } = await runRouterCliArgs(ctx, ["--stop-daemon"]);
-    return code === 0 ? { ok: true, message: "Roteador local parado." } : { ok: false, message: `Falha ao parar roteador (exit ${code}).` };
-  } catch (err) {
-    return { ok: false, message: `Erro ao parar roteador: ${(err == null ? void 0 : err.message) || String(err)}` };
-  }
-}
-async function registerRouterProviderViaPlugin(ctx) {
-  try {
-    const { code, stdout } = await runRouterCliArgs(ctx, ["--register-provider"]);
-    if (code === 0) {
-      return { ok: true, message: "Provedor nexusmind_router registrado no Goose e no Pi." };
-    }
-    return { ok: false, message: `Falha ao registrar provedor (exit ${code}): ${stdout.slice(0, 140)}` };
-  } catch (err) {
-    return { ok: false, message: `Erro ao registrar provedor: ${(err == null ? void 0 : err.message) || String(err)}` };
-  }
-}
-async function runRouterDiscoveryEval(ctx, options = {}) {
-  try {
-    const cliArgs = ["--discover-and-eval", "--max-models", String(options.maxModels ?? 80)];
-    if (options.force) cliArgs.push("--force");
-    const { code, stdout } = await runRouterCliArgs(ctx, cliArgs);
-    const parsed = parseJsonSafe(stdout);
-    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
-      return {
-        ok: true,
-        report: parsed,
-        message: `Descoberta 4 APIs concluída: ${parsed.totalCatalog4Apis ?? 0} modelos no catálogo, ${parsed.activeCandidates ?? 0} ativos, ${parsed.approvedCount ?? 0} aprovados (${parsed.autoApprovedCount ?? 0} Auto · ${parsed.vipApprovedCount ?? 0} VIP).`
-      };
-    }
-    return { ok: false, message: `Falha na descoberta/eval (exit ${code}): ${stdout.slice(0, 140)}` };
-  } catch (err) {
-    return { ok: false, message: `Erro ao descobrir/testar modelos: ${(err == null ? void 0 : err.message) || String(err)}` };
-  }
-}
-async function installRouterLaunchAgent(ctx) {
-  try {
-    const { code, stdout } = await runRouterCliArgs(ctx, ["--install-launchagent"]);
-    const parsed = parseJsonSafe(stdout);
-    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
-      return {
-        ok: true,
-        message: parsed.loaded ? `LaunchAgent instalado e ativo (${parsed.label}). Sobrevive a reinícios do Mac.` : `Plist gravado em ${parsed.plist_path}. Execute launchctl bootstrap se necessário.`
-      };
-    }
-    return { ok: false, message: `Falha ao instalar LaunchAgent (exit ${code}).` };
-  } catch (err) {
-    return { ok: false, message: `Erro ao instalar LaunchAgent: ${(err == null ? void 0 : err.message) || String(err)}` };
-  }
-}
-async function testRouterTier(ctx, tierId) {
-  const t0 = Date.now();
-  try {
-    const { stdout } = await runRouterCliArgs(ctx, ["--probe-tier", tierId]);
-    const wrap = parseJsonSafe(stdout);
-    const headers = (wrap == null ? void 0 : wrap.headers) || {};
-    return {
-      tier: tierId,
-      ok: Boolean((wrap == null ? void 0 : wrap.ok) && (wrap == null ? void 0 : wrap.status) === 200),
-      status: Number((wrap == null ? void 0 : wrap.status) || 0),
-      actualModel: headers["x-nexusmind-actual-model"] || null,
-      provider: headers["x-nexusmind-provider"] || null,
-      hop: Number(headers["x-nexusmind-fallback-hop"] || 0),
-      latencyMs: Number((wrap == null ? void 0 : wrap.latency_ms) || Date.now() - t0),
-      error: (wrap == null ? void 0 : wrap.ok) ? void 0 : String((wrap == null ? void 0 : wrap.error) || `HTTP ${(wrap == null ? void 0 : wrap.status) || "ERR"}`).slice(0, 140)
-    };
-  } catch (err) {
-    return {
-      tier: tierId,
-      ok: false,
-      status: 0,
-      actualModel: null,
-      provider: null,
-      hop: 0,
-      latencyMs: Date.now() - t0,
-      error: (err == null ? void 0 : err.message) || "Falha de comunicação com roteador local"
-    };
-  }
-}
-async function saveManualTierLadder(ctx, groupKey, entries) {
-  try {
-    const { code, stdout } = await runRouterCliArgs(ctx, [
-      "--set-tier-ladder",
-      groupKey,
-      JSON.stringify(entries)
-    ]);
-    const parsed = parseJsonSafe(stdout);
-    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
-      return {
-        ok: true,
-        message: `Escada manual salva para ${groupKey} (${entries.length} modelo${entries.length === 1 ? "" : "s"}). Roteador atualizado ao vivo.`
-      };
-    }
-    return { ok: false, message: (parsed == null ? void 0 : parsed.error) || `Falha ao salvar escada (exit ${code}): ${stdout.slice(0, 140)}` };
-  } catch (err) {
-    return { ok: false, message: `Erro ao salvar escada manual: ${(err == null ? void 0 : err.message) || String(err)}` };
-  }
-}
-async function clearManualTierLadder(ctx, groupKey) {
-  try {
-    const { code, stdout } = await runRouterCliArgs(ctx, ["--clear-tier-ladder", groupKey]);
-    const parsed = parseJsonSafe(stdout);
-    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
-      return {
-        ok: true,
-        message: `Tier ${groupKey} restaurado para ordenação automática.`
-      };
-    }
-    return { ok: false, message: (parsed == null ? void 0 : parsed.error) || `Falha ao restaurar tier (exit ${code}).` };
-  } catch (err) {
-    return { ok: false, message: `Erro ao restaurar tier: ${(err == null ? void 0 : err.message) || String(err)}` };
-  }
-}
-async function qualifyModelForTier(ctx, modelId, providerId) {
-  try {
-    const { code, stdout } = await runRouterCliArgs(ctx, ["--qualify-model", modelId, providerId]);
-    const parsed = parseJsonSafe(stdout);
-    if (code === 0 && (parsed == null ? void 0 : parsed.ok)) {
-      return {
-        ok: true,
-        model: String(parsed.model || modelId),
-        provider: String(parsed.provider || providerId),
-        online: Boolean(parsed.online),
-        toolCallOk: Boolean(parsed.toolCallOk),
-        schemaFidelity: Number(parsed.schemaFidelity || 0),
-        evalApproved: Boolean(parsed.evalApproved),
-        evalScore: Number(parsed.evalScore || 0),
-        tierScores: parsed.tierScores || {},
-        latencyMs: typeof parsed.latencyMs === "number" ? parsed.latencyMs : null,
-        policyState: parsed.policyState,
-        qualifiedTiers: Array.isArray(parsed.qualifiedTiers) ? parsed.qualifiedTiers : [],
-        error: parsed.error || null,
-        testedAt: parsed.testedAt
-      };
-    }
-    return {
-      ok: false,
-      model: modelId,
-      provider: providerId,
-      online: false,
-      toolCallOk: false,
-      schemaFidelity: 0,
-      evalApproved: false,
-      evalScore: 0,
-      latencyMs: null,
-      qualifiedTiers: [],
-      error: (parsed == null ? void 0 : parsed.error) || `Falha na qualificação (exit ${code}): ${stdout.slice(0, 120)}`
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      model: modelId,
-      provider: providerId,
-      online: false,
-      toolCallOk: false,
-      schemaFidelity: 0,
-      evalApproved: false,
-      evalScore: 0,
-      latencyMs: null,
-      qualifiedTiers: [],
-      error: (err == null ? void 0 : err.message) || "Erro ao executar teste de qualificação"
-    };
-  }
 }
 const TIER_DISPLAY = [
   { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP · Sticky Retry 2×5s" },
@@ -5434,7 +5877,7 @@ function createLocalRouterTabComponent(ctx) {
           h(
             "span",
             { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)" } },
-            LOCAL_ROUTER_BASE_URL
+            LOCAL_ROUTER_BASE_URL$1
           ),
           isOnline && h(
             "span",
@@ -7704,6 +8147,29 @@ subprocess.run([sys.executable, script_path])
     };
     const handleTestSingleModel = async (mid) => {
       var _a2;
+      if (isLocalRouterTierModel(mid)) {
+        setModelTests((prev) => ({
+          ...prev,
+          [mid]: { status: "testing" }
+        }));
+        const res = await testRouterTier(ctx, mid);
+        if (res.ok) {
+          setModelTests((prev) => ({
+            ...prev,
+            [mid]: { status: "ok", latency: res.latencyMs }
+          }));
+        } else {
+          setModelTests((prev) => ({
+            ...prev,
+            [mid]: {
+              status: "error",
+              errorMsg: res.error || `HTTP ${res.status || "ERR"}`,
+              latency: res.latencyMs
+            }
+          }));
+        }
+        return;
+      }
       const modelObj = models.find((m) => m.id === mid);
       const grps = getModelGroups(modelObj || mid);
       let targetGroup;
@@ -9685,7 +10151,7 @@ print("SYNC_SUCCESS")
   }
   const bgHandledErrorSigs = /* @__PURE__ */ new Set();
   const bgInFlightAgents = /* @__PURE__ */ new Set();
-  const runBackgroundFailover = async (agentKeyOrName, errorText, trigger) => {
+  const runBackgroundFailover = async (agentKeyOrName, errorText, trigger, httpStatus) => {
     const dedup = String(agentKeyOrName || "").trim().toLowerCase();
     if (!dedup || bgInFlightAgents.has(dedup)) return;
     bgInFlightAgents.add(dedup);
@@ -9718,6 +10184,7 @@ print("SYNC_SUCCESS")
       await executeAgentFailover(ctx, CANONICAL_GROUPS, {
         agentKeyOrName,
         errorText,
+        httpStatus,
         trigger,
         rankingSnapshot: rankSnap,
         vipPolicy: vipPol,
@@ -9736,10 +10203,13 @@ print("SYNC_SUCCESS")
     const detail = (e == null ? void 0 : e.detail) || e || {};
     const target = detail.agentKey || detail.agente || detail.agentName || detail.agent_pubkey;
     if (!target) return;
+    const rawStatus = Number(detail.httpStatus ?? detail.status ?? detail.statusCode);
+    const httpStatus = Number.isFinite(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : void 0;
     void runBackgroundFailover(
       String(target),
       String(detail.error || detail.reason || "orgfy.failover.requested"),
-      "orgfy_event"
+      "orgfy_event",
+      httpStatus
     );
   };
   try {
@@ -10479,34 +10949,46 @@ export {
   DECISION_CONTEXT_MAX_CHARS,
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
+  LOCAL_ROUTER_BASE_URL,
   NEXUSMIND_AUTH_JSON_PATHS,
   NEXUSMIND_THEME_CSS,
   OFFICIAL_ENDPOINTS,
   SESSION_FILE_PATHS,
+  VIP_TIER_GROUP_MAP,
   apply,
   applyBestModelToAgent,
   applyQuickVipPreset,
+  applyVipLaddersToControlPlane,
   buildModelRankingSnapshot,
   classifyGatewayError,
   createNexusMindDecisionProvider,
   executeAgentFailover,
+  extractHttpStatusFromText,
+  extractVipLaddersFromControlPlane,
+  formatFailoverErrorDisplay,
+  formatTelemetryErrorCause,
   getModelAccessMode,
   getModelGroups,
   hydrateCanonicalGroupKeys,
   inject,
+  isLocalRouterTierModel,
   isVipAgent,
   loadGatewayUsageByModel,
   loadPersistedAccountToken,
   loadQuarantines,
+  loadVipLaddersFromControlPlane,
   loadVipPolicy,
+  parseVipLadderInput,
   persistModelRankingSnapshot,
   pickFailoverCandidate,
   quarantineModel,
   readPrivateSessionFile,
   releaseQuarantine,
   resolveGroupKey,
+  resolveQualityProbeEndpoint,
   runBatchQualityBench,
   runModelQualityProbe,
+  saveVipLadderToControlPlane,
   saveVipPolicy,
   scanLiveAgentErrors,
   scoreModelForTier,
