@@ -12,6 +12,7 @@
 //  - user_list_api_keys (query: page, page_size <= 100, ...)
 //  - user_list_groups
 //  - user_get_platform_quotas
+//  - user_get_model_catalog (query: if_none_match)
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
@@ -209,6 +210,22 @@ export function isMcpUnauthorizedError(
     lower.includes("token expired") ||
     lower.includes("expired token") ||
     lower.includes("invalid_token")
+  );
+}
+
+export function isMcpToolNotFoundError(
+  httpStatus: number | null | undefined,
+  rawMessage?: string | null
+): boolean {
+  if (httpStatus === 404 || httpStatus === 501) return true;
+  const lower = String(rawMessage || "").toLowerCase();
+  return (
+    lower.includes("unknown tool") ||
+    lower.includes("tool not found") ||
+    lower.includes("method not found") ||
+    lower.includes("not found: user_get_model_catalog") ||
+    lower.includes("unrecognized tool") ||
+    lower.includes("unsupported tool")
   );
 }
 
@@ -1093,6 +1110,24 @@ export function createNexusMindMcpClient(
           return { ...obj, platform_quotas: list } as PlatformQuotasDto;
         },
       }),
+
+    /** 8. user_get_model_catalog (T179/T181: catálogo vivo por chave/grupo com hash e if_none_match) */
+    getModelCatalog: (
+      params: { if_none_match?: string } = {},
+      opts?: { bypassCache?: boolean }
+    ): Promise<ResourceState<any>> => {
+      const query = cleanQueryObject({
+        if_none_match: params.if_none_match,
+      });
+      return callTool<any>(
+        "user_get_model_catalog",
+        Object.keys(query).length > 0 ? { query } : {},
+        {
+          // Não usar cache interno do callTool quando if_none_match é enviado (o service de catálogo gerencia o cache + hash)
+          bypassCache: opts?.bypassCache ?? true,
+        }
+      );
+    },
 
     /**
      * Curva diária de 7 ou 30 dias usando `user_get_usage_stats` (1 chamada por dia),

@@ -66,6 +66,12 @@ import {
   writeSharedCacheJson,
   type LocalGroupHealthSample,
 } from "./nexusmind-mcp";
+import {
+  getActiveCatalogSnapshot,
+  groupsWithModels,
+  type CatalogGroupEntry,
+  type ModelCatalogSnapshot,
+} from "./model-catalog";
 
 export const OVERVIEW_SNAPSHOT_CACHE_KEY = "overview_snapshot_v1";
 
@@ -207,6 +213,7 @@ export interface LoadOverviewDataOptions {
   nowMs?: number;
   client?: NexusMindApiClient;
   channelMonitorFetcher?: typeof fetchChannelMonitorBundle;
+  catalogSnapshot?: ModelCatalogSnapshot | null;
 }
 
 const MONTHS_PT_BR = [
@@ -560,6 +567,7 @@ export function aggregateMoneyDistribution(params: {
   apiKeys?: readonly ApiKeyDto[] | null;
   apiKeysUsage?: BatchApiKeysUsageResponseDto | null;
   availableChannels?: readonly AvailableChannelDto[] | null;
+  catalogGroups?: readonly CatalogGroupEntry[] | null;
 }): OverviewMoneyDistribution {
   // 1. Grupos
   const groupMap = new Map<
@@ -597,6 +605,15 @@ export function aggregateMoneyDistribution(params: {
     }
   }
 
+  // T181: Garante que grupos do catálogo dinâmico apareçam mesmo com gasto 0 ("sem uso")
+  if (Array.isArray(params.catalogGroups)) {
+    for (const cg of params.catalogGroups) {
+      const cgName = String(cg?.name || "").trim();
+      if (cgName) {
+        ensureGroup(String(cg.id ?? cg.provider_id ?? cgName), cgName);
+      }
+    }
+  }
   // Garante que grupos existentes em apiKeys ou availableChannels apareçam mesmo com gasto 0 ("sem uso")
   if (Array.isArray(params.apiKeys)) {
     for (const k of params.apiKeys) {
@@ -1067,11 +1084,15 @@ async function loadOverviewDataViaMcp(
           };
         })();
 
-  // 4. Para onde vai o dinheiro (agregado dos logs paginados + grupos da conta)
+  // 4. Para onde vai o dinheiro (agregado dos logs paginados + grupos do catálogo vivo T181)
+  const catalogGroups = groupsWithModels(opts.catalogSnapshot ?? getActiveCatalogSnapshot());
   const groupNameById: Record<number, string> = {};
   const availableChannels: AvailableChannelDto[] = [];
+  for (const cg of catalogGroups) {
+    if (typeof cg.id === "number" && cg.name) groupNameById[cg.id] = cg.name;
+  }
   for (const g of Array.isArray(groupsRes.data) ? groupsRes.data : []) {
-    if (g && typeof g.id === "number" && g.name) groupNameById[g.id] = String(g.name);
+    if (g && typeof g.id === "number" && g.name && !groupNameById[g.id]) groupNameById[g.id] = String(g.name);
     if (g && (g.name || g.platform)) {
       availableChannels.push({
         name: String(g.name || g.platform),
@@ -1098,6 +1119,7 @@ async function loadOverviewDataViaMcp(
       snapshotModels,
       apiKeys: apiKeysList,
       availableChannels,
+      catalogGroups,
     }),
     sampleNotice: logsData?.notice ?? null,
   };

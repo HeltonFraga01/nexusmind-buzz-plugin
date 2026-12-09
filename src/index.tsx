@@ -318,6 +318,33 @@ import {
   type AccountTokenResult,
   type AccountSessionManager,
 } from "./services/account-session";
+import {
+  MODEL_CATALOG_STORAGE_KEY,
+  CATALOG_STALE_MS,
+  CATALOG_POLL_INTERVAL_MS,
+  MISSING_LOCAL_SECRET_WARNING,
+  PI_RESTART_NOTICE,
+  createModelCatalogService,
+  computeCatalogHash,
+  computeCatalogDiff,
+  formatCatalogDiffBanner,
+  buildPiCatalogJson,
+  buildGooseProvidersPayload,
+  normalizeMcpCatalogPayload,
+  catalogGroupsToAccountGroups,
+  groupsWithModels,
+  modelsByGroup,
+  priceOf,
+  getActiveCatalogSnapshot,
+  setActiveCatalogSnapshot,
+  type ModelCatalogSnapshot,
+  type ModelCatalogDiff,
+  type CatalogGroupEntry,
+  type CatalogModelEntry,
+  type CatalogModelPrice,
+  type CatalogSyncResult,
+  type ModelCatalogService,
+} from "./services/model-catalog";
 export { inferCanonicalGroupForModel } from "./services/model-ranking";
 
 export {
@@ -586,6 +613,31 @@ export {
   type AccountSessionIdentity,
   type AccountTokenResult,
   type AccountSessionManager,
+  MODEL_CATALOG_STORAGE_KEY,
+  CATALOG_STALE_MS,
+  CATALOG_POLL_INTERVAL_MS,
+  MISSING_LOCAL_SECRET_WARNING,
+  PI_RESTART_NOTICE,
+  createModelCatalogService,
+  computeCatalogHash,
+  computeCatalogDiff,
+  formatCatalogDiffBanner,
+  buildPiCatalogJson,
+  buildGooseProvidersPayload,
+  normalizeMcpCatalogPayload,
+  catalogGroupsToAccountGroups,
+  groupsWithModels,
+  modelsByGroup,
+  priceOf,
+  getActiveCatalogSnapshot,
+  setActiveCatalogSnapshot,
+  type ModelCatalogSnapshot,
+  type ModelCatalogDiff,
+  type CatalogGroupEntry,
+  type CatalogModelEntry,
+  type CatalogModelPrice,
+  type CatalogSyncResult,
+  type ModelCatalogService,
 };
 
 export const GOOSE_MAX_MODELS_PER_GROUP = 40;
@@ -1396,7 +1448,7 @@ export function apply(ctx: Context) {
       () => createRoutingTabComponent(ctx),
       []
     );
-    // T158: grupos dinâmicos da conta via /keys + /groups/available + /groups/rates
+    // T158/T181: grupos dinâmicos da conta + catálogo vivo (single source of truth)
     const [accountGroupsState, setAccountGroupsState] = React.useState<ResourceState<AccountGroup[]>>(() => ({
       status: "empty",
       data: getActiveAccountGroups(),
@@ -1404,6 +1456,107 @@ export function apply(ctx: Context) {
       source: "none",
       route: "/groups/available",
     }));
+    const [catalogSnapshot, setCatalogSnapshot] = React.useState<ModelCatalogSnapshot | null>(() =>
+      getActiveCatalogSnapshot()
+    );
+    const [missingKeyDrafts, setMissingKeyDrafts] = React.useState<Record<string, string>>({});
+    const [savingLocalSecretGroup, setSavingLocalSecretGroup] = React.useState<string | null>(null);
+
+    const catalogService = React.useMemo<ModelCatalogService>(
+      () =>
+        createModelCatalogService(ctx, {
+          getToken: () => loadPersistedAccountToken(ctx),
+          getLocalKeys: () => readAllLocalGroupKeys(ctx).catch(() => ({})),
+        }),
+      []
+    );
+
+    React.useEffect(() => {
+      const unsubscribe = catalogService.subscribe((syncRes) => {
+        if (syncRes.snapshot) {
+          setCatalogSnapshot(syncRes.snapshot);
+          if (syncRes.snapshot.groups.length > 0) {
+            const mapped = catalogGroupsToAccountGroups(syncRes.snapshot.groups);
+            setActiveAccountGroups(mapped);
+            setAccountGroupsState({
+              status: "live",
+              data: mapped,
+              fetched_at: syncRes.snapshot.synced_at,
+              source: syncRes.snapshot.source === "cache" ? "cache" : "mcp",
+              route: "user_get_model_catalog",
+            });
+          }
+        }
+        if (syncRes.banner) {
+          setStatusMessage({ type: "success", text: syncRes.banner });
+        }
+      });
+      if (isConnected) {
+        catalogService.startAutoRefresh();
+      } else {
+        catalogService.stopAutoRefresh();
+      }
+      return () => {
+        unsubscribe();
+        catalogService.stopAutoRefresh();
+      };
+    }, [catalogService, isConnected]);
+
+    const handleSaveGroupLocalSecret = async (providerId: string) => {
+      const secret = String(missingKeyDrafts[providerId] || "").trim();
+      if (!secret) {
+        setStatusMessage({ type: "error", text: "Cole a chave sk-... do grupo antes de salvar." });
+        return;
+      }
+      setSavingLocalSecretGroup(providerId);
+      try {
+        if (ctx.host && ctx.host.spawn) {
+          const pyScript = `
+import json, os, sys
+provider_id = sys.argv[1]
+secret = sys.argv[2]
+auth_path = os.path.expanduser("~/.buzz/.pi/auth.json")
+os.makedirs(os.path.dirname(auth_path), exist_ok=True)
+data = {}
+if os.path.exists(auth_path):
+    try:
+        with open(auth_path, "r", encoding="utf-8") as f:
+            parsed = json.load(f)
+            if isinstance(parsed, dict):
+                data = parsed
+    except Exception:
+        data = {}
+data[provider_id] = {"type": "api_key", "key": secret}
+tmp_path = auth_path + ".tmp"
+with open(tmp_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+os.chmod(tmp_path, 0o600)
+os.replace(tmp_path, auth_path)
+os.chmod(auth_path, 0o600)
+`;
+          await ctx.host.spawn("python", { args: [pyScript, providerId, secret] });
+        }
+        setMissingKeyDrafts((prev) => {
+          const next = { ...prev };
+          delete next[providerId];
+          return next;
+        });
+        const syncRes = await catalogService.notifyKeyChanged();
+        if (syncRes.banner) {
+          setStatusMessage({ type: "success", text: syncRes.banner });
+        } else {
+          setStatusMessage({ type: "success", text: "Chave salva localmente e catálogo atualizado." });
+        }
+      } catch (err: any) {
+        setStatusMessage({
+          type: "error",
+          text: `Erro ao salvar chave local: ${err?.message || "falha desconhecida"}`,
+        });
+      } finally {
+        setSavingLocalSecretGroup(null);
+      }
+    };
+
     const activeGroups = React.useMemo<AccountGroup[]>(
       () =>
         Array.isArray(accountGroupsState.data) && accountGroupsState.data.length > 0
@@ -1868,6 +2021,7 @@ subprocess.run([sys.executable, script_path])
                       text: "Autenticação NexusMind concluída com sucesso! Cockpit conectado.",
                     });
                     fetchTelemetry(ev.token);
+                    void catalogService.notifyKeyChanged();
                   }
                 } catch {}
               }
@@ -1888,6 +2042,7 @@ subprocess.run([sys.executable, script_path])
                   localStorage.setItem("nexusmind_connected", "true");
                   setIsConnected(true);
                   fetchTelemetry(res.token);
+                  void catalogService.notifyKeyChanged();
                 }
               } catch {}
             }
@@ -1947,6 +2102,7 @@ subprocess.run([sys.executable, script_path])
       localStorage.setItem("nexusmind_connected", "true");
       setIsConnected(true);
       fetchTelemetry(key);
+      void catalogService.notifyKeyChanged();
       setStatusMessage({
         type: "success",
         text: "Chave vinculada com sucesso e salva em sessão privada (0600)! Cockpit conectado.",
@@ -2351,10 +2507,31 @@ subprocess.run([sys.executable, script_path])
       setLoadingSync(true);
       setStatusMessage({
         type: "info",
-        text: "Sincronizando grupos dinâmicos e modelos validados com Goose e Pi...",
+        text: "Sincronizando catálogo dinâmico e modelos validados com Goose e Pi...",
       });
 
       try {
+        // T181: sincronização dinâmica via user_get_model_catalog (com fallback + single-flight)
+        const catalogSync = await catalogService.sync({ force: true, reason: "manual" });
+        if (catalogSync.snapshot && catalogSync.status !== "error") {
+          setCatalogSnapshot(catalogSync.snapshot);
+          if (catalogSync.banner) {
+            setStatusMessage({ type: "success", text: catalogSync.banner });
+          } else if (catalogSync.unchanged) {
+            setStatusMessage({
+              type: "info",
+              text: "Catálogo já está sincronizado (sem mudanças no hash).",
+            });
+          } else {
+            setStatusMessage({
+              type: "success",
+              text: "Catálogo sincronizado com Goose e Pi.",
+            });
+          }
+          setLoadingSync(false);
+          return;
+        }
+
         const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({} as Record<string, string>));
         const syncProviders = Object.values(buildDynamicSyncProviders(activeGroups));
         const effectiveKeys: Record<string, string> = {};
@@ -2983,39 +3160,89 @@ print("SYNC_SUCCESS", json.dumps(res))
                 )
               );
 
-              // 2. BARRA DE STATUS DISCRETA (logo abaixo da navegação)
-              const statusBanner = statusMessage
-                ? h(
-                    "div",
-                    {
-                      className: "nm-status-banner",
-                      role: "status",
-                      "data-tone":
-                        statusMessage.type === "success"
-                          ? "ok"
-                          : statusMessage.type === "error"
-                          ? "danger"
-                          : "info",
-                    },
-                    h("span", null, statusMessage.text),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-status-banner-close",
-                        onClick: () => setStatusMessage(null),
-                        "aria-label": "Fechar mensagem",
-                      },
-                      "✕"
+              // 2. BARRA DE STATUS DISCRETA (logo abaixo da navegação) + aviso de chave sem segredo local (T181)
+              const missingSecretGroups = (catalogSnapshot?.groups || []).filter((g) => g.needs_key_paste);
+              const statusBanner =
+                statusMessage || missingSecretGroups.length > 0
+                  ? h(
+                      "div",
+                      { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+                      statusMessage
+                        ? h(
+                            "div",
+                            {
+                              className: "nm-status-banner",
+                              role: "status",
+                              "data-tone":
+                                statusMessage.type === "success"
+                                  ? "ok"
+                                  : statusMessage.type === "error"
+                                  ? "danger"
+                                  : "info",
+                            },
+                            h("span", null, statusMessage.text),
+                            h(
+                              "button",
+                              {
+                                type: "button",
+                                className: "nm-status-banner-close",
+                                onClick: () => setStatusMessage(null),
+                                "aria-label": "Fechar mensagem",
+                              },
+                              "✕"
+                            )
+                          )
+                        : null,
+                      ...missingSecretGroups.map((grp) =>
+                        h(
+                          "div",
+                          {
+                            key: `missing-secret-${grp.id}`,
+                            className: "nm-status-banner",
+                            role: "status",
+                            "data-tone": "warn",
+                          },
+                          h(
+                            "span",
+                            null,
+                            `${grp.name}: ${grp.warning || MISSING_LOCAL_SECRET_WARNING}`
+                          ),
+                          h(
+                            "div",
+                            { style: { display: "flex", alignItems: "center", gap: "6px" } },
+                            h("input", {
+                              type: "password",
+                              placeholder: "Colar chave sk-... (uma vez)",
+                              value: missingKeyDrafts[grp.provider_id] || "",
+                              onChange: (e: any) =>
+                                setMissingKeyDrafts((prev) => ({
+                                  ...prev,
+                                  [grp.provider_id]: e?.target?.value ?? "",
+                                })),
+                              style: { width: "200px", padding: "4px 8px", fontSize: "12px" },
+                            }),
+                            h(
+                              "button",
+                              {
+                                type: "button",
+                                disabled: savingLocalSecretGroup === grp.provider_id,
+                                onClick: () => void handleSaveGroupLocalSecret(grp.provider_id),
+                                style: { padding: "4px 10px", fontSize: "12px" },
+                              },
+                              savingLocalSecretGroup === grp.provider_id ? "Salvando..." : "Salvar chave"
+                            )
+                          )
+                        )
+                      )
                     )
-                  )
-                : null;
+                  : null;
 
               const sectionBody =
                 activeSection === "overview"
                   ? h(OverviewTab, {
                       token: mcpToken !== "connected" ? mcpToken : "",
                       loadToken: () => loadPersistedAccountToken(ctx),
+                      catalogSnapshot,
                     })
                   : activeSection === "showcase" && devShowcaseEnabled
                   ? h(DevShowcaseTab, { hostUI })

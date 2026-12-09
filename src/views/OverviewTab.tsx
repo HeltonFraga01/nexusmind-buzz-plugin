@@ -25,12 +25,14 @@ import {
   type OverviewSnapshot,
   type OverviewTrendPoint,
 } from "../services/overview-data";
+import type { ModelCatalogSnapshot } from "../services/model-catalog";
 
 export interface OverviewTabProps {
   token?: string;
   loadToken?: () => Promise<string | null>;
   initialSnapshot?: OverviewSnapshot | null;
   initialLoading?: boolean;
+  catalogSnapshot?: ModelCatalogSnapshot | null;
   nowMs?: number;
   onRefresh?: () => void;
 }
@@ -750,13 +752,17 @@ export function createOverviewTabComponent(ctx: Context) {
         if (!tok && typeof props.loadToken === "function") {
           tok = String((await props.loadToken()) || "").trim();
         }
-        const next = await loadOverviewData(ctx, { token: tok, nowMs: props.nowMs });
+        const next = await loadOverviewData(ctx, {
+          token: tok,
+          nowMs: props.nowMs,
+          catalogSnapshot: props.catalogSnapshot,
+        });
         setSnapshot(next);
         if (typeof props.onRefresh === "function") props.onRefresh();
       } finally {
         setLoading(false);
       }
-    }, [props.token, props.loadToken, props.initialSnapshot, props.nowMs]);
+    }, [props.token, props.loadToken, props.initialSnapshot, props.nowMs, props.catalogSnapshot]);
 
     React.useEffect(() => {
       if (props.initialSnapshot) {
