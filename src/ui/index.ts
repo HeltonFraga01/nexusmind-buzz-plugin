@@ -62,3 +62,22 @@ export {
   DEV_SHOWCASE_STORAGE_KEY,
   type DevShowcaseTabProps,
 } from "./DevShowcaseTab";
+export {
+  resolveBrandFromModelOrPlatform,
+  detectHostBrandIcons,
+  renderBrandIcon,
+  createBrandIconComponent,
+  BRAND_DISPLAY_NAMES,
+  type BrandKey,
+  type BrandIconProps,
+  type HostBrandIconsRegistry,
+} from "./brand-icons";
+export {
+  ICON_ACTION_CSS,
+  renderActionGlyphSvg,
+  renderIconAction,
+  renderIconActionGroup,
+  createIconActionComponent,
+  type IconActionKind,
+  type IconActionProps,
+} from "./IconAction";

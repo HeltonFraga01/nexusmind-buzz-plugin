@@ -11081,6 +11081,571 @@ function buildV3ShellTabs(opts = {}) {
     ...opts.devShowcaseEnabled ? [{ id: "showcase", label: "Vitrine (dev)" }] : []
   ];
 }
+const HOST_ICON_CANDIDATE_KEYS = [
+  { brand: "claude", keys: ["ClaudeLogoArtwork", "ClaudeLogoIcon", "ClaudeIcon", "claude"] },
+  { brand: "openai", keys: ["CodexLogoArtwork", "OpenAILogoArtwork", "OpenAILogoIcon", "openai", "codex"] },
+  { brand: "grok", keys: ["GrokLogoIcon", "GrokLogoArtwork", "GrokIcon", "grok"] },
+  { brand: "deepseek", keys: ["DeepSeekLogoIcon", "DeepSeekLogoArtwork", "DeepSeekIcon", "deepseek"] },
+  { brand: "glm", keys: ["ZaiLogoIcon", "ZaiLogoArtwork", "ZaiIcon", "glm", "zai"] },
+  { brand: "kimi", keys: ["KimiLogoIcon", "KimiLogoArtwork", "KimiIcon", "kimi"] },
+  { brand: "goose", keys: ["GooseLogoIcon", "GooseLogoArtwork", "goose"] },
+  { brand: "pi", keys: ["PiLogoIcon", "PiLogoArtwork", "pi"] },
+  { brand: "hermes", keys: ["HermesLogoArtwork", "HermesLogoIcon", "hermes"] },
+  { brand: "builderlab", keys: ["BuilderlabLogoIcon", "BuilderlabLogoArtwork", "builderlab"] }
+];
+let _loggedHostIconProbe = false;
+function detectHostBrandIcons(ctxOrUi) {
+  var _a, _b;
+  const registry = { foundNames: [] };
+  if (!ctxOrUi || typeof ctxOrUi !== "object") return registry;
+  const sources = [];
+  try {
+    const reflectedIcons = typeof ((_a = ctxOrUi.reflect) == null ? void 0 : _a.get) === "function" ? ctxOrUi.reflect.get("icons") : null;
+    if (reflectedIcons && typeof reflectedIcons === "object") sources.push(reflectedIcons);
+  } catch {
+  }
+  try {
+    const reflectedUi = typeof ((_b = ctxOrUi.reflect) == null ? void 0 : _b.get) === "function" ? ctxOrUi.reflect.get("ui") : null;
+    if (reflectedUi && typeof reflectedUi === "object") {
+      sources.push(reflectedUi);
+      if (reflectedUi.icons && typeof reflectedUi.icons === "object") sources.push(reflectedUi.icons);
+    }
+  } catch {
+  }
+  if (ctxOrUi.ui && typeof ctxOrUi.ui === "object") {
+    sources.push(ctxOrUi.ui);
+    if (ctxOrUi.ui.icons && typeof ctxOrUi.ui.icons === "object") sources.push(ctxOrUi.ui.icons);
+  }
+  if (ctxOrUi.icons && typeof ctxOrUi.icons === "object") {
+    sources.push(ctxOrUi.icons);
+  }
+  if (!ctxOrUi.ui && !ctxOrUi.reflect && !ctxOrUi.icons) {
+    sources.push(ctxOrUi);
+  }
+  for (const { brand, keys } of HOST_ICON_CANDIDATE_KEYS) {
+    for (const src of sources) {
+      let matched = false;
+      for (const k of keys) {
+        const comp = src == null ? void 0 : src[k];
+        if (typeof comp === "function") {
+          registry[brand] = comp;
+          if (!registry.foundNames.includes(k)) registry.foundNames.push(k);
+          matched = true;
+          break;
+        }
+      }
+      if (matched) break;
+    }
+  }
+  if (!_loggedHostIconProbe && sources.length > 0) {
+    _loggedHostIconProbe = true;
+    try {
+      console.info(
+        "[NEXUSMIND] Probe de ícones do host:",
+        registry.foundNames.length > 0 ? registry.foundNames.join(", ") : "nenhum logo exposto; usando SVGs oficiais locais"
+      );
+    } catch {
+    }
+  }
+  return registry;
+}
+function resolveBrandFromModelOrPlatform(input) {
+  const model = String(input.model || "").trim().toLowerCase();
+  const platform = String(input.platform || "").trim().toLowerCase();
+  const groupId = String(input.groupId || "").trim().toLowerCase();
+  const groupLabel = String(input.groupLabel || "").trim().toLowerCase();
+  if (model) {
+    if (model.includes("claude") || model.startsWith("anthropic/")) return "claude";
+    if (model.startsWith("gpt-") || model.includes("/gpt-") || /^o[134]($|[-_])/.test(model) || model.includes("codex") || model.startsWith("openai/") || model.includes("chatgpt")) {
+      return "openai";
+    }
+    if (model.includes("gemini") || model.includes("gemma") || model.includes("imagen") || model.startsWith("google/")) {
+      return "gemini";
+    }
+    if (model.includes("grok") || model.startsWith("xai/") || model.startsWith("x-ai/")) {
+      return "grok";
+    }
+    if (model.includes("nemotron") || model.startsWith("nvidia/") || model.includes("nvidia-")) {
+      return "nvidia";
+    }
+    if (model.includes("deepseek")) return "deepseek";
+    if (model.includes("glm") || model.includes("zhipu") || model.startsWith("zai/") || model.startsWith("z-ai/")) {
+      return "glm";
+    }
+    if (model.includes("kimi") || model.includes("moonshot")) return "kimi";
+    if (model.includes("qwen") || model.includes("qwq")) return "qwen";
+    if (model.includes("minimax")) return "minimax";
+    if (model.includes("mistral") || model.includes("mixtral") || model.includes("codestral") || model.includes("pixtral")) {
+      return "mistral";
+    }
+    if (model.includes("llama") || model.startsWith("meta-llama/") || model.startsWith("meta/")) {
+      return "llama";
+    }
+  }
+  const hint = `${platform} ${groupId} ${groupLabel}`.trim();
+  if (hint.includes("anthropic") || hint.includes("claude")) return "claude";
+  if (hint.includes("openai") || hint.includes("codex")) return "openai";
+  if (hint.includes("gemini") || hint.includes("google")) return "gemini";
+  if (hint.includes("grok") || hint.includes("xai")) return "grok";
+  if (hint.includes("deepseek")) return "deepseek";
+  if (hint.includes("glm") || hint.includes("zai") || hint.includes("zhipu")) return "glm";
+  if (hint.includes("kimi") || hint.includes("moonshot")) return "kimi";
+  if (hint.includes("nvidia") || hint.includes("nemotron")) return "nvidia";
+  if (hint.includes("minimax")) return "minimax";
+  if (hint.includes("qwen")) return "qwen";
+  if (hint.includes("mistral")) return "mistral";
+  if (hint.includes("llama") || hint.includes("meta")) return "llama";
+  if (hint.includes("antigravity")) return "antigravity";
+  return "unknown";
+}
+const BRAND_DISPLAY_NAMES = Object.freeze({
+  claude: "Claude",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  grok: "Grok",
+  deepseek: "DeepSeek",
+  glm: "GLM",
+  kimi: "Kimi",
+  nvidia: "NVIDIA",
+  minimax: "MiniMax",
+  qwen: "Qwen",
+  mistral: "Mistral",
+  llama: "Llama",
+  antigravity: "Antigravity",
+  unknown: "Modelo"
+});
+function renderInlineBrandSvg(h, brand, size, label) {
+  const baseSvgProps = {
+    viewBox: "0 0 24 24",
+    width: size,
+    height: size,
+    "aria-hidden": "true",
+    focusable: "false",
+    style: { display: "block", flexShrink: 0 }
+  };
+  switch (brand) {
+    case "claude":
+      return h(
+        "svg",
+        { ...baseSvgProps, fill: "currentColor" },
+        h("path", {
+          d: "M13.5 2h-3l-.8 7.2L3.5 6 2 8.6l6.6 3.4L2 15.4 3.5 18l6.2-3.2.8 7.2h3l.8-7.2 6.2 3.2 1.5-2.6-6.6-3.4 6.6-3.4-1.5-2.6-6.2 3.2-.8-7.2z"
+        })
+      );
+    case "openai":
+      return h(
+        "svg",
+        { ...baseSvgProps, fill: "currentColor" },
+        h("path", {
+          d: "M22.28 12.06a5.53 5.53 0 0 0-.47-2.92 5.58 5.58 0 0 0-3.32-2.88 5.6 5.6 0 0 0-1.63-.24 5.57 5.57 0 0 0-4.04 1.76l-.42.48-1.78-1.03a5.57 5.57 0 0 0-5.74.52 5.57 5.57 0 0 0-2.3 4.88 5.54 5.54 0 0 0 .46 2.92 5.57 5.57 0 0 0 3.32 2.88c.52.16 1.07.24 1.63.24a5.58 5.58 0 0 0 4.04-1.76l.42-.48 1.78 1.03a5.57 5.57 0 0 0 5.74-.52 5.58 5.58 0 0 0 2.3-4.89zM12 13.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"
+        })
+      );
+    case "gemini":
+      return h(
+        "svg",
+        { ...baseSvgProps, fill: "currentColor" },
+        h("path", {
+          d: "M12 2C12 7.52 7.52 12 2 12c5.48 0 10 4.48 10 10 0-5.52 4.48-10 10-10-5.52 0-10-4.48-10-10z"
+        })
+      );
+    case "grok":
+      return h(
+        "svg",
+        { ...baseSvgProps, fill: "currentColor" },
+        h("path", {
+          d: "M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"
+        })
+      );
+    case "deepseek":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.85,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("path", { d: "M3 13c2.5-5 7-7.5 12-6 2.8.8 4.8 2.6 6 5-1.5 3.5-5 6-9.5 6C7 18 4 16 3 13z" }),
+        h("circle", { cx: 14.5, cy: 11.5, r: 1.25, fill: "currentColor", stroke: "none" })
+      );
+    case "glm":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 2,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("path", { d: "M5 6h14L5 18h14" })
+      );
+    case "kimi":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.9,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("path", { d: "M6 4v16" }),
+        h("path", { d: "M17 4l-8 8 8 8" }),
+        h("circle", { cx: 18, cy: 5.5, r: 1.3, fill: "currentColor", stroke: "none" })
+      );
+    case "nvidia":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.85,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("path", { d: "M3 12c2.8-4.5 6.8-6.5 11-5.5 3.4.8 5.8 3.2 7 5.5-2.6 4.2-6.6 6-11 5-2.7-.6-4.7-2.2-5.5-4.2 1.8-2 4.3-2.8 6.8-2.2 1.8.4 3.1 1.6 3.7 2.8" })
+      );
+    case "minimax":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.9,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("path", { d: "M3 17V8l4.5 5L12 7l4.5 6L21 8v9" })
+      );
+    case "qwen":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.85,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("circle", { cx: 11.5, cy: 11.5, r: 6.5 }),
+        h("path", { d: "M15.5 15.5L20 20" }),
+        h("circle", { cx: 11.5, cy: 11.5, r: 1.75, fill: "currentColor", stroke: "none" })
+      );
+    case "mistral":
+      return h(
+        "svg",
+        { ...baseSvgProps, fill: "currentColor" },
+        h("rect", { x: 3, y: 5, width: 3.2, height: 14, rx: 0.6 }),
+        h("rect", { x: 17.8, y: 5, width: 3.2, height: 14, rx: 0.6 }),
+        h("rect", { x: 6.7, y: 8.2, width: 3.2, height: 4.5, rx: 0.6 }),
+        h("rect", { x: 14.1, y: 8.2, width: 3.2, height: 4.5, rx: 0.6 }),
+        h("rect", { x: 10.4, y: 11.2, width: 3.2, height: 4.5, rx: 0.6 })
+      );
+    case "llama":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.9,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("path", {
+          d: "M7.5 16c-2.5 0-4-1.8-4-4s1.5-4 4-4c2.4 0 4.5 4 4.5 4s2.1 4 4.5 4c2.5 0 4-1.8 4-4s-1.5-4-4-4c-2.4 0-4.5 4-4.5 4s-2.1 4-4.5 4z"
+        })
+      );
+    case "antigravity":
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.8,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        },
+        h("polygon", { points: "12 3 20 8.5 12 14 4 8.5 12 3" }),
+        h("polyline", { points: "4 13.5 12 19 20 13.5" })
+      );
+    case "unknown":
+    default: {
+      const letter = (label || "M").trim().charAt(0).toUpperCase() || "M";
+      return h(
+        "svg",
+        {
+          ...baseSvgProps,
+          fill: "none",
+          stroke: "currentColor",
+          strokeWidth: 1.6
+        },
+        h("rect", { x: 3.5, y: 3.5, width: 17, height: 17, rx: 4.5 }),
+        h(
+          "text",
+          {
+            x: 12,
+            y: 15.2,
+            textAnchor: "middle",
+            fill: "currentColor",
+            stroke: "none",
+            fontSize: 10.5,
+            fontWeight: 600,
+            fontFamily: "inherit"
+          },
+          letter
+        )
+      );
+    }
+  }
+}
+function renderBrandIcon(React, props) {
+  const h = React.createElement;
+  const brand = props.brand || resolveBrandFromModelOrPlatform({
+    model: props.model,
+    platform: props.platform,
+    groupId: props.groupId,
+    groupLabel: props.groupLabel
+  });
+  const rawSize = typeof props.size === "number" && Number.isFinite(props.size) ? props.size : 16;
+  const size = Math.max(14, Math.min(24, Math.round(rawSize)));
+  const brandTitle = props.title || BRAND_DISPLAY_NAMES[brand] || "Modelo";
+  const hostIcons = props.hostIcons || (props.hostUI ? detectHostBrandIcons(props.hostUI) : null);
+  const HostComp = hostIcons && (brand === "claude" ? hostIcons.claude : brand === "openai" ? hostIcons.openai : brand === "grok" ? hostIcons.grok : brand === "deepseek" ? hostIcons.deepseek : brand === "glm" ? hostIcons.glm : brand === "kimi" ? hostIcons.kimi : null);
+  const iconContent = typeof HostComp === "function" ? h(HostComp, { size }) : renderInlineBrandSvg(h, brand, size, String(props.model || props.groupLabel || brandTitle));
+  return h(
+    "span",
+    {
+      className: props.className ? `nm-brand-logo ${props.className}` : "nm-brand-logo",
+      "data-brand": brand,
+      "data-host-icon": typeof HostComp === "function" ? "true" : "false",
+      title: brandTitle,
+      "aria-hidden": "true",
+      style: {
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: `${size}px`,
+        height: `${size}px`,
+        flexShrink: 0,
+        color: "currentColor",
+        verticalAlign: "middle",
+        lineHeight: 1
+      }
+    },
+    iconContent
+  );
+}
+const ICON_ACTION_CSS = `
+[data-nexusmind-root="true"] .nm-icon-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nm-fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action:hover:not(:disabled) {
+  background: var(--nm-surface);
+  border-color: var(--nm-border);
+  color: var(--nm-fg);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action[data-active="true"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+  color: var(--nm-primary-text);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action[data-destructive="true"]:hover:not(:disabled) {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+  color: var(--nm-danger);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action[data-destructive="true"][data-active="true"] {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+  color: var(--nm-danger);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action:focus-visible {
+  outline: 2px solid var(--nm-primary, var(--affordance-accent-prominent));
+  outline-offset: 2px;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--nm-inset);
+  border: 1px solid var(--nm-border);
+  flex-shrink: 0;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action-group .nm-icon-action {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+`;
+function renderActionGlyphSvg(React, kind, size = 16) {
+  const h = React.createElement;
+  const base = {
+    viewBox: "0 0 24 24",
+    width: size,
+    height: size,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.75,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true",
+    focusable: "false",
+    style: { display: "block", flexShrink: 0 }
+  };
+  switch (kind) {
+    case "test":
+      return h(
+        "svg",
+        base,
+        h("polyline", { points: "22 12 18 12 15 21 9 3 6 12 2 12" })
+      );
+    case "qualify":
+      return h(
+        "svg",
+        base,
+        h("path", {
+          d: "m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"
+        })
+      );
+    case "auto":
+      return h(
+        "svg",
+        base,
+        h("circle", { cx: 12, cy: 12, r: 3 }),
+        h("path", {
+          d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.73 0-1.25.4-1.51 1z"
+        })
+      );
+    case "vip":
+      return h(
+        "svg",
+        base,
+        h("path", { d: "M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4L3 18z" })
+      );
+    case "block":
+      return h(
+        "svg",
+        base,
+        h("circle", { cx: 12, cy: 12, r: 9 }),
+        h("line", { x1: 5.6, y1: 5.6, x2: 18.4, y2: 18.4 })
+      );
+    case "power":
+    default:
+      return h(
+        "svg",
+        base,
+        h("path", { d: "M18.36 6.64a9 9 0 1 1-12.73 0" }),
+        h("line", { x1: 12, y1: 2, x2: 12, y2: 12 })
+      );
+  }
+}
+function renderIconAction(React, props) {
+  var _a, _b;
+  const h = React.createElement;
+  const label = props["aria-label"];
+  const tooltipText = props.title || label;
+  const iconEl = renderActionGlyphSvg(React, props.kind, 16);
+  const HostIconButton = (_a = props.hostUI) == null ? void 0 : _a.IconButton;
+  const HostTooltip = (_b = props.hostUI) == null ? void 0 : _b.Tooltip;
+  let buttonNode;
+  if (typeof HostIconButton === "function") {
+    const variant = props.destructive ? "destructive-quiet" : props.active ? "tint" : "bare";
+    buttonNode = h(HostIconButton, {
+      "aria-label": label,
+      "aria-pressed": props.active !== void 0 ? props.active ? "true" : "false" : void 0,
+      icon: iconEl,
+      variant,
+      size: "xs",
+      shape: "control",
+      disabled: Boolean(props.disabled || props.busy),
+      title: tooltipText,
+      onClick: props.onClick,
+      ...props.dataAttrs || {}
+    });
+  } else {
+    buttonNode = h(
+      "button",
+      {
+        type: "button",
+        className: "nm-icon-action",
+        "aria-label": label,
+        "aria-pressed": props.active !== void 0 ? props.active ? "true" : "false" : void 0,
+        "data-active": props.active ? "true" : "false",
+        "data-destructive": props.destructive ? "true" : void 0,
+        "data-busy": props.busy ? "true" : void 0,
+        "data-icon-action": props.kind,
+        title: tooltipText,
+        disabled: Boolean(props.disabled || props.busy),
+        onClick: props.onClick,
+        ...props.dataAttrs || {}
+      },
+      iconEl
+    );
+  }
+  if (typeof HostTooltip === "function" && tooltipText) {
+    return h(HostTooltip, { content: tooltipText }, buttonNode);
+  }
+  return buttonNode;
+}
+function renderIconActionGroup(React, label, children) {
+  const h = React.createElement;
+  return h(
+    "div",
+    {
+      className: "nm-icon-action-group",
+      role: "group",
+      "aria-label": label
+    },
+    ...children
+  );
+}
 const MODELS_TAB_BULK_ACTIONS = Object.freeze([
   { id: "enable_filtered", label: "Ativar filtrados", destructive: false },
   {
@@ -11203,9 +11768,9 @@ function resolveModelRowStatus(params) {
 }
 function resolveShortGroupLabel(groupId, activeGroupsMap) {
   const grp = activeGroupsMap[groupId];
-  if (grp == null ? void 0 : grp.groupName) return grp.groupName;
-  if (grp == null ? void 0 : grp.platformLabel) return grp.platformLabel;
-  return groupId.replace(/^nexusmind_/, "") || "Geral";
+  const raw = String((grp == null ? void 0 : grp.groupName) || (grp == null ? void 0 : grp.platformLabel) || groupId.replace(/^nexusmind_/, "") || "Geral").trim();
+  const stripped = raw.replace(/^saldo\s+/i, "").replace(/[-\s]+saldo$/i, "").trim();
+  return stripped || (grp == null ? void 0 : grp.platformLabel) || raw || "Geral";
 }
 function prepareModelsList(input) {
   const disabledSet = new Set(input.disabledModels || []);
@@ -11345,15 +11910,29 @@ const MODELS_TAB_CSS = `
   border-color: var(--nm-primary-border);
 }
 
+[data-nexusmind-root="true"] .nm-models-seg-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-scroll::-webkit-scrollbar {
+  display: none;
+}
+
 [data-nexusmind-root="true"] .nm-models-seg {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
   background: var(--nm-inset);
   border-radius: 10px;
   padding: 3px;
   gap: 2px;
   max-width: 100%;
   overflow-x: auto;
+  white-space: nowrap;
   scrollbar-width: none;
 }
 
@@ -11362,6 +11941,9 @@ const MODELS_TAB_CSS = `
 }
 
 [data-nexusmind-root="true"] .nm-models-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 0;
   background: transparent;
   padding: 5px 10px;
@@ -11373,6 +11955,17 @@ const MODELS_TAB_CSS = `
   white-space: nowrap;
   flex-shrink: 0;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-count {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-btn[aria-pressed="true"] .nm-models-seg-count {
+  color: var(--nm-fg-secondary);
 }
 
 [data-nexusmind-root="true"] .nm-models-seg-btn:hover:not(:disabled) {
@@ -11524,10 +12117,10 @@ const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.5rem 6.8rem 5.5rem 7.5rem 2.25rem;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem auto;
+  gap: 10px;
   align-items: center;
-  padding: 11px 16px;
+  padding: 10px 14px;
   border-top: 1px solid var(--nm-border);
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
@@ -11544,6 +12137,13 @@ const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-row.is-disabled {
   opacity: 0.62;
+}
+
+[data-nexusmind-root="true"] .nm-models-name-wrap {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 [data-nexusmind-root="true"] .nm-models-name-col {
@@ -11604,54 +12204,22 @@ const MODELS_TAB_CSS = `
 [data-nexusmind-root="true"] .nm-models-row-actions {
   position: relative;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-[data-nexusmind-root="true"] .nm-models-dots-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--nm-fg-secondary);
-  cursor: pointer;
+[data-nexusmind-root="true"] .nm-models-row-confirm {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  line-height: 1;
-}
-
-[data-nexusmind-root="true"] .nm-models-dots-btn:hover {
-  background: var(--nm-surface);
-  border-color: var(--nm-border);
-  color: var(--nm-fg);
-}
-
-[data-nexusmind-root="true"] .nm-models-mode-row {
-  display: flex;
-  gap: 4px;
-  padding: 4px 6px 6px;
-}
-
-[data-nexusmind-root="true"] .nm-models-mode-opt {
-  flex: 1;
-  border: 1px solid var(--nm-border);
-  background: var(--nm-inset);
-  color: var(--nm-fg-secondary);
-  border-radius: 7px;
-  padding: 4px 6px;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: var(--nm-danger-soft);
+  border: 1px solid var(--nm-danger-border);
   font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: center;
-}
-
-[data-nexusmind-root="true"] .nm-models-mode-opt[data-selected="true"] {
-  background: var(--nm-primary-soft);
-  border-color: var(--nm-primary-border);
-  color: var(--nm-primary-text);
-  font-weight: 600;
+  color: var(--nm-fg);
 }
 
 [data-nexusmind-root="true"] .nm-models-footer {
@@ -11702,10 +12270,10 @@ const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-skel-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.5rem 6.8rem 5.5rem 7.5rem 2.25rem;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem 8.5rem;
+  gap: 10px;
   align-items: center;
-  padding: 13px 16px;
+  padding: 13px 14px;
   border-top: 1px solid var(--nm-border);
 }
 
@@ -11744,17 +12312,17 @@ const MODELS_TAB_CSS = `
     display: none;
   }
 }
-`;
+` + ICON_ACTION_CSS;
 function createModelsTabComponent(ctx) {
   const React = ctx.react;
   const h = React.createElement;
   return function ModelsTab(props) {
-    var _a;
     const [selectedGroup, setSelectedGroup] = React.useState("all");
     const [searchQuery, setSearchQuery] = React.useState("");
     const [showDisabled, setShowDisabled] = React.useState(Boolean(props.initialShowDisabled));
     const [bulkMenuOpen, setBulkMenuOpen] = React.useState(Boolean(props.initialBulkMenuOpen));
-    const [openRowMenuId, setOpenRowMenuId] = React.useState(props.initialOpenRowMenuId ?? null);
+    const [pendingRowConfirm, setPendingRowConfirm] = React.useState(null);
+    const hostIcons = React.useMemo(() => detectHostBrandIcons(ctx), []);
     const [pendingConfirm, setPendingConfirm] = React.useState(
       props.initialPendingConfirmAction ?? null
     );
@@ -11789,7 +12357,7 @@ function createModelsTabComponent(ctx) {
       if (props.initialSpendByModel && props.initialMonitorByModel) return;
       let cancelled = false;
       const loadMetrics = async () => {
-        var _a2, _b, _c, _d, _e, _f;
+        var _a, _b, _c, _d, _e, _f;
         let tok = String(props.token || "").trim();
         if (!tok && typeof props.loadToken === "function") {
           try {
@@ -11825,7 +12393,7 @@ function createModelsTabComponent(ctx) {
           for (const item of monitorModelsRes.data.items) {
             const mid = String((item == null ? void 0 : item.model) || "").trim();
             if (!mid) continue;
-            const p50 = typeof ((_b = (_a2 = item == null ? void 0 : item.metrics) == null ? void 0 : _a2.ttft) == null ? void 0 : _b.p50_ms) === "number" ? item.metrics.ttft.p50_ms : typeof ((_d = (_c = item == null ? void 0 : item.metrics) == null ? void 0 : _c.duration) == null ? void 0 : _d.p50_ms) === "number" ? item.metrics.duration.p50_ms : null;
+            const p50 = typeof ((_b = (_a = item == null ? void 0 : item.metrics) == null ? void 0 : _a.ttft) == null ? void 0 : _b.p50_ms) === "number" ? item.metrics.ttft.p50_ms : typeof ((_d = (_c = item == null ? void 0 : item.metrics) == null ? void 0 : _c.duration) == null ? void 0 : _d.p50_ms) === "number" ? item.metrics.duration.p50_ms : null;
             nextMon[mid] = {
               p50Ms: p50,
               health: ((_e = item == null ? void 0 : item.health) == null ? void 0 : _e.overall) ?? null,
@@ -11920,49 +12488,54 @@ function createModelsTabComponent(ctx) {
       }
       executeBulkAction(action.id);
     };
-    const HostTabs = (_a = props.hostUI) == null ? void 0 : _a.Tabs;
     const groupTabItems = [
-      { value: "all", label: "Todos" },
+      { value: "all", label: "Todos", count: prepared.groupCounts.all ?? 0 },
       ...props.activeGroups.map((g) => ({
         value: g.id,
-        label: g.groupName,
+        label: resolveShortGroupLabel(g.id, props.activeGroupsMap),
+        brand: g.platformKey || g.id,
+        count: prepared.groupCounts[g.id] ?? 0,
         disabled: !g.enabled
       }))
     ];
-    const groupTabsNode = typeof HostTabs === "function" ? h(HostTabs, {
-      value: selectedGroup,
-      items: groupTabItems,
-      label: "Grupo",
-      onValueChange: (val) => setSelectedGroup(val),
-      variant: "segmented"
-    }) : h(
+    const groupTabsNode = h(
       "div",
-      {
-        className: "nm-models-seg",
-        role: "group",
-        "aria-label": "Grupo",
-        "data-models-group-tabs": "true"
-      },
-      groupTabItems.map((item) => {
-        const active = selectedGroup === item.value;
-        const grpObj = item.value === "all" ? null : props.activeGroupsMap[item.value];
-        return h(
-          "button",
-          {
-            key: item.value,
-            type: "button",
-            className: "nm-models-seg-btn",
-            "aria-pressed": active ? "true" : "false",
-            disabled: Boolean(item.disabled),
-            title: item.disabled && (grpObj == null ? void 0 : grpObj.disabledReason) ? grpObj.disabledReason : item.label,
-            onClick: () => {
-              if (item.disabled) return;
-              setSelectedGroup(item.value);
-            }
-          },
-          item.label
-        );
-      })
+      { className: "nm-models-seg-scroll" },
+      h(
+        "div",
+        {
+          className: "nm-models-seg",
+          role: "group",
+          "aria-label": "Grupo",
+          "data-models-group-tabs": "true"
+        },
+        groupTabItems.map((item) => {
+          const active = selectedGroup === item.value;
+          const grpObj = item.value === "all" ? null : props.activeGroupsMap[item.value];
+          return h(
+            "button",
+            {
+              key: item.value,
+              type: "button",
+              className: "nm-models-seg-btn",
+              "aria-pressed": active ? "true" : "false",
+              disabled: Boolean(item.disabled),
+              title: item.disabled && (grpObj == null ? void 0 : grpObj.disabledReason) ? grpObj.disabledReason : item.label,
+              onClick: () => {
+                if (item.disabled) return;
+                setSelectedGroup(item.value);
+              }
+            },
+            item.brand ? renderBrandIcon(React, {
+              platform: item.brand,
+              hostIcons,
+              size: 16
+            }) : null,
+            h("span", null, item.label),
+            h("span", { className: "nm-models-seg-count" }, String(item.count))
+          );
+        })
+      )
     );
     const pendingDef = pendingConfirm ? MODELS_TAB_BULK_ACTIONS.find((a) => a.id === pendingConfirm) || null : null;
     const hiddenNotice = formatHiddenDisabledNotice(prepared.disabledCount, showDisabled);
@@ -11981,8 +12554,8 @@ function createModelsTabComponent(ctx) {
           "aria-label": "Buscar modelo",
           value: searchQuery,
           onChange: (e) => {
-            var _a2;
-            return setSearchQuery(String(((_a2 = e == null ? void 0 : e.target) == null ? void 0 : _a2.value) ?? ""));
+            var _a;
+            return setSearchQuery(String(((_a = e == null ? void 0 : e.target) == null ? void 0 : _a.value) ?? ""));
           }
         }),
         groupTabsNode,
@@ -12007,7 +12580,7 @@ function createModelsTabComponent(ctx) {
               "aria-expanded": bulkMenuOpen ? "true" : "false",
               "data-models-bulk-trigger": "true",
               onClick: () => {
-                setOpenRowMenuId(null);
+                setPendingRowConfirm(null);
                 setBulkMenuOpen((v) => !v);
               }
             },
@@ -12152,16 +12725,16 @@ function createModelsTabComponent(ctx) {
                 className: "nm-btn",
                 "data-variant": "primary",
                 onClick: () => {
-                  var _a2;
-                  return void ((_a2 = props.onPullModels) == null ? void 0 : _a2.call(props));
+                  var _a;
+                  return void ((_a = props.onPullModels) == null ? void 0 : _a.call(props));
                 }
               },
               "Atualizar catálogo"
             )
           )
         ) : prepared.visibleRows.map((row) => {
-          var _a2, _b, _c, _d;
-          const rowMenuOpen = openRowMenuId === row.id;
+          var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+          const rowConfirm = pendingRowConfirm && pendingRowConfirm.modelId === row.id ? pendingRowConfirm : null;
           const spendLabel = formatModelSpend30dPtBr(row.spend30dUsd);
           const latencyLabel = formatModelLatencyP50PtBr(row.latencyP50Ms);
           const ledTone = row.status.tone === "ok" ? "ok" : row.status.tone === "warn" ? "warn" : row.status.tone === "danger" ? "danger" : void 0;
@@ -12174,17 +12747,27 @@ function createModelsTabComponent(ctx) {
               "data-model-disabled": row.isDisabled ? "true" : "false",
               "data-model-state": row.status.state
             },
-            // Coluna 1: Modelo + linha secundária ("Usado por N agentes" / "Ainda não usado")
+            // Coluna 1: BrandIcon + Modelo + linha secundária ("Usado por N agentes" / "Ainda não usado")
             h(
               "div",
-              { className: "nm-models-name-col" },
+              { className: "nm-models-name-wrap" },
+              renderBrandIcon(React, {
+                model: row.id,
+                platform: row.groupLabel,
+                hostIcons,
+                size: 18
+              }),
               h(
                 "div",
-                { className: "nm-models-name-line" },
-                h("span", { className: "nm-models-name", title: row.id }, row.id),
-                row.accessMode === "vip" && !row.isDisabled && h("span", { className: "nm-pill", "data-tone": "warn" }, "VIP")
-              ),
-              h("span", { className: "nm-models-sub" }, row.usageSubtext)
+                { className: "nm-models-name-col" },
+                h(
+                  "div",
+                  { className: "nm-models-name-line" },
+                  h("span", { className: "nm-models-name", title: row.id }, row.id),
+                  row.accessMode === "vip" && !row.isDisabled && h("span", { className: "nm-pill", "data-tone": "warn" }, "VIP")
+                ),
+                h("span", { className: "nm-models-sub" }, row.usageSubtext)
+              )
             ),
             // Coluna 2: Grupo
             h("span", { className: "nm-models-col-group nm-models-cell-muted", title: row.groupLabel }, row.groupLabel),
@@ -12202,107 +12785,127 @@ function createModelsTabComponent(ctx) {
               h("i", { className: "nm-led", "data-tone": ledTone, "aria-hidden": "true" }),
               h("span", null, row.status.label)
             ),
-            // Coluna 6: Menu de linha "…"
+            // Coluna 6: Ações diretas em ícone (Testar, Qualificar, Auto/VIP/Bloq., Ativar/Desativar)
             h(
               "div",
               { className: "nm-models-row-actions" },
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "nm-models-dots-btn",
-                  "aria-label": `Ações do modelo ${row.id}`,
-                  "aria-haspopup": "menu",
-                  "aria-expanded": rowMenuOpen ? "true" : "false",
-                  "data-row-menu-trigger": row.id,
+              rowConfirm ? h(
+                "div",
+                { className: "nm-models-row-confirm", "data-row-confirm": row.id },
+                h(
+                  "span",
+                  null,
+                  rowConfirm.action === "block" ? "Bloquear?" : "Desativar?"
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "nm-btn",
+                    "data-row-confirm-cancel": "true",
+                    onClick: () => setPendingRowConfirm(null)
+                  },
+                  "Cancelar"
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "nm-btn",
+                    "data-variant": "danger",
+                    "data-row-confirm-accept": rowConfirm.action,
+                    onClick: () => {
+                      const act = rowConfirm.action;
+                      setPendingRowConfirm(null);
+                      if (act === "block") {
+                        props.onSetModelAccessMode(row.id, "blocked");
+                      } else {
+                        props.onToggleModel(row.id);
+                      }
+                    }
+                  },
+                  "Confirmar"
+                )
+              ) : h(
+                React.Fragment,
+                null,
+                renderIconAction(React, {
+                  kind: "test",
+                  "aria-label": ((_a = row.testRes) == null ? void 0 : _a.status) === "testing" ? "Testando modelo" : "Testar modelo",
+                  title: ((_b = row.testRes) == null ? void 0 : _b.status) === "ok" && typeof row.testRes.latency === "number" ? `Testado (${row.testRes.latency} ms)` : ((_c = row.testRes) == null ? void 0 : _c.status) === "error" ? row.testRes.errorMsg || "Falha no teste" : "Testar modelo",
+                  active: ((_d = row.testRes) == null ? void 0 : _d.status) === "ok",
+                  busy: ((_e = row.testRes) == null ? void 0 : _e.status) === "testing",
+                  hostUI: props.hostUI,
+                  dataAttrs: { "data-row-action": "test", "data-model-id": row.id },
+                  onClick: () => void props.onTestSingleModel(row.id)
+                }),
+                renderIconAction(React, {
+                  kind: "qualify",
+                  "aria-label": ((_f = row.qualRes) == null ? void 0 : _f.status) === "testing" ? "Qualificando modelo" : "Qualificar modelo",
+                  title: ((_g = row.qualRes) == null ? void 0 : _g.status) === "approved" ? `Qualificado (${row.qualRes.score ?? 100} pts)` : ((_h = row.qualRes) == null ? void 0 : _h.status) === "rejected" ? row.qualRes.error || "Não qualificado" : "Qualificar para Tiers",
+                  active: ((_i = row.qualRes) == null ? void 0 : _i.status) === "approved",
+                  busy: ((_j = row.qualRes) == null ? void 0 : _j.status) === "testing",
+                  hostUI: props.hostUI,
+                  dataAttrs: { "data-row-action": "qualify", "data-model-id": row.id },
+                  onClick: () => void props.onQualifySingleModel(row.id)
+                }),
+                renderIconActionGroup(React, `Modo de acesso de ${row.id}`, [
+                  renderIconAction(React, {
+                    kind: "auto",
+                    "aria-label": "Modo Automático",
+                    title: "Modo Automático",
+                    active: row.accessMode === "auto",
+                    hostUI: props.hostUI,
+                    dataAttrs: { "data-row-mode": "auto", "data-model-id": row.id },
+                    onClick: () => {
+                      setPendingRowConfirm(null);
+                      props.onSetModelAccessMode(row.id, "auto");
+                    }
+                  }),
+                  renderIconAction(React, {
+                    kind: "vip",
+                    "aria-label": "Modo VIP",
+                    title: "Modo VIP",
+                    active: row.accessMode === "vip",
+                    hostUI: props.hostUI,
+                    dataAttrs: { "data-row-mode": "vip", "data-model-id": row.id },
+                    onClick: () => {
+                      setPendingRowConfirm(null);
+                      props.onSetModelAccessMode(row.id, "vip");
+                    }
+                  }),
+                  renderIconAction(React, {
+                    kind: "block",
+                    "aria-label": "Bloquear modelo",
+                    title: "Bloquear modelo",
+                    active: row.accessMode === "blocked",
+                    destructive: true,
+                    hostUI: props.hostUI,
+                    dataAttrs: { "data-row-mode": "blocked", "data-model-id": row.id },
+                    onClick: () => {
+                      if (row.accessMode === "blocked") return;
+                      setBulkMenuOpen(false);
+                      setPendingRowConfirm({ modelId: row.id, action: "block" });
+                    }
+                  })
+                ]),
+                renderIconAction(React, {
+                  kind: "power",
+                  "aria-label": row.isDisabled ? "Ativar modelo" : "Desativar modelo",
+                  title: row.isDisabled ? "Ativar modelo" : "Desativar modelo",
+                  active: !row.isDisabled,
+                  destructive: !row.isDisabled,
+                  hostUI: props.hostUI,
+                  dataAttrs: { "data-row-action": "toggle", "data-model-id": row.id },
                   onClick: () => {
                     setBulkMenuOpen(false);
-                    setOpenRowMenuId((curr) => curr === row.id ? null : row.id);
-                  }
-                },
-                "…"
-              ),
-              rowMenuOpen && h(
-                "div",
-                {
-                  className: "nm-models-popover",
-                  role: "menu",
-                  "aria-label": `Menu de ${row.id}`,
-                  "data-row-menu": row.id
-                },
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    role: "menuitem",
-                    className: "nm-models-menu-item",
-                    "data-row-action": "test",
-                    disabled: ((_a2 = row.testRes) == null ? void 0 : _a2.status) === "testing",
-                    onClick: () => {
-                      setOpenRowMenuId(null);
-                      void props.onTestSingleModel(row.id);
-                    }
-                  },
-                  ((_b = row.testRes) == null ? void 0 : _b.status) === "testing" ? "Testando..." : "Testar"
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    role: "menuitem",
-                    className: "nm-models-menu-item",
-                    "data-row-action": "qualify",
-                    disabled: ((_c = row.qualRes) == null ? void 0 : _c.status) === "testing",
-                    onClick: () => {
-                      setOpenRowMenuId(null);
-                      void props.onQualifySingleModel(row.id);
-                    }
-                  },
-                  ((_d = row.qualRes) == null ? void 0 : _d.status) === "testing" ? "Qualificando..." : "Qualificar"
-                ),
-                h("div", { className: "nm-models-menu-sep" }),
-                h("div", { className: "nm-models-menu-section-label" }, "Modo de acesso"),
-                h(
-                  "div",
-                  { className: "nm-models-mode-row" },
-                  [
-                    { id: "auto", label: "Auto" },
-                    { id: "vip", label: "VIP" },
-                    { id: "blocked", label: "Bloq." }
-                  ].map(
-                    (opt) => h(
-                      "button",
-                      {
-                        key: opt.id,
-                        type: "button",
-                        className: "nm-models-mode-opt",
-                        "data-row-mode": opt.id,
-                        "data-selected": row.accessMode === opt.id ? "true" : "false",
-                        onClick: () => {
-                          setOpenRowMenuId(null);
-                          props.onSetModelAccessMode(row.id, opt.id);
-                        }
-                      },
-                      opt.label
-                    )
-                  )
-                ),
-                h("div", { className: "nm-models-menu-sep" }),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    role: "menuitem",
-                    className: "nm-models-menu-item",
-                    "data-row-action": "toggle",
-                    "data-destructive": !row.isDisabled ? "true" : void 0,
-                    onClick: () => {
-                      setOpenRowMenuId(null);
+                    if (row.isDisabled) {
                       props.onToggleModel(row.id);
+                    } else {
+                      setPendingRowConfirm({ modelId: row.id, action: "toggle" });
                     }
-                  },
-                  row.isDisabled ? "Ativar modelo" : "Desativar modelo"
-                )
+                  }
+                })
               )
             ),
             // Resumo compacto para telas <= 760 px
@@ -18639,6 +19242,7 @@ Use nexusmind_model_ranking, nexusmind_best_model ou nexusmind_apply_best_model 
 export {
   ANTHROPIC_ONLY_CLAUDE,
   ANTIGRAVITY_ONLY_CLAUDE,
+  BRAND_DISPLAY_NAMES,
   CANONICAL_GROUPS,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
@@ -18651,6 +19255,7 @@ export {
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
   HOST_UI_AUDIT,
+  ICON_ACTION_CSS,
   LOCAL_ROUTER_BASE_URL,
   MODELS_TAB_BULK_ACTIONS,
   MODELS_TAB_CSS,
@@ -18703,6 +19308,7 @@ export {
   createUsageTabComponent,
   deriveGatewayHealth,
   deriveProviderIdForGroup,
+  detectHostBrandIcons,
   executeAgentFailover,
   extractAgentFromSessionId,
   extractHttpStatusFromText,
@@ -18785,15 +19391,19 @@ export {
   renderAppShell,
   renderAreaChart,
   renderBarList,
+  renderBrandIcon,
   renderDataAge,
   renderEmptyState,
   renderGatewayHealthPill,
+  renderIconAction,
+  renderIconActionGroup,
   renderKpiTile,
   renderMetricChip,
   renderRoutingSubnav,
   renderSkeleton,
   renderSparkline,
   renderStatusBorder,
+  resolveBrandFromModelOrPlatform,
   resolveGroupKey,
   resolveHostUI,
   resolveLocalTimezone,

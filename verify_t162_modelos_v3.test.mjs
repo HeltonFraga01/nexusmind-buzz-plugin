@@ -275,10 +275,10 @@ test("T162: componente ModelsTab oculta desativados por padrao, alterna rodape e
   assert.ok(footer);
   assert.match(collectText(footer), /2 modelos desativados estão ocultos/);
 
-  // Grupos dinâmicos (incluindo Gemini-Saldo) presentes no Tabs segmentado
+  // Grupos dinâmicos (incluindo Gemini) presentes no Tabs segmentado
   const groupSeg = collectNodes(tree, (n) => n.props?.["data-models-group-tabs"] === "true")[0];
   assert.ok(groupSeg);
-  assert.match(collectText(groupSeg), /Gemini-Saldo/);
+  assert.match(collectText(groupSeg), /Gemini/);
 
   // Clica em "Mostrar desativados"
   const toggleBtn = collectNodes(tree, (n) => n.props?.["data-models-toggle-disabled"] === "true")[0];
@@ -380,25 +380,40 @@ test("T162: menu Acoes invoca mesmas funcoes subjacentes e exige confirmacao nas
     assert.equal(calls.at(-1)?.[0], actionId);
   }
 
-  // Menu de linha "…" dispara Testar, Qualificar, Auto/VIP/Bloq. e Desativar
+  // Ações em ícone direto na linha (sem menu "…") com confirmação em ações destrutivas
   const rowTarget = "claude-sonnet-4-6";
+  assert.equal(
+    collectNodes(render(), (n) => Boolean(n.props?.["data-row-menu-trigger"])).length,
+    0,
+    "Não deve existir menu '…' nas linhas de modelo"
+  );
+
   for (const [selector, expected] of [
     [(n) => n.props?.["data-row-action"] === "test", ["test_single", rowTarget]],
     [(n) => n.props?.["data-row-action"] === "qualify", ["qualify_single", rowTarget]],
     [(n) => n.props?.["data-row-mode"] === "vip", ["mode", rowTarget, "vip"]],
-    [(n) => n.props?.["data-row-action"] === "toggle", ["toggle", rowTarget]],
   ]) {
-    let tree = render();
-    const dots = collectNodes(tree, (n) => n.props?.["data-row-menu-trigger"] === rowTarget)[0];
-    dots.props.onClick();
-    tree = render();
-    const menu = collectNodes(tree, (n) => n.props?.["data-row-menu"] === rowTarget)[0];
-    assert.ok(menu);
-    const btn = collectNodes(menu, selector)[0];
+    const tree = render();
+    const rowEl = collectNodes(tree, (n) => n.props?.["data-model-row"] === rowTarget)[0];
+    assert.ok(rowEl);
+    const btn = collectNodes(rowEl, selector)[0];
     assert.ok(btn);
     btn.props.onClick();
     assert.deepEqual(calls.at(-1), expected);
   }
+
+  // Desativar linha exige confirmação explícita antes de disparar
+  const beforeToggle = calls.length;
+  let rowTree = render();
+  let rowEl = collectNodes(rowTree, (n) => n.props?.["data-model-row"] === rowTarget)[0];
+  collectNodes(rowEl, (n) => n.props?.["data-row-action"] === "toggle")[0].props.onClick();
+  assert.equal(calls.length, beforeToggle, "Desativar modelo ativo exige confirmação");
+  rowTree = render();
+  rowEl = collectNodes(rowTree, (n) => n.props?.["data-model-row"] === rowTarget)[0];
+  const confirmToggle = collectNodes(rowEl, (n) => n.props?.["data-row-confirm-accept"] === "toggle")[0];
+  assert.ok(confirmToggle);
+  confirmToggle.props.onClick();
+  assert.deepEqual(calls.at(-1), ["toggle", rowTarget]);
 });
 
 test("T162: higiene visual e tecnica em src/views/ModelsTab.tsx (sem riscado, sem CAIXA ALTA, sem monospace, 100% tokens)", () => {

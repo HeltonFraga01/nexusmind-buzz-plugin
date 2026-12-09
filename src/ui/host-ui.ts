@@ -40,6 +40,7 @@ export interface HostUIRegistry {
     date?: number | string | Date;
   }) => any;
   Button?: (props: Record<string, any>) => any;
+  IconButton?: (props: Record<string, any>) => any;
   InlineChip?: (props: Record<string, any>) => any;
   ShimmerText?: (props: Record<string, any>) => any;
   Tooltip?: (props: Record<string, any>) => any;

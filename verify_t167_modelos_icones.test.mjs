@@ -1,0 +1,232 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+import {
+  createModelsTabComponent,
+  MODELS_TAB_CSS,
+  resolveShortGroupLabel,
+  resolveBrandFromModelOrPlatform,
+  detectHostBrandIcons,
+  renderBrandIcon,
+  renderIconAction,
+  ICON_ACTION_CSS,
+  getModelGroups,
+  accountGroupsToMap,
+} from "./plugin.js";
+
+function createFakeReact() {
+  const states = [];
+  let cursor = 0;
+  return {
+    Fragment: Symbol.for("react.fragment"),
+    createElement(type, props, ...children) {
+      return {
+        type,
+        props: {
+          ...(props || {}),
+          children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false),
+        },
+      };
+    },
+    useState(initial) {
+      const idx = cursor++;
+      if (!(idx in states)) states[idx] = typeof initial === "function" ? initial() : initial;
+      const setState = (val) => {
+        states[idx] = typeof val === "function" ? val(states[idx]) : val;
+      };
+      return [states[idx], setState];
+    },
+    useMemo(fn) {
+      return fn();
+    },
+    useEffect() {},
+    useRef(val) {
+      return { current: val };
+    },
+    resetCursor() {
+      cursor = 0;
+    },
+  };
+}
+
+function collectNodes(node, predicate, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (predicate(node)) out.push(node);
+  for (const ch of node.props?.children || []) {
+    if (ch && typeof ch === "object") collectNodes(ch, predicate, out);
+  }
+  return out;
+}
+
+function collectText(node) {
+  if (node === null || node === undefined || node === false) return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(collectText).join(" ");
+  if (typeof node === "object" && node.props?.children) return collectText(node.props.children);
+  return "";
+}
+
+test("T167: mapeamento de marcas (OpenAI, Claude, Gemini, Grok, DeepSeek, GLM, Kimi, NVIDIA, MiniMax, Qwen, Mistral, Llama, Antigravity, fallback)", () => {
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "claude-sonnet-4-6" }), "claude");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "gpt-5.4" }), "openai");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "o3-mini" }), "openai");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "gemini-2.5-flash" }), "gemini");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "grok-4.5" }), "grok");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "deepseek-r1" }), "deepseek");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "glm-5" }), "glm");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "kimi-k2.5" }), "kimi");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "nvidia/nemotron-3-super" }), "nvidia");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "minimax-m2.5" }), "minimax");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "qwen3-coder" }), "qwen");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "mistral-large-2" }), "mistral");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "meta-llama/llama-4" }), "llama");
+  assert.equal(resolveBrandFromModelOrPlatform({ groupId: "nexusmind_antigravity" }), "antigravity");
+  assert.equal(resolveBrandFromModelOrPlatform({ model: "modelo-desconhecido-xyz" }), "unknown");
+});
+
+test("T167: probe de icones do host e renderBrandIcon usa componente do host ou SVG currentColor sem fundo", () => {
+  const React = createFakeReact();
+  const FakeHostClaude = (props) => React.createElement("host-claude", props);
+  const hostIcons = detectHostBrandIcons({ ui: { icons: { ClaudeLogoArtwork: FakeHostClaude } } });
+  assert.equal(hostIcons.claude, FakeHostClaude);
+
+  const hostNode = renderBrandIcon(React, { model: "claude-sonnet-4-6", hostIcons, size: 16 });
+  assert.equal(hostNode.props["data-host-icon"], "true");
+
+  const fallbackNode = renderBrandIcon(React, { model: "gemini-2.5-flash", hostIcons, size: 16 });
+  assert.equal(fallbackNode.props["data-host-icon"], "false");
+  assert.equal(fallbackNode.props["data-brand"], "gemini");
+});
+
+test("T167: IconAction usa host IconButton/Tooltip quando disponivel e fallback acessivel >= 28px", () => {
+  const React = createFakeReact();
+  let capturedHostProps = null;
+  const FakeIconButton = (p) => {
+    capturedHostProps = p;
+    return React.createElement("host-icon-btn", p);
+  };
+  const FakeTooltip = (p) => React.createElement("host-tooltip", p, ...(p.children || []));
+
+  const hostTree = renderIconAction(React, {
+    kind: "vip",
+    "aria-label": "Modo VIP para gpt-5.4",
+    title: "VIP",
+    active: true,
+    hostUI: { IconButton: FakeIconButton, Tooltip: FakeTooltip },
+    onClick: () => {},
+  });
+  assert.equal(hostTree.type, FakeTooltip);
+  const hostBtnNode = hostTree.props.children[0];
+  assert.equal(hostBtnNode.type, FakeIconButton);
+  capturedHostProps = hostBtnNode.props;
+  assert.equal(capturedHostProps.className, undefined, "Não deve passar className ao componente do host");
+  assert.equal(capturedHostProps.style, undefined, "Não deve passar style ao componente do host");
+  assert.equal(capturedHostProps.variant, "tint");
+
+  const fallbackTree = renderIconAction(React, {
+    kind: "test",
+    "aria-label": "Testar modelo gpt-5.4",
+    title: "Testar",
+    active: false,
+    onClick: () => {},
+  });
+  assert.equal(fallbackTree.type, "button");
+  assert.equal(fallbackTree.props["aria-label"], "Testar modelo gpt-5.4");
+  assert.match(ICON_ACTION_CSS, /width:\s*28px/);
+  assert.match(ICON_ACTION_CSS, /focus-visible/);
+});
+
+test("T167: ModelsTab renderiza seletor de grupo em linha unica com nomes curtos, sem menu '...' e com confirmacao em Block/Desativar", () => {
+  const React = createFakeReact();
+  const ModelsTab = createModelsTabComponent({ react: React });
+  const groups = [
+    { id: "nexusmind_openai", groupName: "Saldo OpenAI", platformKey: "openai", platformLabel: "OpenAI", enabled: true },
+    { id: "nexusmind_anthropic", groupName: "Saldo Claude", platformKey: "anthropic", platformLabel: "Anthropic", enabled: true },
+    { id: "nexusmind_antigravity", groupName: "Antigravity-Saldo", platformKey: "antigravity", platformLabel: "Antigravity", enabled: true },
+    { id: "nexusmind_gemini", groupName: "Gemini-Saldo", platformKey: "gemini", platformLabel: "Gemini", enabled: true },
+  ];
+  const groupsMap = accountGroupsToMap(groups);
+
+  assert.equal(resolveShortGroupLabel("nexusmind_openai", groupsMap), "OpenAI");
+  assert.equal(resolveShortGroupLabel("nexusmind_anthropic", groupsMap), "Claude");
+  assert.equal(resolveShortGroupLabel("nexusmind_antigravity", groupsMap), "Antigravity");
+  assert.equal(resolveShortGroupLabel("nexusmind_gemini", groupsMap), "Gemini");
+
+  const calls = [];
+  const props = {
+    models: [
+      { id: "claude-sonnet-4-6", primaryGroup: "nexusmind_anthropic", groups: ["nexusmind_anthropic"] },
+      { id: "gpt-5.4", primaryGroup: "nexusmind_openai", groups: ["nexusmind_openai"] },
+    ],
+    disabledModels: [],
+    activeGroups: groups,
+    activeGroupsMap: groupsMap,
+    getModelGroups,
+    modelTests: {},
+    modelQualifications: {},
+    qualityBench: {},
+    quarantines: {},
+    vipPolicy: { vipAgents: [], vipModels: [], blockedModels: [], autoModels: [] },
+    initialSpendByModel: {},
+    initialMonitorByModel: {},
+    initialAgentCountsByModel: {},
+    onToggleModel: (id) => calls.push(["toggle", id]),
+    onTestSingleModel: (id) => calls.push(["test", id]),
+    onQualifySingleModel: (id) => calls.push(["qualify", id]),
+    onSetModelAccessMode: (id, mode) => calls.push(["mode", id, mode]),
+    onEnableFilteredBulk: () => {},
+    onDisableFilteredBulk: () => {},
+    onDisableFreeBulk: () => {},
+    onBatchTestVisible: () => {},
+    onBatchQualifyVisible: () => {},
+    onQuickProtectVips: () => {},
+    onBatchDisableUnavailable: () => {},
+  };
+
+  React.resetCursor();
+  let tree = ModelsTab(props);
+
+  // Nenhum menu "..." nas linhas
+  assert.equal(collectNodes(tree, (n) => Boolean(n.props?.["data-row-menu-trigger"])).length, 0);
+  assert.equal(collectNodes(tree, (n) => Boolean(n.props?.["data-row-menu"])).length, 0);
+
+  // Logos presentes nas linhas e no seletor de grupo
+  const logos = collectNodes(tree, (n) => String(n.props?.className || "").includes("nm-brand-logo"));
+  assert.ok(logos.length >= 6);
+
+  // Nomes curtos no seletor de grupo (sem "Saldo")
+  const seg = collectNodes(tree, (n) => n.props?.["data-models-group-tabs"] === "true")[0];
+  const segText = collectText(seg);
+  assert.doesNotMatch(segText, /Saldo/i);
+  assert.match(segText, /OpenAI/);
+  assert.match(segText, /Claude/);
+  assert.match(segText, /Antigravity/);
+  assert.match(segText, /Gemini/);
+
+  // Bloquear exige confirmação antes de chamar onSetModelAccessMode
+  const blockBtn = collectNodes(
+    tree,
+    (n) => n.props?.["data-row-mode"] === "blocked" && n.props?.["data-model-id"] === "gpt-5.4"
+  )[0];
+  blockBtn.props.onClick();
+  assert.equal(calls.length, 0, "Bloquear não pode disparar sem confirmação");
+
+  React.resetCursor();
+  tree = ModelsTab(props);
+  const rowConfirmBox = collectNodes(tree, (n) => n.props?.["data-row-confirm"] === "gpt-5.4")[0];
+  const acceptBtn = collectNodes(rowConfirmBox, (n) => Boolean(n.props?.["data-row-confirm-accept"]))[0];
+  acceptBtn.props.onClick();
+  assert.deepEqual(calls.at(-1), ["mode", "gpt-5.4", "blocked"]);
+});
+
+test("T167: zero cores hex não-semânticas em brand-icons.ts, IconAction.tsx e ModelsTab.tsx e linha única no CSS", () => {
+  for (const rel of ["src/ui/brand-icons.ts", "src/ui/IconAction.tsx", "src/views/ModelsTab.tsx"]) {
+    const src = fs.readFileSync(path.resolve(rel), "utf8");
+    assert.doesNotMatch(src, /#[0-9a-fA-F]{3,8}\b/, `${rel} não deve conter hex literal`);
+  }
+  assert.match(MODELS_TAB_CSS, /flex-wrap:\s*nowrap/);
+  assert.match(MODELS_TAB_CSS, /overflow-x:\s*auto/);
+  assert.match(MODELS_TAB_CSS, /white-space:\s*nowrap/);
+});
