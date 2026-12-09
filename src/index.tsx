@@ -19,6 +19,27 @@ import { createModelRankingTabComponent } from "./components/ModelRankingTab";
 import { createNexusMindAgentsTabComponent } from "./components/NexusMindAgentsTab";
 import { createAutopilotFailoverTabComponent } from "./components/AutopilotFailoverTab";
 import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
+import { createQualityTabComponent } from "./views/QualityTab";
+import {
+  CHANNEL_MONITOR_DEFAULT_BASE_URL,
+  CHANNEL_MONITOR_CACHE_PREFIX,
+  CHANNEL_MONITOR_RANGES,
+  buildChannelMonitorQuery,
+  fetchChannelMonitorDimensions,
+  fetchChannelMonitorSnapshot,
+  fetchChannelMonitorModels,
+  fetchChannelMonitorMatrix,
+  fetchChannelMonitorErrors,
+  fetchChannelMonitorBundle,
+  rateToPercent,
+  formatAvailabilityPct,
+  formatErrorRatePct,
+  formatLatencyMs,
+  formatRelativeAge,
+  mergeModelsWithQualityBench,
+  formatMatrixChannelLabel,
+  buildChannelModelMatrixGrid,
+} from "./services/channel-monitor";
 import {
   getRouterHealth,
   getRouterMetrics,
@@ -112,6 +133,25 @@ export {
   executeAgentFailover,
   formatFailoverErrorDisplay,
   scanLiveAgentErrors,
+  createQualityTabComponent,
+  CHANNEL_MONITOR_DEFAULT_BASE_URL,
+  CHANNEL_MONITOR_CACHE_PREFIX,
+  CHANNEL_MONITOR_RANGES,
+  buildChannelMonitorQuery,
+  fetchChannelMonitorDimensions,
+  fetchChannelMonitorSnapshot,
+  fetchChannelMonitorModels,
+  fetchChannelMonitorMatrix,
+  fetchChannelMonitorErrors,
+  fetchChannelMonitorBundle,
+  rateToPercent,
+  formatAvailabilityPct,
+  formatErrorRatePct,
+  formatLatencyMs,
+  formatRelativeAge,
+  mergeModelsWithQualityBench,
+  formatMatrixChannelLabel,
+  buildChannelModelMatrixGrid,
 };
 
 export const GOOSE_MAX_MODELS_PER_GROUP = 40;
@@ -921,8 +961,8 @@ export function apply(ctx: Context) {
       >
     >({});
 
-    // Primary Workspace Section (Modelos | Ranking & Roteamento | Roteador Local | Autopiloto & VIP | Agentes Buzz)
-    const [activeSection, setActiveSection] = React.useState<"catalog" | "ranking" | "router" | "autopilot" | "agents">("catalog");
+    // Primary Workspace Section (Modelos | Ranking & Roteamento | Qualidade | Roteador Local | Autopiloto & VIP | Agentes Buzz)
+    const [activeSection, setActiveSection] = React.useState<"catalog" | "ranking" | "quality" | "router" | "autopilot" | "agents">("catalog");
     const [showGatewayDetails, setShowGatewayDetails] = React.useState<boolean>(false);
     const [vipPolicy, setVipPolicy] = React.useState<VipPolicyConfig>(() => loadVipPolicy());
     const [autopilotCfg, setAutopilotCfg] = React.useState<AutopilotConfig>(() => loadAutopilotConfig());
@@ -947,6 +987,10 @@ export function apply(ctx: Context) {
     );
     const AutopilotFailoverTab = React.useMemo(
       () => createAutopilotFailoverTabComponent(ctx, CANONICAL_GROUPS as any),
+      []
+    );
+    const QualityTab = React.useMemo(
+      () => createQualityTabComponent(ctx),
       []
     );
 
@@ -2551,6 +2595,7 @@ print("SYNC_SUCCESS")
                   [
                     { id: "catalog", label: "Modelos" },
                     { id: "ranking", label: "Ranking & Roteamento" },
+                    { id: "quality", label: "Qualidade" },
                     { id: "router", label: "Roteador Local" },
                     {
                       id: "autopilot",
@@ -2569,7 +2614,7 @@ print("SYNC_SUCCESS")
                         type: "button",
                         className: "nm-seg-btn",
                         "data-active": active ? "true" : "false",
-                        onClick: () => setActiveSection(tab.id as "catalog" | "ranking" | "router" | "autopilot" | "agents"),
+                        onClick: () => setActiveSection(tab.id as "catalog" | "ranking" | "quality" | "router" | "autopilot" | "agents"),
                       },
                       tab.label
                     );
@@ -2696,6 +2741,13 @@ print("SYNC_SUCCESS")
                   qualityBench,
                   onUpdateQualityBench: setQualityBench,
                   quarantines,
+                })
+              : activeSection === "quality"
+              ? h(QualityTab, {
+                  token: mcpToken !== "connected" ? mcpToken : "",
+                  loadToken: () => loadPersistedAccountToken(ctx),
+                  qualityBench,
+                  onNotify: setStatusMessage,
                 })
               : activeSection === "router"
               ? h(LocalRouterTab, {

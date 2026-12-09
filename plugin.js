@@ -2869,7 +2869,7 @@ function createModelRankingTabComponent(ctx, groups) {
             ),
             cpProviders.map((p) => {
               const pct = Math.max(0, Math.min(100, Number(p.healthPct || 0)));
-              const toneColor = pct >= 70 ? "var(--green-11, #3dd68c)" : pct >= 40 ? "var(--amber-11, #fbbf24)" : "var(--red-11, #f87171)";
+              const toneColor2 = pct >= 70 ? "var(--green-11, #3dd68c)" : pct >= 40 ? "var(--amber-11, #fbbf24)" : "var(--red-11, #f87171)";
               return h(
                 "div",
                 { key: p.provider, style: { display: "flex", flexDirection: "column", gap: "4px" } },
@@ -2882,7 +2882,7 @@ function createModelRankingTabComponent(ctx, groups) {
                 h(
                   "div",
                   { style: { height: "8px", borderRadius: "999px", backgroundColor: "rgba(255,255,255,0.07)", overflow: "hidden" } },
-                  h("div", { style: { width: `${Math.max(4, pct)}%`, height: "100%", borderRadius: "999px", backgroundColor: toneColor } })
+                  h("div", { style: { width: `${Math.max(4, pct)}%`, height: "100%", borderRadius: "999px", backgroundColor: toneColor2 } })
                 )
               );
             }),
@@ -6513,6 +6513,1284 @@ function createLocalRouterTabComponent(ctx) {
     );
   };
 }
+const CHANNEL_MONITOR_DEFAULT_BASE_URL = "https://nexusmind.digital/api/v1";
+const CHANNEL_MONITOR_CACHE_PREFIX = "nexusmind_channel_monitor_v2_cache:";
+const CHANNEL_MONITOR_RANGES = [
+  { value: "90m", label: "90 min" },
+  { value: "24h", label: "24 h" },
+  { value: "7d", label: "7 dias" },
+  { value: "30d", label: "30 dias" }
+];
+function buildChannelMonitorQuery(filter, groupBy) {
+  const params = new URLSearchParams();
+  if (filter == null ? void 0 : filter.range) {
+    params.set("range", filter.range);
+  }
+  if ((filter == null ? void 0 : filter.platforms) && filter.platforms.length > 0) {
+    const clean = filter.platforms.map((p) => p.trim()).filter(Boolean);
+    if (clean.length > 0) params.set("platform", clean.join(","));
+  }
+  if ((filter == null ? void 0 : filter.models) && filter.models.length > 0) {
+    const clean = filter.models.map((m) => m.trim()).filter(Boolean);
+    if (clean.length > 0) params.set("model", clean.join(","));
+  }
+  if ((filter == null ? void 0 : filter.group_ids) && filter.group_ids.length > 0) {
+    const clean = filter.group_ids.filter((id) => Number.isInteger(id) && id > 0);
+    if (clean.length > 0) params.set("group_id", clean.join(","));
+  }
+  if (groupBy) {
+    params.set("group_by", groupBy);
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+function readCache(cacheKey) {
+  var _a, _b;
+  try {
+    const raw = (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.getItem) == null ? void 0 : _b.call(_a, cacheKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && "data" in parsed && typeof parsed.fetched_at === "string") {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function writeCache(cacheKey, data, fetchedAt) {
+  var _a, _b;
+  try {
+    (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.setItem) == null ? void 0 : _b.call(
+      _a,
+      cacheKey,
+      JSON.stringify({ data, fetched_at: fetchedAt })
+    );
+  } catch {
+  }
+}
+function unwrapSub2ApiPayload(rawBody) {
+  if (!rawBody || !rawBody.trim()) {
+    return { ok: false, error: "Resposta vazia do gateway" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return { ok: false, error: "JSON inválido retornado pelo gateway" };
+  }
+  if (parsed && typeof parsed === "object" && "code" in parsed) {
+    if (parsed.code !== 0) {
+      const msg = parsed.message || parsed.reason || `Erro API (code=${parsed.code})`;
+      return { ok: false, error: String(msg) };
+    }
+    return { ok: true, data: parsed.data };
+  }
+  return { ok: true, data: parsed };
+}
+async function requestChannelMonitorEndpoint(ctx, token, endpoint, query, isEmpty, opts) {
+  var _a, _b;
+  const nowIso = ((opts == null ? void 0 : opts.now) ? opts.now() : /* @__PURE__ */ new Date()).toISOString();
+  const baseUrl = ((opts == null ? void 0 : opts.baseUrl) || CHANNEL_MONITOR_DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const url = `${baseUrl}/channel-monitor-v2/${endpoint}${query}`;
+  const useCache = (opts == null ? void 0 : opts.useCache) !== false;
+  const cacheKey = `${CHANNEL_MONITOR_CACHE_PREFIX}${endpoint}${query}`;
+  const fallbackStaleOrError = (errorMsg, httpStatus) => {
+    if (useCache) {
+      const cached = readCache(cacheKey);
+      if (cached && cached.data !== null && cached.data !== void 0) {
+        return {
+          status: "stale",
+          data: cached.data,
+          fetched_at: cached.fetched_at,
+          http_status: httpStatus,
+          error: errorMsg,
+          source: "cache"
+        };
+      }
+    }
+    return {
+      status: "error",
+      data: null,
+      fetched_at: nowIso,
+      http_status: httpStatus,
+      error: errorMsg,
+      source: "none"
+    };
+  };
+  const cleanToken = String(token || "").trim();
+  if (!cleanToken) {
+    return fallbackStaleOrError("Token de autenticação ausente");
+  }
+  const hostRequest = (_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request;
+  if (typeof hostRequest !== "function") {
+    return fallbackStaleOrError("ctx.host.request indisponível neste runtime");
+  }
+  try {
+    const res = await hostRequest({
+      url,
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        Accept: "application/json",
+        "User-Agent": "BuzzDesktop/NexusMindQualityV2"
+      },
+      timeoutMs: (opts == null ? void 0 : opts.timeoutMs) ?? 12e3
+    });
+    const httpStatus = Number((res == null ? void 0 : res.status) || 0);
+    const bodyText = typeof (res == null ? void 0 : res.body) === "string" ? res.body : "";
+    if (httpStatus < 200 || httpStatus >= 300) {
+      let apiMsg = `HTTP ${httpStatus || "ERR"}`;
+      try {
+        const errJson = bodyText ? JSON.parse(bodyText) : null;
+        const detail = (errJson == null ? void 0 : errJson.message) || ((_b = errJson == null ? void 0 : errJson.error) == null ? void 0 : _b.message) || (errJson == null ? void 0 : errJson.reason);
+        if (detail) apiMsg = `HTTP ${httpStatus}: ${String(detail)}`;
+      } catch {
+      }
+      return fallbackStaleOrError(apiMsg, httpStatus || void 0);
+    }
+    const unwrapped = unwrapSub2ApiPayload(bodyText);
+    if (!unwrapped.ok) {
+      return fallbackStaleOrError(unwrapped.error, httpStatus);
+    }
+    const payload = unwrapped.data;
+    if (payload === null || payload === void 0 || isEmpty(payload)) {
+      return {
+        status: "empty",
+        data: payload ?? null,
+        fetched_at: nowIso,
+        http_status: httpStatus,
+        source: "channel-monitor-v2"
+      };
+    }
+    if (useCache) {
+      writeCache(cacheKey, payload, nowIso);
+    }
+    return {
+      status: "live",
+      data: payload,
+      fetched_at: nowIso,
+      http_status: httpStatus,
+      source: "channel-monitor-v2"
+    };
+  } catch (err) {
+    const msg = (err == null ? void 0 : err.message) ? String(err.message) : String(err || "Falha de rede");
+    return fallbackStaleOrError(msg);
+  }
+}
+function isSnapshotEmpty(s) {
+  var _a, _b, _c, _d, _e, _f;
+  if (!s || typeof s !== "object") return true;
+  const hasTrend = Array.isArray(s.trend) && s.trend.length > 0;
+  const m = s.metrics;
+  const hasRates = typeof (m == null ? void 0 : m.success_rate) === "number" && (m.success_rate > 0 || typeof m.error_rate === "number" && m.error_rate > 0);
+  const hasLatency = ((_a = m == null ? void 0 : m.ttft) == null ? void 0 : _a.p50_ms) !== null && ((_b = m == null ? void 0 : m.ttft) == null ? void 0 : _b.p50_ms) !== void 0 || ((_c = m == null ? void 0 : m.duration) == null ? void 0 : _c.p50_ms) !== null && ((_d = m == null ? void 0 : m.duration) == null ? void 0 : _d.p50_ms) !== void 0;
+  const hasHealthScore = ((_e = s.health) == null ? void 0 : _e.score) !== null && ((_f = s.health) == null ? void 0 : _f.score) !== void 0;
+  return !hasTrend && !hasRates && !hasLatency && !hasHealthScore;
+}
+async function fetchChannelMonitorDimensions(ctx, token, filter, opts) {
+  const query = buildChannelMonitorQuery(filter);
+  return requestChannelMonitorEndpoint(
+    ctx,
+    token,
+    "dimensions",
+    query,
+    (d) => (!Array.isArray(d == null ? void 0 : d.platforms) || d.platforms.length === 0) && (!Array.isArray(d == null ? void 0 : d.groups) || d.groups.length === 0) && (!Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0),
+    opts
+  );
+}
+async function fetchChannelMonitorSnapshot(ctx, token, filter, opts) {
+  const query = buildChannelMonitorQuery(filter);
+  return requestChannelMonitorEndpoint(
+    ctx,
+    token,
+    "snapshot",
+    query,
+    isSnapshotEmpty,
+    opts
+  );
+}
+async function fetchChannelMonitorModels(ctx, token, filter, opts) {
+  const query = buildChannelMonitorQuery(filter);
+  return requestChannelMonitorEndpoint(
+    ctx,
+    token,
+    "models",
+    query,
+    (list) => !Array.isArray(list == null ? void 0 : list.items) || list.items.length === 0,
+    opts
+  );
+}
+async function fetchChannelMonitorMatrix(ctx, token, filter, groupBy = "platform_model", opts) {
+  const query = buildChannelMonitorQuery(filter, groupBy);
+  return requestChannelMonitorEndpoint(
+    ctx,
+    token,
+    "matrix",
+    query,
+    (m) => !Array.isArray(m == null ? void 0 : m.items) || m.items.length === 0,
+    opts
+  );
+}
+async function fetchChannelMonitorErrors(ctx, token, filter, opts) {
+  const query = buildChannelMonitorQuery(filter);
+  return requestChannelMonitorEndpoint(
+    ctx,
+    token,
+    "errors",
+    query,
+    (list) => !Array.isArray(list == null ? void 0 : list.items) || list.items.length === 0,
+    opts
+  );
+}
+async function fetchChannelMonitorBundle(ctx, token, filter, groupBy = "platform_model", opts) {
+  const [dimensions, snapshot, models, matrix, errors] = await Promise.all([
+    fetchChannelMonitorDimensions(ctx, token, filter, opts),
+    fetchChannelMonitorSnapshot(ctx, token, filter, opts),
+    fetchChannelMonitorModels(ctx, token, filter, opts),
+    fetchChannelMonitorMatrix(ctx, token, filter, groupBy, opts),
+    fetchChannelMonitorErrors(ctx, token, filter, opts)
+  ]);
+  return { dimensions, snapshot, models, matrix, errors };
+}
+function rateToPercent(rate) {
+  if (typeof rate !== "number" || !Number.isFinite(rate)) return null;
+  const pct = rate <= 1 && rate >= 0 ? rate * 100 : rate;
+  return Math.max(0, Math.min(100, pct));
+}
+function formatAvailabilityPct(successRate) {
+  const pct = rateToPercent(successRate);
+  if (pct === null) return "—";
+  return `${pct.toFixed(1)}%`;
+}
+function formatErrorRatePct(errorRate) {
+  const pct = rateToPercent(errorRate);
+  if (pct === null) return "—";
+  return `${pct.toFixed(2)}%`;
+}
+function formatLatencyMs(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return "—";
+  if (ms >= 1e3) return `${(ms / 1e3).toFixed(2)}s`;
+  return `${Math.round(ms)}ms`;
+}
+function formatRelativeAge(isoTimestamp, nowMs = Date.now()) {
+  if (!isoTimestamp) return "—";
+  const parsed = Date.parse(isoTimestamp);
+  if (!Number.isFinite(parsed)) return "—";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
+  if (diffSec < 10) return "agora";
+  if (diffSec < 60) return `há ${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin}min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `há ${diffHours}h`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `há ${diffDays}d`;
+}
+function mergeModelsWithQualityBench(monitorRows, qualityBench) {
+  var _a, _b, _c, _d, _e, _f;
+  const benchMap = qualityBench || {};
+  const benchByLower = /* @__PURE__ */ new Map();
+  for (const [k, v] of Object.entries(benchMap)) {
+    if (v && v.model) {
+      benchByLower.set(k.toLowerCase(), v);
+      benchByLower.set(v.model.toLowerCase(), v);
+    }
+  }
+  const matchedBenchModels = /* @__PURE__ */ new Set();
+  const rows = [];
+  for (const row of monitorRows || []) {
+    if (!(row == null ? void 0 : row.model)) continue;
+    const exactBench = benchMap[row.model] || benchByLower.get(row.model.toLowerCase()) || null;
+    if (exactBench == null ? void 0 : exactBench.model) {
+      matchedBenchModels.add(exactBench.model.toLowerCase());
+    }
+    const m = row.metrics;
+    const hasRates = typeof (m == null ? void 0 : m.success_rate) === "number" && (m.success_rate > 0 || typeof m.error_rate === "number" && m.error_rate > 0 || m.request_count > 0);
+    rows.push({
+      key: `${row.platform || "unknown"}::${row.model}`,
+      platform: row.platform || "—",
+      model: row.model,
+      availabilityPct: hasRates ? rateToPercent(m.success_rate) : null,
+      errorRatePct: hasRates ? rateToPercent(m.error_rate) : null,
+      ttftP50Ms: typeof ((_a = m == null ? void 0 : m.ttft) == null ? void 0 : _a.p50_ms) === "number" ? m.ttft.p50_ms : null,
+      ttftP95Ms: typeof ((_b = m == null ? void 0 : m.ttft) == null ? void 0 : _b.p95_ms) === "number" ? m.ttft.p95_ms : null,
+      durationP50Ms: typeof ((_c = m == null ? void 0 : m.duration) == null ? void 0 : _c.p50_ms) === "number" ? m.duration.p50_ms : null,
+      durationP95Ms: typeof ((_d = m == null ? void 0 : m.duration) == null ? void 0 : _d.p95_ms) === "number" ? m.duration.p95_ms : null,
+      healthBand: ((_e = row.health) == null ? void 0 : _e.overall) || "unknown",
+      healthScore: typeof ((_f = row.health) == null ? void 0 : _f.score) === "number" ? row.health.score : null,
+      hasGatewayData: true,
+      bench: exactBench
+    });
+  }
+  for (const bench of Object.values(benchMap)) {
+    if (!(bench == null ? void 0 : bench.model)) continue;
+    if (matchedBenchModels.has(bench.model.toLowerCase())) continue;
+    rows.push({
+      key: `bench::${bench.model}`,
+      platform: bench.group ? bench.group.replace(/^nexusmind_/, "") : "local",
+      model: bench.model,
+      availabilityPct: null,
+      errorRatePct: null,
+      ttftP50Ms: null,
+      ttftP95Ms: null,
+      durationP50Ms: null,
+      durationP95Ms: null,
+      healthBand: "unknown",
+      healthScore: null,
+      hasGatewayData: false,
+      bench
+    });
+  }
+  return rows;
+}
+function formatMatrixChannelLabel(row) {
+  const platform = row.platform || "unknown";
+  if (row.group_name) return `${platform} · ${row.group_name}`;
+  if (row.group_id) return `${platform} #${row.group_id}`;
+  return platform;
+}
+function buildChannelModelMatrixGrid(matrix) {
+  const channelSet = /* @__PURE__ */ new Set();
+  const modelSet = /* @__PURE__ */ new Set();
+  const cells = {};
+  for (const item of (matrix == null ? void 0 : matrix.items) || []) {
+    const channel = formatMatrixChannelLabel(item);
+    const model = item.model || "(todos)";
+    channelSet.add(channel);
+    modelSet.add(model);
+    if (!cells[channel]) cells[channel] = {};
+    cells[channel][model] = item;
+  }
+  return {
+    channels: Array.from(channelSet).sort((a, b) => a.localeCompare(b)),
+    models: Array.from(modelSet).sort((a, b) => a.localeCompare(b)),
+    cells
+  };
+}
+const SEMANTIC_COLORS = {
+  ok: "#22c55e",
+  warn: "#f59e0b",
+  error: "#ef4444"
+};
+function healthToTone(band) {
+  const b = String(band || "").toLowerCase();
+  if (b === "healthy" || b === "ok") return "ok";
+  if (b === "warning" || b === "degraded") return "warn";
+  if (b === "critical" || b === "error") return "error";
+  return "neutral";
+}
+function healthLabelPt(band) {
+  const b = String(band || "").toLowerCase();
+  if (b === "healthy" || b === "ok") return "Saudável";
+  if (b === "warning" || b === "degraded") return "Alerta";
+  if (b === "critical" || b === "error") return "Crítico";
+  return "Sem amostra";
+}
+function statusToTone(status) {
+  if (status === "live") return "ok";
+  if (status === "stale") return "warn";
+  if (status === "error") return "error";
+  return "neutral";
+}
+function statusLabelPt(status) {
+  if (status === "live") return "Ao vivo";
+  if (status === "stale") return "Desatualizado";
+  if (status === "error") return "Erro";
+  return "Sem dados";
+}
+function toneColor(tone) {
+  if (tone === "ok") return SEMANTIC_COLORS.ok;
+  if (tone === "warn") return SEMANTIC_COLORS.warn;
+  if (tone === "error") return SEMANTIC_COLORS.error;
+  return "var(--text-secondary)";
+}
+const BASE_CARD_STYLE = {
+  backgroundColor: "var(--bg-panel)",
+  border: "1px solid var(--border-primary)",
+  borderRadius: "16px",
+  padding: "12px 14px",
+  fontFamily: "inherit"
+};
+const TABULAR_STYLE = {
+  fontVariantNumeric: "tabular-nums",
+  fontFamily: "inherit"
+};
+function resolveAggregateStatus(bundle) {
+  if (!bundle) return { status: "empty", fetched_at: null };
+  const primary = [
+    bundle.models,
+    bundle.snapshot,
+    bundle.matrix,
+    bundle.errors
+  ];
+  const liveItem = primary.find((s) => s.status === "live");
+  if (liveItem) {
+    return { status: "live", fetched_at: liveItem.fetched_at, http_status: liveItem.http_status };
+  }
+  const staleItem = primary.find((s) => s.status === "stale");
+  if (staleItem) {
+    return {
+      status: "stale",
+      fetched_at: staleItem.fetched_at,
+      error: staleItem.error,
+      http_status: staleItem.http_status
+    };
+  }
+  const errItem = primary.find((s) => s.status === "error");
+  if (errItem) {
+    return {
+      status: "error",
+      fetched_at: errItem.fetched_at,
+      error: errItem.error,
+      http_status: errItem.http_status
+    };
+  }
+  return { status: "empty", fetched_at: bundle.models.fetched_at || bundle.snapshot.fetched_at };
+}
+function createQualityTabComponent(ctx) {
+  const React = ctx.react;
+  const h = React.createElement;
+  function SemanticBadge(props) {
+    const color = toneColor(props.tone);
+    return h(
+      "span",
+      {
+        title: props.title,
+        style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "5px",
+          padding: "2px 8px",
+          borderRadius: "999px",
+          fontSize: "11px",
+          fontWeight: 600,
+          lineHeight: "16px",
+          color,
+          backgroundColor: "var(--affordance-subtle)",
+          border: `1px solid ${props.tone === "neutral" ? "var(--border-primary)" : color}`,
+          whiteSpace: "nowrap",
+          ...TABULAR_STYLE
+        }
+      },
+      h("span", {
+        style: {
+          width: "6px",
+          height: "6px",
+          borderRadius: "50%",
+          backgroundColor: color,
+          flexShrink: 0
+        }
+      }),
+      props.label
+    );
+  }
+  function QualityStatusBar(props) {
+    const { aggStatus } = props;
+    const tone = statusToTone(aggStatus.status);
+    return h(
+      "div",
+      {
+        "data-quality-status-bar": "true",
+        className: "ui-card",
+        style: {
+          ...BASE_CARD_STYLE,
+          display: "flex",
+          flexDirection: "column",
+          gap: "10px"
+        }
+      },
+      h(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "10px"
+          }
+        },
+        h(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          h(
+            "span",
+            { style: { fontSize: "14px", fontWeight: 600, color: "var(--text-primary)" } },
+            "Qualidade do Gateway"
+          ),
+          h(SemanticBadge, {
+            tone,
+            label: statusLabelPt(aggStatus.status),
+            title: aggStatus.error || "Fonte: /api/v1/channel-monitor-v2"
+          }),
+          h(
+            "span",
+            {
+              style: {
+                fontSize: "11px",
+                color: "var(--text-secondary)",
+                ...TABULAR_STYLE
+              }
+            },
+            aggStatus.fetched_at ? `channel-monitor-v2 · ${formatRelativeAge(aggStatus.fetched_at)}` : "channel-monitor-v2"
+          )
+        ),
+        h(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
+          h(
+            "div",
+            {
+              role: "group",
+              "aria-label": "Período",
+              style: {
+                display: "inline-flex",
+                backgroundColor: "var(--surface-inset)",
+                border: "1px solid var(--border-primary)",
+                borderRadius: "8px",
+                padding: "2px",
+                gap: "2px"
+              }
+            },
+            CHANNEL_MONITOR_RANGES.map((opt) => {
+              const active = props.range === opt.value;
+              return h(
+                "button",
+                {
+                  key: opt.value,
+                  type: "button",
+                  "data-range": opt.value,
+                  "data-active": active ? "true" : "false",
+                  onClick: () => props.onChangeRange(opt.value),
+                  style: {
+                    fontFamily: "inherit",
+                    fontSize: "11px",
+                    fontWeight: active ? 600 : 500,
+                    padding: "4px 8px",
+                    borderRadius: "6px",
+                    border: "none",
+                    cursor: "pointer",
+                    backgroundColor: active ? "var(--affordance-selected)" : "transparent",
+                    color: active ? "var(--text-primary)" : "var(--text-secondary)"
+                  }
+                },
+                opt.label
+              );
+            })
+          ),
+          props.platforms.length > 0 && h(
+            "select",
+            {
+              "aria-label": "Filtrar plataforma",
+              value: props.platform,
+              onChange: (e) => props.onChangePlatform(String(e.target.value)),
+              style: {
+                fontFamily: "inherit",
+                fontSize: "11px",
+                padding: "5px 8px",
+                borderRadius: "8px",
+                backgroundColor: "var(--surface-inset)",
+                color: "var(--text-primary)",
+                border: "1px solid var(--border-primary)"
+              }
+            },
+            h("option", { value: "all" }, "Todas plataformas"),
+            props.platforms.map(
+              (p) => h("option", { key: p.value, value: p.value }, p.label || p.value)
+            )
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: props.loading,
+              onClick: props.onRefresh,
+              style: {
+                fontFamily: "inherit",
+                fontSize: "11px",
+                fontWeight: 500,
+                padding: "5px 10px",
+                borderRadius: "8px",
+                border: "1px solid var(--border-primary)",
+                backgroundColor: "var(--affordance-subtle)",
+                color: "var(--text-primary)",
+                cursor: props.loading ? "not-allowed" : "pointer"
+              }
+            },
+            props.loading ? "Atualizando..." : "Atualizar"
+          )
+        )
+      ),
+      aggStatus.error && h(
+        "div",
+        {
+          "data-quality-error-banner": "true",
+          style: {
+            fontSize: "11.5px",
+            color: aggStatus.status === "stale" ? SEMANTIC_COLORS.warn : SEMANTIC_COLORS.error,
+            backgroundColor: "var(--surface-inset)",
+            border: `1px solid ${aggStatus.status === "stale" ? SEMANTIC_COLORS.warn : SEMANTIC_COLORS.error}`,
+            borderRadius: "8px",
+            padding: "7px 10px"
+          }
+        },
+        aggStatus.status === "stale" ? `Exibindo último snapshot em cache (${formatRelativeAge(aggStatus.fetched_at)}) — falha ao atualizar: ${aggStatus.error}` : `Não foi possível carregar channel-monitor-v2: ${aggStatus.error}`
+      )
+    );
+  }
+  function QualityKpiStrip(props) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+    const snap = (_a = props.snapshot) == null ? void 0 : _a.data;
+    const m = snap == null ? void 0 : snap.metrics;
+    const hlt = snap == null ? void 0 : snap.health;
+    const hasRates = Boolean(m) && typeof (m == null ? void 0 : m.success_rate) === "number" && (m.success_rate > 0 || typeof m.error_rate === "number" && m.error_rate > 0 || m.request_count > 0);
+    const tiles = [
+      {
+        label: "DISPONIBILIDADE",
+        value: hasRates ? formatAvailabilityPct(m == null ? void 0 : m.success_rate) : "—",
+        sub: hasRates ? `Erro: ${formatErrorRatePct(m == null ? void 0 : m.error_rate)}` : "Sem amostras no período",
+        tone: healthToTone(hlt == null ? void 0 : hlt.error_rate)
+      },
+      {
+        label: "TTFT P50 / P95",
+        value: m ? `${formatLatencyMs((_b = m.ttft) == null ? void 0 : _b.p50_ms)} / ${formatLatencyMs((_c = m.ttft) == null ? void 0 : _c.p95_ms)}` : "—",
+        sub: ((_d = m == null ? void 0 : m.ttft) == null ? void 0 : _d.avg_ms) !== null && ((_e = m == null ? void 0 : m.ttft) == null ? void 0 : _e.avg_ms) !== void 0 ? `Média: ${formatLatencyMs(m.ttft.avg_ms)}` : "Primeiro token",
+        tone: healthToTone(hlt == null ? void 0 : hlt.ttft)
+      },
+      {
+        label: "DURAÇÃO P50 / P95",
+        value: m ? `${formatLatencyMs((_f = m.duration) == null ? void 0 : _f.p50_ms)} / ${formatLatencyMs((_g = m.duration) == null ? void 0 : _g.p95_ms)}` : "—",
+        sub: ((_h = m == null ? void 0 : m.duration) == null ? void 0 : _h.avg_ms) !== null && ((_i = m == null ? void 0 : m.duration) == null ? void 0 : _i.avg_ms) !== void 0 ? `Média: ${formatLatencyMs(m.duration.avg_ms)}` : "Resposta completa"
+      },
+      {
+        label: "SAÚDE GERAL",
+        value: typeof (hlt == null ? void 0 : hlt.score) === "number" ? `${Math.round(hlt.score)}/100` : healthLabelPt(hlt == null ? void 0 : hlt.overall),
+        sub: (snap == null ? void 0 : snap.coverage) ? `Lag agregação: ${snap.coverage.aggregation_lag_seconds}s` : "channel-monitor-v2",
+        tone: healthToTone(hlt == null ? void 0 : hlt.overall)
+      }
+    ];
+    return h(
+      "div",
+      {
+        "data-quality-kpi-strip": "true",
+        style: {
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+          gap: "12px"
+        }
+      },
+      tiles.map(
+        (t) => h(
+          "div",
+          {
+            key: t.label,
+            className: "ui-card",
+            style: {
+              ...BASE_CARD_STYLE,
+              borderLeft: t.tone && t.tone !== "neutral" ? `3px solid ${toneColor(t.tone)}` : "1px solid var(--border-primary)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "4px"
+            }
+          },
+          h(
+            "span",
+            {
+              style: {
+                fontSize: "10.5px",
+                fontWeight: 600,
+                letterSpacing: "0.04em",
+                color: "var(--text-secondary)"
+              }
+            },
+            t.label
+          ),
+          h(
+            "div",
+            {
+              style: {
+                fontSize: "17px",
+                fontWeight: 700,
+                color: "var(--text-primary)",
+                ...TABULAR_STYLE
+              }
+            },
+            t.value
+          ),
+          h(
+            "span",
+            {
+              style: {
+                fontSize: "11px",
+                color: "var(--text-secondary)",
+                ...TABULAR_STYLE
+              }
+            },
+            t.sub
+          )
+        )
+      )
+    );
+  }
+  function QualityModelsTable(props) {
+    var _a;
+    return h(
+      "div",
+      {
+        "data-quality-models-table": "true",
+        className: "ui-card",
+        style: {
+          ...BASE_CARD_STYLE,
+          display: "flex",
+          flexDirection: "column",
+          gap: "10px"
+        }
+      },
+      h(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px"
+          }
+        },
+        h(
+          "span",
+          { style: { fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" } },
+          `Modelos (${props.rows.length})`
+        ),
+        h(
+          "span",
+          { style: { fontSize: "11px", color: "var(--text-secondary)" } },
+          "Gateway (disponibilidade & latência real) + Benchmark local (Tool-calling)"
+        )
+      ),
+      props.rows.length === 0 ? h(
+        "div",
+        { style: { fontSize: "12px", color: "var(--text-secondary)", padding: "12px 0" } },
+        ((_a = props.modelsState) == null ? void 0 : _a.status) === "error" ? "Sem dados de modelos do gateway e nenhum benchmark local salvo." : "Nenhum modelo medido no período selecionado."
+      ) : h(
+        "div",
+        { style: { overflowX: "auto" } },
+        h(
+          "table",
+          {
+            style: {
+              width: "100%",
+              borderCollapse: "collapse",
+              fontSize: "12px",
+              ...TABULAR_STYLE
+            }
+          },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              {
+                style: {
+                  textAlign: "left",
+                  color: "var(--text-secondary)",
+                  borderBottom: "1px solid var(--border-primary)"
+                }
+              },
+              [
+                "Modelo",
+                "Canal",
+                "Disponibilidade",
+                "TTFT p50 / p95",
+                "Duração p50 / p95",
+                "Erros",
+                "Tool-calling"
+              ].map(
+                (col) => h(
+                  "th",
+                  {
+                    key: col,
+                    style: {
+                      padding: "7px 8px",
+                      fontWeight: 600,
+                      fontSize: "11px",
+                      whiteSpace: "nowrap"
+                    }
+                  },
+                  col
+                )
+              )
+            )
+          ),
+          h(
+            "tbody",
+            null,
+            props.rows.map((row) => {
+              const tone = healthToTone(row.healthBand);
+              const bench = row.bench;
+              const benchTone = !bench ? "neutral" : bench.toolCallOk && bench.online ? "ok" : bench.online ? "warn" : "error";
+              const benchLabel = !bench ? "Sem bench" : bench.toolCallOk ? `OK · ${bench.qualityScore}/100` : `Falha · ${bench.qualityScore}/100`;
+              return h(
+                "tr",
+                {
+                  key: row.key,
+                  style: {
+                    borderBottom: "1px solid var(--border-primary)"
+                  }
+                },
+                h(
+                  "td",
+                  {
+                    style: {
+                      padding: "8px",
+                      fontWeight: 500,
+                      color: "var(--text-primary)",
+                      whiteSpace: "nowrap"
+                    }
+                  },
+                  row.model
+                ),
+                h(
+                  "td",
+                  {
+                    style: {
+                      padding: "8px",
+                      color: "var(--text-secondary)",
+                      whiteSpace: "nowrap"
+                    }
+                  },
+                  row.platform
+                ),
+                h(
+                  "td",
+                  { style: { padding: "8px", whiteSpace: "nowrap" } },
+                  h(
+                    "div",
+                    { style: { display: "inline-flex", alignItems: "center", gap: "6px" } },
+                    h(
+                      "span",
+                      { style: { fontWeight: 600, color: "var(--text-primary)" } },
+                      row.availabilityPct !== null ? `${row.availabilityPct.toFixed(1)}%` : "—"
+                    ),
+                    row.hasGatewayData && h(SemanticBadge, {
+                      tone,
+                      label: row.healthScore !== null ? `${Math.round(row.healthScore)}` : healthLabelPt(row.healthBand)
+                    })
+                  )
+                ),
+                h(
+                  "td",
+                  { style: { padding: "8px", color: "var(--text-primary)", whiteSpace: "nowrap" } },
+                  `${formatLatencyMs(row.ttftP50Ms)} / ${formatLatencyMs(row.ttftP95Ms)}`
+                ),
+                h(
+                  "td",
+                  { style: { padding: "8px", color: "var(--text-secondary)", whiteSpace: "nowrap" } },
+                  `${formatLatencyMs(row.durationP50Ms)} / ${formatLatencyMs(row.durationP95Ms)}`
+                ),
+                h(
+                  "td",
+                  {
+                    style: {
+                      padding: "8px",
+                      color: row.errorRatePct !== null && row.errorRatePct >= 5 ? SEMANTIC_COLORS.error : row.errorRatePct !== null && row.errorRatePct > 0 ? SEMANTIC_COLORS.warn : "var(--text-secondary)",
+                      whiteSpace: "nowrap"
+                    }
+                  },
+                  row.errorRatePct !== null ? `${row.errorRatePct.toFixed(2)}%` : "—"
+                ),
+                h(
+                  "td",
+                  { style: { padding: "8px", whiteSpace: "nowrap" } },
+                  h(SemanticBadge, {
+                    tone: benchTone,
+                    label: benchLabel,
+                    title: bench ? `${bench.errorMsg || "Tool-calling verificado"} (${formatRelativeAge(bench.testedAt)})` : "Execute o benchmark local na aba Ranking ou Autopiloto"
+                  })
+                )
+              );
+            })
+          )
+        )
+      )
+    );
+  }
+  function QualityMatrixGrid(props) {
+    var _a;
+    const grid = buildChannelModelMatrixGrid((_a = props.matrixState) == null ? void 0 : _a.data);
+    return h(
+      "div",
+      {
+        "data-quality-matrix": "true",
+        className: "ui-card",
+        style: {
+          ...BASE_CARD_STYLE,
+          display: "flex",
+          flexDirection: "column",
+          gap: "10px"
+        }
+      },
+      h(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px"
+          }
+        },
+        h(
+          "span",
+          { style: { fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" } },
+          "Matriz Canal × Modelo"
+        ),
+        h(
+          "div",
+          { style: { display: "inline-flex", gap: "4px" } },
+          [
+            { id: "platform_model", label: "Plataforma × Modelo" },
+            { id: "platform_group_model", label: "Canal/Grupo × Modelo" }
+          ].map((opt) => {
+            const active = props.groupBy === opt.id;
+            return h(
+              "button",
+              {
+                key: opt.id,
+                type: "button",
+                onClick: () => props.onChangeGroupBy(opt.id),
+                style: {
+                  fontFamily: "inherit",
+                  fontSize: "11px",
+                  fontWeight: active ? 600 : 500,
+                  padding: "4px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--border-primary)",
+                  backgroundColor: active ? "var(--affordance-selected)" : "transparent",
+                  color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                  cursor: "pointer"
+                }
+              },
+              opt.label
+            );
+          })
+        )
+      ),
+      grid.channels.length === 0 || grid.models.length === 0 ? h(
+        "div",
+        { style: { fontSize: "12px", color: "var(--text-secondary)", padding: "10px 0" } },
+        "Sem combinações canal × modelo registradas neste período."
+      ) : h(
+        "div",
+        { style: { overflowX: "auto" } },
+        h(
+          "table",
+          {
+            style: {
+              width: "100%",
+              borderCollapse: "separate",
+              borderSpacing: "4px",
+              fontSize: "11.5px",
+              ...TABULAR_STYLE
+            }
+          },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              h(
+                "th",
+                {
+                  style: {
+                    textAlign: "left",
+                    padding: "6px 8px",
+                    color: "var(--text-secondary)",
+                    fontWeight: 600
+                  }
+                },
+                "Canal"
+              ),
+              grid.models.map(
+                (mod) => h(
+                  "th",
+                  {
+                    key: mod,
+                    style: {
+                      textAlign: "center",
+                      padding: "6px 8px",
+                      color: "var(--text-secondary)",
+                      fontWeight: 600,
+                      whiteSpace: "nowrap"
+                    }
+                  },
+                  mod
+                )
+              )
+            )
+          ),
+          h(
+            "tbody",
+            null,
+            grid.channels.map(
+              (ch) => h(
+                "tr",
+                { key: ch },
+                h(
+                  "td",
+                  {
+                    style: {
+                      padding: "6px 8px",
+                      fontWeight: 600,
+                      color: "var(--text-primary)",
+                      whiteSpace: "nowrap"
+                    }
+                  },
+                  ch
+                ),
+                grid.models.map((mod) => {
+                  var _a2, _b, _c, _d, _e, _f, _g, _h;
+                  const cell = (_a2 = grid.cells[ch]) == null ? void 0 : _a2[mod];
+                  if (!cell) {
+                    return h(
+                      "td",
+                      {
+                        key: `${ch}::${mod}`,
+                        style: {
+                          textAlign: "center",
+                          padding: "6px 8px",
+                          borderRadius: "8px",
+                          backgroundColor: "var(--surface-inset)",
+                          color: "var(--text-secondary)"
+                        }
+                      },
+                      "—"
+                    );
+                  }
+                  const tone = healthToTone((_b = cell.health) == null ? void 0 : _b.overall);
+                  const borderCol = tone === "neutral" ? "var(--border-primary)" : toneColor(tone);
+                  return h(
+                    "td",
+                    {
+                      key: `${ch}::${mod}`,
+                      title: `${ch} / ${mod} — Saúde: ${healthLabelPt((_c = cell.health) == null ? void 0 : _c.overall)}`,
+                      style: {
+                        textAlign: "center",
+                        padding: "6px 8px",
+                        borderRadius: "8px",
+                        backgroundColor: "var(--surface-inset)",
+                        border: `1px solid ${borderCol}`,
+                        whiteSpace: "nowrap"
+                      }
+                    },
+                    h(
+                      "div",
+                      { style: { fontWeight: 600, color: "var(--text-primary)" } },
+                      formatAvailabilityPct((_d = cell.metrics) == null ? void 0 : _d.success_rate)
+                    ),
+                    h(
+                      "div",
+                      { style: { fontSize: "10.5px", color: "var(--text-secondary)" } },
+                      `p50 ${formatLatencyMs(((_f = (_e = cell.metrics) == null ? void 0 : _e.ttft) == null ? void 0 : _f.p50_ms) ?? ((_h = (_g = cell.metrics) == null ? void 0 : _g.duration) == null ? void 0 : _h.p50_ms))}`
+                    )
+                  );
+                })
+              )
+            )
+          )
+        )
+      )
+    );
+  }
+  function QualityErrorsList(props) {
+    var _a, _b;
+    const items = ((_b = (_a = props.errorsState) == null ? void 0 : _a.data) == null ? void 0 : _b.items) || [];
+    return h(
+      "div",
+      {
+        "data-quality-errors": "true",
+        className: "ui-card",
+        style: {
+          ...BASE_CARD_STYLE,
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px"
+        }
+      },
+      h(
+        "div",
+        {
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "6px"
+          }
+        },
+        h(
+          "span",
+          { style: { fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" } },
+          `Erros Recentes (${items.length})`
+        ),
+        h(
+          "span",
+          { style: { fontSize: "11px", color: "var(--text-secondary)" } },
+          "Taxonomia channel-monitor-v2"
+        )
+      ),
+      items.length === 0 ? h(
+        "div",
+        { style: { fontSize: "12px", color: "var(--text-secondary)", padding: "8px 0" } },
+        "Nenhum erro registrado no período."
+      ) : h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+        items.map(
+          (errRow) => h(
+            "div",
+            {
+              key: errRow.category,
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "8px",
+                padding: "7px 10px",
+                borderRadius: "8px",
+                backgroundColor: "var(--surface-inset)",
+                border: "1px solid var(--border-primary)",
+                opacity: errRow.ignored ? 0.65 : 1,
+                ...TABULAR_STYLE
+              }
+            },
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+              h(
+                "span",
+                { style: { fontSize: "12px", fontWeight: 600, color: "var(--text-primary)" } },
+                errRow.category
+              ),
+              errRow.ignored && h(SemanticBadge, { tone: "neutral", label: "Ignorado no score" }),
+              errRow.details && errRow.details.length > 0 && h(
+                "span",
+                { style: { fontSize: "11px", color: "var(--text-secondary)" } },
+                errRow.details.slice(0, 2).map(
+                  (d) => [d.platform, d.model, d.status_code ? `HTTP ${d.status_code}` : null].filter(Boolean).join(" · ")
+                ).filter(Boolean).join(" | ")
+              )
+            ),
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", gap: "8px" } },
+              errRow.count > 0 && h(
+                "span",
+                { style: { fontSize: "11px", color: "var(--text-secondary)" } },
+                `${errRow.count}×`
+              ),
+              h(
+                "span",
+                {
+                  style: {
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: errRow.ignored ? "var(--text-secondary)" : SEMANTIC_COLORS.error
+                  }
+                },
+                formatErrorRatePct(errRow.rate)
+              )
+            )
+          )
+        )
+      )
+    );
+  }
+  return function QualityTab(props) {
+    const [range, setRange] = React.useState("24h");
+    const [platform, setPlatform] = React.useState("all");
+    const [groupBy, setGroupBy] = React.useState("platform_model");
+    const [loading, setLoading] = React.useState(false);
+    const [bundle, setBundle] = React.useState(
+      () => props.initialBundle ?? null
+    );
+    const refresh = React.useCallback(async () => {
+      if (props.initialBundle && !props.token && !props.loadToken) return;
+      setLoading(true);
+      try {
+        let tok = String(props.token || "").trim();
+        if (!tok && typeof props.loadToken === "function") {
+          tok = String(await props.loadToken() || "").trim();
+        }
+        const filter = {
+          range,
+          ...platform !== "all" ? { platforms: [platform] } : {}
+        };
+        const res = await fetchChannelMonitorBundle(ctx, tok, filter, groupBy);
+        setBundle(res);
+      } finally {
+        setLoading(false);
+      }
+    }, [range, platform, groupBy, props.token]);
+    React.useEffect(() => {
+      if (props.initialBundle) return;
+      void refresh();
+    }, [refresh, props.initialBundle]);
+    const platforms = React.useMemo(() => {
+      var _a, _b, _c, _d;
+      const fromDims = ((_b = (_a = bundle == null ? void 0 : bundle.dimensions) == null ? void 0 : _a.data) == null ? void 0 : _b.platforms) || [];
+      if (fromDims.length > 0) {
+        return fromDims.map((p) => ({ value: p.value, label: p.label || p.value }));
+      }
+      const fromModels = Array.from(
+        new Set((((_d = (_c = bundle == null ? void 0 : bundle.models) == null ? void 0 : _c.data) == null ? void 0 : _d.items) || []).map((m) => m.platform).filter(Boolean))
+      );
+      return fromModels.map((p) => ({ value: p, label: p }));
+    }, [bundle]);
+    const mergedRows = React.useMemo(
+      () => {
+        var _a, _b;
+        return mergeModelsWithQualityBench((_b = (_a = bundle == null ? void 0 : bundle.models) == null ? void 0 : _a.data) == null ? void 0 : _b.items, props.qualityBench);
+      },
+      [bundle, props.qualityBench]
+    );
+    const aggStatus = React.useMemo(() => resolveAggregateStatus(bundle), [bundle]);
+    return h(
+      "div",
+      {
+        "data-quality-tab": "true",
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          gap: "12px",
+          fontFamily: "inherit"
+        }
+      },
+      h(QualityStatusBar, {
+        range,
+        onChangeRange: setRange,
+        platform,
+        platforms,
+        onChangePlatform: setPlatform,
+        loading,
+        onRefresh: () => void refresh(),
+        aggStatus
+      }),
+      h(QualityKpiStrip, { snapshot: (bundle == null ? void 0 : bundle.snapshot) ?? null }),
+      h(QualityModelsTable, { rows: mergedRows, modelsState: (bundle == null ? void 0 : bundle.models) ?? null }),
+      h(QualityMatrixGrid, {
+        matrixState: (bundle == null ? void 0 : bundle.matrix) ?? null,
+        groupBy,
+        onChangeGroupBy: setGroupBy
+      }),
+      h(QualityErrorsList, { errorsState: (bundle == null ? void 0 : bundle.errors) ?? null })
+    );
+  };
+}
 const NEXUSMIND_THEME_CSS = `
 [data-nexusmind-root="true"] {
   --nm-bg: var(--bg-app, var(--surface-base, #101010));
@@ -7652,6 +8930,10 @@ function apply(ctx) {
     );
     const AutopilotFailoverTab = React.useMemo(
       () => createAutopilotFailoverTabComponent(ctx, CANONICAL_GROUPS),
+      []
+    );
+    const QualityTab = React.useMemo(
+      () => createQualityTabComponent(ctx),
       []
     );
     React.useEffect(() => {
@@ -9109,6 +10391,7 @@ print("SYNC_SUCCESS")
               [
                 { id: "catalog", label: "Modelos" },
                 { id: "ranking", label: "Ranking & Roteamento" },
+                { id: "quality", label: "Qualidade" },
                 { id: "router", label: "Roteador Local" },
                 {
                   id: "autopilot",
@@ -9235,6 +10518,11 @@ print("SYNC_SUCCESS")
           qualityBench,
           onUpdateQualityBench: setQualityBench,
           quarantines
+        }) : activeSection === "quality" ? h(QualityTab, {
+          token: mcpToken !== "connected" ? mcpToken : "",
+          loadToken: () => loadPersistedAccountToken(ctx),
+          qualityBench,
+          onNotify: setStatusMessage
         }) : activeSection === "router" ? h(LocalRouterTab, {
           models,
           onNotify: setStatusMessage
@@ -10946,6 +12234,9 @@ export {
   ANTHROPIC_ONLY_CLAUDE,
   ANTIGRAVITY_ONLY_CLAUDE,
   CANONICAL_GROUPS,
+  CHANNEL_MONITOR_CACHE_PREFIX,
+  CHANNEL_MONITOR_DEFAULT_BASE_URL,
+  CHANNEL_MONITOR_RANGES,
   DECISION_CONTEXT_MAX_CHARS,
   GOOSE_MAX_MODELS_PER_GROUP,
   GOOSE_SECRETS_MERGE_PY,
@@ -10959,13 +12250,27 @@ export {
   applyBestModelToAgent,
   applyQuickVipPreset,
   applyVipLaddersToControlPlane,
+  buildChannelModelMatrixGrid,
+  buildChannelMonitorQuery,
   buildModelRankingSnapshot,
   classifyGatewayError,
   createNexusMindDecisionProvider,
+  createQualityTabComponent,
   executeAgentFailover,
   extractHttpStatusFromText,
   extractVipLaddersFromControlPlane,
+  fetchChannelMonitorBundle,
+  fetchChannelMonitorDimensions,
+  fetchChannelMonitorErrors,
+  fetchChannelMonitorMatrix,
+  fetchChannelMonitorModels,
+  fetchChannelMonitorSnapshot,
+  formatAvailabilityPct,
+  formatErrorRatePct,
   formatFailoverErrorDisplay,
+  formatLatencyMs,
+  formatMatrixChannelLabel,
+  formatRelativeAge,
   formatTelemetryErrorCause,
   getModelAccessMode,
   getModelGroups,
@@ -10978,10 +12283,12 @@ export {
   loadQuarantines,
   loadVipLaddersFromControlPlane,
   loadVipPolicy,
+  mergeModelsWithQualityBench,
   parseVipLadderInput,
   persistModelRankingSnapshot,
   pickFailoverCandidate,
   quarantineModel,
+  rateToPercent,
   readPrivateSessionFile,
   releaseQuarantine,
   resolveGroupKey,
