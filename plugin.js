@@ -2555,11 +2555,856 @@ async function runBatchQualityBench(ctx, candidates, onProgress) {
   await saveQualityBench(ctx, next);
   return next;
 }
+const HOST_ICON_CANDIDATE_KEYS = [
+  { brand: "claude", keys: ["ClaudeLogoArtwork", "ClaudeLogoIcon", "ClaudeIcon", "claude"] },
+  { brand: "openai", keys: ["CodexLogoArtwork", "OpenAILogoArtwork", "OpenAILogoIcon", "openai", "codex"] },
+  { brand: "grok", keys: ["GrokLogoIcon", "GrokLogoArtwork", "GrokIcon", "grok"] },
+  { brand: "deepseek", keys: ["DeepSeekLogoIcon", "DeepSeekLogoArtwork", "DeepSeekIcon", "deepseek"] },
+  { brand: "glm", keys: ["ZaiLogoIcon", "ZaiLogoArtwork", "ZaiIcon", "glm", "zai"] },
+  { brand: "kimi", keys: ["KimiLogoIcon", "KimiLogoArtwork", "KimiIcon", "kimi"] },
+  { brand: "goose", keys: ["GooseLogoIcon", "GooseLogoArtwork", "goose"] },
+  { brand: "pi", keys: ["PiLogoIcon", "PiLogoArtwork", "pi"] },
+  { brand: "hermes", keys: ["HermesLogoArtwork", "HermesLogoIcon", "hermes"] },
+  { brand: "builderlab", keys: ["BuilderlabLogoIcon", "BuilderlabLogoArtwork", "builderlab"] }
+];
+let _loggedHostIconProbe = false;
+function safeGet(obj, key) {
+  if (!obj || typeof obj !== "object" && typeof obj !== "function") return void 0;
+  try {
+    return obj[key];
+  } catch {
+    return void 0;
+  }
+}
+function detectHostBrandIcons(ctxOrUi) {
+  var _a, _b;
+  const registry = { foundNames: [] };
+  if (!ctxOrUi || typeof ctxOrUi !== "object") return registry;
+  const sources = [];
+  try {
+    const reflectedIcons = typeof ((_a = ctxOrUi.reflect) == null ? void 0 : _a.get) === "function" ? ctxOrUi.reflect.get("icons") : null;
+    if (reflectedIcons && typeof reflectedIcons === "object") sources.push(reflectedIcons);
+  } catch {
+  }
+  try {
+    const reflectedUi = typeof ((_b = ctxOrUi.reflect) == null ? void 0 : _b.get) === "function" ? ctxOrUi.reflect.get("ui") : null;
+    if (reflectedUi && typeof reflectedUi === "object") {
+      sources.push(reflectedUi);
+      const reflectedUiIcons = safeGet(reflectedUi, "icons");
+      if (reflectedUiIcons && typeof reflectedUiIcons === "object") sources.push(reflectedUiIcons);
+    }
+  } catch {
+  }
+  const ui = safeGet(ctxOrUi, "ui");
+  if (ui && typeof ui === "object") {
+    sources.push(ui);
+    const uiIcons = safeGet(ui, "icons");
+    if (uiIcons && typeof uiIcons === "object") sources.push(uiIcons);
+  }
+  const icons = safeGet(ctxOrUi, "icons");
+  if (icons && typeof icons === "object") sources.push(icons);
+  if (!ui && !safeGet(ctxOrUi, "reflect") && !icons) {
+    sources.push(ctxOrUi);
+  }
+  for (const { brand, keys } of HOST_ICON_CANDIDATE_KEYS) {
+    for (const src of sources) {
+      let matched = false;
+      for (const k of keys) {
+        const comp = safeGet(src, k);
+        if (typeof comp === "function") {
+          registry[brand] = comp;
+          if (!registry.foundNames.includes(k)) registry.foundNames.push(k);
+          matched = true;
+          break;
+        }
+      }
+      if (matched) break;
+    }
+  }
+  if (!_loggedHostIconProbe && sources.length > 0) {
+    _loggedHostIconProbe = true;
+    try {
+      console.info(
+        "[NEXUSMIND] Probe de ícones do host:",
+        registry.foundNames.length > 0 ? registry.foundNames.join(", ") : "nenhum logo exposto; usando artworks oficiais locais"
+      );
+    } catch {
+    }
+  }
+  return registry;
+}
+function resolveBrandFromModelOrPlatform(input) {
+  const model = String(input.model || "").trim().toLowerCase();
+  const platform = String(input.platform || "").trim().toLowerCase();
+  const groupId = String(input.groupId || "").trim().toLowerCase();
+  const groupLabel = String(input.groupLabel || "").trim().toLowerCase();
+  if (model) {
+    if (model.includes("claude") || model.startsWith("anthropic/")) return "claude";
+    if (model.startsWith("gpt-") || model.includes("/gpt-") || /^o[134]($|[-_])/.test(model) || model.includes("codex") || model.startsWith("openai/") || model.includes("chatgpt")) {
+      return "openai";
+    }
+    if (model.includes("gemma")) return "google";
+    if (model.includes("gemini") || model.includes("imagen")) return "gemini";
+    if (model.startsWith("google/")) return "google";
+    if (model.includes("antigravity")) return "antigravity";
+    if (model.includes("grok") || model.startsWith("xai/") || model.startsWith("x-ai/")) {
+      return "grok";
+    }
+    if (model.includes("nemotron") || model.startsWith("nvidia/") || model.includes("nvidia-")) {
+      return "nvidia";
+    }
+    if (model.includes("deepseek")) return "deepseek";
+    if (model.includes("glm") || model.includes("zhipu") || model.startsWith("zai/") || model.startsWith("z-ai/")) {
+      return "glm";
+    }
+    if (model.includes("kimi") || model.includes("moonshot")) return "kimi";
+    if (model.includes("qwen") || model.includes("qwq")) return "qwen";
+    if (model.includes("minimax")) return "minimax";
+    if (model.includes("mistral") || model.includes("mixtral") || model.includes("codestral") || model.includes("magistral") || model.includes("pixtral")) {
+      return "mistral";
+    }
+    if (model.includes("llama") || model.startsWith("meta-llama/") || model.startsWith("meta/")) {
+      return "llama";
+    }
+  }
+  const hint = `${platform} ${groupId} ${groupLabel}`.trim();
+  if (hint.includes("anthropic") || hint.includes("claude")) return "claude";
+  if (hint.includes("openai") || hint.includes("codex")) return "openai";
+  if (hint.includes("gemini") || hint.includes("google")) return "gemini";
+  if (hint.includes("grok") || hint.includes("xai")) return "grok";
+  if (hint.includes("deepseek")) return "deepseek";
+  if (hint.includes("glm") || hint.includes("zai") || hint.includes("zhipu")) return "glm";
+  if (hint.includes("kimi") || hint.includes("moonshot")) return "kimi";
+  if (hint.includes("nvidia") || hint.includes("nemotron")) return "nvidia";
+  if (hint.includes("minimax")) return "minimax";
+  if (hint.includes("qwen")) return "qwen";
+  if (hint.includes("mistral")) return "mistral";
+  if (hint.includes("llama") || hint.includes("meta")) return "llama";
+  if (hint.includes("antigravity")) return "antigravity";
+  if (hint.includes("goose")) return "goose";
+  if (hint === "pi" || hint.includes("pi-")) return "pi";
+  return "unknown";
+}
+const BRAND_DISPLAY_NAMES = Object.freeze({
+  claude: "Claude",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  google: "Google",
+  grok: "Grok",
+  deepseek: "DeepSeek",
+  glm: "GLM",
+  kimi: "Kimi",
+  nvidia: "NVIDIA",
+  minimax: "MiniMax",
+  qwen: "Qwen",
+  mistral: "Mistral",
+  llama: "Meta",
+  antigravity: "Antigravity",
+  goose: "Goose",
+  pi: "Pi",
+  unknown: "Modelo"
+});
+const BRAND_MONOGRAM_CHAR = Object.freeze({
+  claude: "C",
+  openai: "O",
+  gemini: "G",
+  google: "G",
+  grok: "X",
+  deepseek: "D",
+  glm: "Z",
+  kimi: "K",
+  nvidia: "N",
+  minimax: "M",
+  qwen: "Q",
+  mistral: "M",
+  llama: "M",
+  antigravity: "A",
+  goose: "G",
+  pi: "P",
+  unknown: "•"
+});
+const H = String.fromCharCode(35);
+const CLAUDE_PNG_DATA_URI = "data:image/png;base64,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";
+const KIMI_PNG_DATA_URI = "data:image/png;base64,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";
+const OFFICIAL_ARTWORK = {
+  // ClaudeLogoArtwork — reused unchanged from block/buzz-app (claude.png)
+  claude: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 32 32",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("image", { href: CLAUDE_PNG_DATA_URI, width: 32, height: 32 })
+  ),
+  // CodexLogoArtwork — OpenAI Blossom mark (block/buzz-app, OpenAI Brand Kit)
+  openai: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      viewBox: "176 176 364 364",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" })
+  ),
+  // DeepSeekLogoArtwork — MIT © DeepSeek, Wikimedia Commons (block/buzz-app)
+  deepseek: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 30 30",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { fill: `${H}4D6BFE`, d: "M27.501 8.46875C27.249 8.3457 27.1406 8.58008 26.9932 8.69922C26.9434 8.73828 26.9004 8.78906 26.8584 8.83398C26.4902 9.22852 26.0605 9.48633 25.5 9.45508C24.6787 9.41016 23.9785 9.66797 23.3594 10.2969C23.2275 9.52148 22.79 9.05859 22.125 8.76172C21.7764 8.60742 21.4238 8.45312 21.1807 8.11719C21.0098 7.87891 20.9639 7.61328 20.8779 7.35156C20.8242 7.19336 20.7695 7.03125 20.5879 7.00391C20.3906 6.97266 20.3135 7.13867 20.2363 7.27734C19.9258 7.84375 19.8066 8.46875 19.8174 9.10156C19.8447 10.5234 20.4453 11.6562 21.6367 12.4629C21.7725 12.5547 21.8076 12.6484 21.7646 12.7832C21.6836 13.0605 21.5869 13.3301 21.501 13.6074C21.4473 13.7852 21.3662 13.8242 21.1768 13.7461C20.5225 13.4727 19.957 13.0684 19.458 12.5781C18.6104 11.7578 17.8438 10.8516 16.8877 10.1426C16.6631 9.97656 16.4395 9.82227 16.207 9.67578C15.2314 8.72656 16.335 7.94727 16.5898 7.85547C16.8574 7.75977 16.6826 7.42773 15.8193 7.43164C14.957 7.43555 14.167 7.72461 13.1611 8.10938C13.0137 8.16797 12.8594 8.21094 12.7002 8.24414C11.7871 8.07227 10.8389 8.0332 9.84766 8.14453C7.98242 8.35352 6.49219 9.23633 5.39648 10.7441C4.08105 12.5547 3.77148 14.6133 4.15039 16.7617C4.54883 19.0234 5.70215 20.8984 7.47559 22.3633C9.31348 23.8809 11.4307 24.625 13.8457 24.4824C15.3125 24.3984 16.9463 24.2012 18.7881 22.6406C19.2529 22.8711 19.7402 22.9629 20.5498 23.0332C21.1729 23.0918 21.7725 23.002 22.2373 22.9062C22.9648 22.752 22.9141 22.0781 22.6514 21.9531C20.5186 20.959 20.9863 21.3633 20.5605 21.0371C21.6445 19.752 23.2783 18.418 23.917 14.0977C23.9668 13.7539 23.9238 13.5391 23.917 13.2598C23.9131 13.0918 23.9512 13.0254 24.1445 13.0059C24.6787 12.9453 25.1973 12.7988 25.6738 12.5352C27.0557 11.7793 27.6123 10.5391 27.7441 9.05078C27.7637 8.82422 27.7402 8.58789 27.501 8.46875ZM15.46 21.8613C13.3926 20.2344 12.3906 19.6992 11.9766 19.7227C11.5898 19.7441 11.6592 20.1875 11.7441 20.4766C11.833 20.7617 11.9492 20.959 12.1123 21.209C12.2246 21.375 12.3018 21.623 12 21.8066C11.334 22.2207 10.1768 21.668 10.1221 21.6406C8.77539 20.8477 7.64941 19.7988 6.85547 18.3652C6.08984 16.9844 5.64453 15.5039 5.57129 13.9238C5.55176 13.541 5.66406 13.4062 6.04297 13.3379C6.54199 13.2461 7.05762 13.2266 7.55664 13.2988C9.66602 13.6074 11.4619 14.5527 12.9668 16.0469C13.8262 16.9004 14.4766 17.918 15.1465 18.9121C15.8584 19.9688 16.625 20.9746 17.6006 21.7988C17.9443 22.0879 18.2197 22.3086 18.4824 22.4707C17.6895 22.5586 16.3652 22.5781 15.46 21.8613ZM16.4502 15.4805C16.4502 15.3105 16.5859 15.1758 16.7568 15.1758C16.7949 15.1758 16.8301 15.1836 16.8613 15.1953C16.9033 15.2109 16.9424 15.2344 16.9727 15.2695C17.0273 15.3223 17.0586 15.4004 17.0586 15.4805C17.0586 15.6504 16.9229 15.7852 16.7529 15.7852C16.582 15.7852 16.4502 15.6504 16.4502 15.4805ZM19.5273 17.0625C19.3301 17.1426 19.1328 17.2129 18.9434 17.2207C18.6494 17.2344 18.3281 17.1152 18.1533 16.9688C17.8828 16.7422 17.6895 16.6152 17.6074 16.2168C17.5732 16.0469 17.5928 15.7852 17.623 15.6348C17.6934 15.3105 17.6152 15.1035 17.3877 14.9141C17.2012 14.7598 16.9658 14.7188 16.7061 14.7188C16.6094 14.7188 16.5205 14.6758 16.4541 14.6406C16.3457 14.5859 16.2568 14.4512 16.3418 14.2852C16.3691 14.2324 16.501 14.1016 16.5322 14.0781C16.8838 13.877 17.29 13.9434 17.666 14.0938C18.0146 14.2363 18.2773 14.498 18.6562 14.8672C19.0439 15.3145 19.1133 15.4395 19.334 15.7734C19.5078 16.0371 19.667 16.3066 19.7754 16.6152C19.8408 16.8066 19.7559 16.9648 19.5273 17.0625Z" })
+  ),
+  // GrokLogoArtwork — Public Domain, Wikimedia Commons (block/buzz-app)
+  grok: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 34 34",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { fill: "currentColor", d: "M13.2371 21.0407L24.3186 12.8506C24.8619 12.4491 25.6384 12.6057 25.8973 13.2294C27.2597 16.5185 26.651 20.4712 23.9403 23.1851C21.2297 25.8989 17.4581 26.4941 14.0108 25.1386L10.2449 26.8843C15.6463 30.5806 22.2053 29.6665 26.304 25.5601C29.5551 22.3051 30.562 17.8683 29.6205 13.8673L29.629 13.8758C28.2637 7.99809 29.9647 5.64871 33.449 0.844576C33.5314 0.730667 33.6139 0.616757 33.6964 0.5L29.1113 5.09055V5.07631L13.2343 21.0436" }),
+    h("path", { fill: "currentColor", d: "M10.9503 23.0313C7.07343 19.3235 7.74185 13.5853 11.0498 10.2763C13.4959 7.82722 17.5036 6.82767 21.0021 8.2971L24.7595 6.55998C24.0826 6.07017 23.215 5.54334 22.2195 5.17313C17.7198 3.31926 12.3326 4.24192 8.67479 7.90126C5.15635 11.4239 4.0499 16.8403 5.94992 21.4622C7.36924 24.9165 5.04257 27.3598 2.69884 29.826C1.86829 30.7002 1.0349 31.5745 0.36364 32.5L10.9474 23.0341" })
+  ),
+  // ZaiLogoArtwork — Public Domain, Z.ai official favicon (block/buzz-app)
+  glm: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 30 30",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", {
+      fill: `${H}2D2D2D`,
+      stroke: `${H}FFF`,
+      strokeWidth: "0.6317",
+      strokeMiterlimit: "10",
+      d: "M24.51,28.51H5.49c-2.21,0-4-1.79-4-4V5.49c0-2.21,1.79-4,4-4h19.03c2.21,0,4,1.79,4,4v19.03   C28.51,26.72,26.72,28.51,24.51,28.51z"
+    }),
+    h("path", { fill: `${H}FFF`, d: "M15.47,7.1l-1.3,1.85c-0.2,0.29-0.54,0.47-0.9,0.47h-7.1V7.09C6.16,7.1,15.47,7.1,15.47,7.1z" }),
+    h("polygon", { fill: `${H}FFF`, points: "24.3,7.1 13.14,22.91 5.7,22.91 16.86,7.1" }),
+    h("path", { fill: `${H}FFF`, d: "M14.53,22.91l1.31-1.86c0.2-0.29,0.54-0.47,0.9-0.47h7.09v2.33H14.53z" })
+  ),
+  // KimiLogoArtwork — Moonshot Kimi official favicon (block/buzz-app, kimi.png)
+  kimi: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 48 48",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("image", { href: KIMI_PNG_DATA_URI, width: 48, height: 48 })
+  ),
+  // GooseLogoArtwork — Apache-2.0 © Block, Inc. (block/buzz-app)
+  goose: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      viewBox: "0 0 45 45",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M43.2098 39.2492L39.8118 36.4522C37.9646 34.9318 36.3923 33.1051 35.1631 31.0529C33.4647 28.2172 31.1178 25.8243 28.3164 24.071L26.9482 23.2744C26.4794 22.9485 26.1525 22.4405 26.106 21.8675C26.0762 21.4981 26.1647 21.1678 26.3712 20.8771C27.0837 19.873 30.9617 15.6995 31.6365 15.1411C32.5056 14.4228 33.4739 13.8253 34.3724 13.1412C34.5001 13.0438 34.6283 12.9469 34.7545 12.8481C34.7589 12.8437 34.7653 12.8403 34.7692 12.8363C35.0574 12.6088 35.3295 12.3671 35.5458 12.0803C36.5993 10.8604 36.5783 9.82938 36.5783 9.82938C36.5783 9.82938 36.5793 9.8284 36.5798 9.82791C36.4677 9.5534 36.0645 8.69902 35.2449 8.29825C35.9696 8.28406 36.7872 8.55564 37.1582 8.91873C37.6039 8.21947 37.8922 7.76585 38.3404 7.00347C38.4471 6.82241 38.5038 6.48771 38.2998 6.30029C38.2998 6.30029 38.2988 6.30029 38.2978 6.30029C38.2978 6.30029 38.2978 6.29931 38.2978 6.29833C38.2939 6.29442 38.289 6.29148 38.2851 6.28757C38.2812 6.28365 38.2787 6.27925 38.2743 6.27485C38.2743 6.27485 38.2734 6.27485 38.2724 6.27485C38.2724 6.27485 38.2724 6.27387 38.2724 6.27289C38.2641 6.26457 38.2548 6.25821 38.246 6.25038C38.2406 6.245 38.2362 6.23864 38.2313 6.23276C38.2254 6.22787 38.219 6.22347 38.2137 6.21808C38.2053 6.20977 38.2 6.19949 38.1911 6.19166C38.1911 6.19166 38.1897 6.19117 38.1892 6.19166C38.1892 6.19166 38.1892 6.19068 38.1892 6.1897C38.1853 6.18579 38.1804 6.18285 38.1765 6.17894C38.1726 6.17502 38.1696 6.17013 38.1657 6.16621C38.1657 6.16621 38.1642 6.16572 38.1637 6.16621C38.1637 6.16621 38.1637 6.16524 38.1637 6.16426C37.9763 5.9602 37.6416 6.01697 37.4606 6.12364C36.4692 6.70693 35.5047 7.33475 34.6351 7.88525C34.6351 7.88525 33.6046 7.86372 32.3842 8.91775C32.097 9.13452 31.8552 9.4066 31.6282 9.69433C31.6238 9.69873 31.6199 9.7046 31.6164 9.70901C31.5171 9.83476 31.4202 9.96297 31.3233 10.0912C30.6387 10.9901 30.0417 11.958 29.3234 12.8271C28.7656 13.5023 24.5915 17.3798 23.5874 18.0923C23.2967 18.2988 22.9669 18.3879 22.597 18.3575C22.0245 18.3115 21.5161 17.9842 21.1902 17.5154L20.3935 16.1472C18.6402 13.3448 16.2474 10.9989 13.4117 9.30041C11.3594 8.0712 9.5332 6.49847 8.01234 4.65172L5.2153 1.25377C5.0773 1.08642 4.81306 1.11382 4.71422 1.30662C4.39615 1.92612 3.78888 3.23411 3.32353 4.99327C3.31227 5.03487 3.32206 5.07891 3.34946 5.11218C3.92786 5.81095 5.26717 7.35089 6.8624 8.65351C6.97348 8.74403 6.88246 8.92313 6.74447 8.88496C5.36846 8.51013 4.03062 7.90825 3.02944 7.39542C2.94772 7.35383 2.84887 7.4057 2.83713 7.49672C2.68152 8.74354 2.64139 10.1127 2.80581 11.5562C2.8107 11.6032 2.84055 11.6438 2.8841 11.6629C4.02572 12.1596 5.85143 12.8804 7.76816 13.3389C7.90713 13.3722 7.90273 13.5723 7.76229 13.5992C6.26982 13.8801 4.70688 13.9427 3.43656 13.9261C3.3475 13.9251 3.28193 14.0093 3.30591 14.0949C3.56085 14.9958 3.90632 15.9118 4.3619 16.8342C4.55029 17.2487 4.75532 17.6553 4.97504 18.0532C5.01271 18.1212 5.08562 18.1618 5.16343 18.1584C6.21207 18.107 7.47946 17.9964 8.75369 17.7713C8.97095 17.7331 9.08741 18.0189 8.90391 18.1417C8.03877 18.7201 7.11588 19.2183 6.25758 19.6283C6.14259 19.6836 6.1054 19.8304 6.18125 19.9327C6.69114 20.6236 7.25191 21.2774 7.86114 21.8866C7.86114 21.8866 10.8608 24.9763 10.9425 25.2185C12.6928 23.4261 15.5701 21.4394 18.7474 19.7047C14.4921 23.1672 12.1198 25.7235 10.9258 27.1758L10.0935 28.3439C9.66091 28.9507 9.2856 29.5951 8.97193 30.2709C7.92231 32.5292 6.19201 37.0966 6.19201 37.0966C6.0594 37.4543 6.16755 37.8072 6.39753 38.0371C6.40292 38.0425 6.4083 38.0479 6.41417 38.0528C6.41955 38.0582 6.42445 38.0641 6.42983 38.0694C6.66031 38.2999 7.01263 38.4076 7.37033 38.275C7.37033 38.275 11.9368 36.5447 14.1961 35.495C14.8719 35.1814 15.5168 34.8056 16.1231 34.3735L17.4095 33.457C18.0907 32.9715 19.0234 33.0489 19.615 33.6405L22.5804 36.6058C23.1896 37.2151 23.8433 37.7758 24.5343 38.2857C24.637 38.3611 24.7833 38.3244 24.8386 38.2094C25.2492 37.3516 25.7473 36.4277 26.3252 35.5631C26.4481 35.3796 26.7343 35.4965 26.6957 35.7133C26.4701 36.988 26.3605 38.2554 26.3086 39.3035C26.3047 39.3809 26.3458 39.4543 26.4138 39.4919C26.8112 39.7121 27.2178 39.9172 27.6327 40.1051C28.5551 40.5606 29.4717 40.9066 30.3721 41.1611C30.4577 41.185 30.5419 41.1195 30.5409 41.0304C30.5237 39.7596 30.5864 38.1967 30.8677 36.7047C30.8942 36.5638 31.0943 36.5593 31.1281 36.6988C31.5861 38.616 32.3069 40.4417 32.8041 41.5829C32.8231 41.6264 32.8633 41.6558 32.9107 41.6612C34.3543 41.8256 35.7234 41.7855 36.9703 41.6298C37.0618 41.6186 37.1136 41.5197 37.0715 41.4375C36.5587 40.4364 35.9568 39.0975 35.582 37.7225C35.5443 37.584 35.7229 37.4935 35.8135 37.6046C37.1161 39.1998 38.656 40.5391 39.3548 41.1175C39.3881 41.1449 39.4326 41.1542 39.4737 41.1434C41.2333 40.6786 42.5413 40.0713 43.1604 39.7528C43.3532 39.6539 43.3806 39.3897 43.2132 39.2517L43.2098 39.2492Z" })
+  ),
+  // PiLogoArtwork — MIT © 2026 Earendil Inc. (block/buzz-app)
+  pi: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 800 800",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("rect", { width: 800, height: 800, rx: 120, fill: `${H}09090b` }),
+    h("path", { fill: `${H}fff`, fillRule: "evenodd", d: "M165.29 165.29 H517.36 V400 H400 V517.36 H282.65 V634.72 H165.29 Z M282.65 282.65 V400 H400 V282.65 Z" }),
+    h("path", { fill: `${H}fff`, d: "M517.36 400 H634.72 V634.72 H517.36 Z" })
+  ),
+  // Gemini — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, gemini.svg)
+  gemini: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      fillRule: "evenodd",
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" })
+  ),
+  // Google — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, google-color.svg)
+  google: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { fill: `${H}4285F4`, d: "M23 12.245c0-.905-.075-1.565-.236-2.25h-10.54v4.083h6.186c-.124 1.014-.797 2.542-2.294 3.569l-.021.136 3.332 2.53.23.022C21.779 18.417 23 15.593 23 12.245z" }),
+    h("path", { fill: `${H}34A853`, d: "M12.225 23c3.03 0 5.574-.978 7.433-2.665l-3.542-2.688c-.948.648-2.22 1.1-3.891 1.1a6.745 6.745 0 01-6.386-4.572l-.132.011-3.465 2.628-.045.124C4.043 20.531 7.835 23 12.225 23z" }),
+    h("path", { fill: `${H}FBBC05`, d: "M5.84 14.175A6.65 6.65 0 015.463 12c0-.758.138-1.491.361-2.175l-.006-.147-3.508-2.67-.115.054A10.831 10.831 0 001 12c0 1.772.436 3.447 1.197 4.938l3.642-2.763z" }),
+    h("path", { fill: `${H}EB4335`, d: "M12.225 5.253c2.108 0 3.529.892 4.34 1.638l3.167-3.031C17.787 2.088 15.255 1 12.225 1 7.834 1 4.043 3.469 2.197 7.062l3.63 2.763a6.77 6.77 0 016.398-4.572z" })
+  ),
+  // NVIDIA — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, nvidia.svg)
+  nvidia: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      fillRule: "evenodd",
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M10.212 8.976V7.62c.127-.01.256-.017.388-.021 3.596-.117 5.957 3.184 5.957 3.184s-2.548 3.647-5.282 3.647a3.227 3.227 0 01-1.063-.175v-4.109c1.4.174 1.681.812 2.523 2.258l1.873-1.627a4.905 4.905 0 00-3.67-1.846 6.594 6.594 0 00-.729.044m0-4.476v2.025c.13-.01.259-.019.388-.024 5.002-.174 8.261 4.226 8.261 4.226s-3.743 4.69-7.643 4.69c-.338 0-.675-.031-1.007-.092v1.25c.278.038.558.057.838.057 3.629 0 6.253-1.91 8.794-4.169.421.347 2.146 1.193 2.501 1.564-2.416 2.083-8.048 3.763-11.24 3.763-.308 0-.603-.02-.894-.048V19.5H24v-15H10.21zm0 9.756v1.068c-3.356-.616-4.287-4.21-4.287-4.21a7.173 7.173 0 014.287-2.138v1.172h-.005a3.182 3.182 0 00-2.502 1.178s.615 2.276 2.507 2.931m-5.961-3.3c1.436-1.935 3.604-3.148 5.961-3.336V6.523C5.81 6.887 2 10.723 2 10.723s2.158 6.427 8.21 7.015v-1.166C5.77 16 4.25 10.958 4.25 10.958h-.002z" })
+  ),
+  // Mistral — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, mistral.svg)
+  mistral: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      fillRule: "evenodd",
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { clipRule: "evenodd", d: "M3.428 3.4h3.429v3.428h3.429v3.429h-.002 3.431V6.828h3.427V3.4h3.43v13.714H24v3.429H13.714v-3.428h-3.428v-3.429h-3.43v3.428h3.43v3.429H0v-3.429h3.428V3.4zm10.286 13.715h3.428v-3.429h-3.427v3.429z" })
+  ),
+  // Meta / Llama — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, meta.svg)
+  llama: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      fillRule: "evenodd",
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M6.897 4c1.915 0 3.516.932 5.43 3.376l.282-.373c.19-.246.383-.484.58-.71l.313-.35C14.588 4.788 15.792 4 17.225 4c1.273 0 2.469.557 3.491 1.516l.218.213c1.73 1.765 2.917 4.71 3.053 8.026l.011.392.002.25c0 1.501-.28 2.759-.818 3.7l-.14.23-.108.153c-.301.42-.664.758-1.086 1.009l-.265.142-.087.04a3.493 3.493 0 01-.302.118 4.117 4.117 0 01-1.33.208c-.524 0-.996-.067-1.438-.215-.614-.204-1.163-.56-1.726-1.116l-.227-.235c-.753-.812-1.534-1.976-2.493-3.586l-1.43-2.41-.544-.895-1.766 3.13-.343.592C7.597 19.156 6.227 20 4.356 20c-1.21 0-2.205-.42-2.936-1.182l-.168-.184c-.484-.573-.837-1.311-1.043-2.189l-.067-.32a8.69 8.69 0 01-.136-1.288L0 14.468c.002-.745.06-1.49.174-2.23l.1-.573c.298-1.53.828-2.958 1.536-4.157l.209-.34c1.177-1.83 2.789-3.053 4.615-3.16L6.897 4zm-.033 2.615l-.201.01c-.83.083-1.606.673-2.252 1.577l-.138.199-.01.018c-.67 1.017-1.185 2.378-1.456 3.845l-.004.022a12.591 12.591 0 00-.207 2.254l.002.188c.004.18.017.36.04.54l.043.291c.092.503.257.908.486 1.208l.117.137c.303.323.698.492 1.17.492 1.1 0 1.796-.676 3.696-3.641l2.175-3.4.454-.701-.139-.198C9.11 7.3 8.084 6.616 6.864 6.616zm10.196-.552l-.176.007c-.635.048-1.223.359-1.82.933l-.196.198c-.439.462-.887 1.064-1.367 1.807l.266.398c.18.274.362.56.55.858l.293.475 1.396 2.335.695 1.114c.583.926 1.03 1.6 1.408 2.082l.213.262c.282.326.529.54.777.673l.102.05c.227.1.457.138.718.138.176.002.35-.023.518-.073.338-.104.61-.32.813-.637l.095-.163.077-.162c.194-.459.29-1.06.29-1.785l-.006-.449c-.08-2.871-.938-5.372-2.2-6.798l-.176-.189c-.67-.683-1.444-1.074-2.27-1.074z" })
+  ),
+  // Qwen — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, qwen.svg)
+  qwen: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      fillRule: "evenodd",
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z" })
+  ),
+  // MiniMax — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, minimax.svg)
+  minimax: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      fillRule: "evenodd",
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z" })
+  ),
+  // Antigravity — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, antigravity.svg)
+  antigravity: (h, size) => h(
+    "svg",
+    {
+      width: size,
+      height: size,
+      fill: "currentColor",
+      fillRule: "evenodd",
+      viewBox: "0 0 24 24",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      focusable: "false",
+      style: { display: "block", flexShrink: 0 }
+    },
+    h("path", { d: "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" })
+  )
+};
+function renderNeutralMonogram(h, brand, size, label) {
+  const char = brand !== "unknown" ? BRAND_MONOGRAM_CHAR[brand] : (label || "M").trim().charAt(0).toUpperCase() || "•";
+  return h(
+    "span",
+    {
+      className: "nm-brand-monogram",
+      "data-monogram": "true",
+      "aria-hidden": "true",
+      style: {
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: `${size}px`,
+        height: `${size}px`,
+        fontSize: `${Math.max(10, Math.round(size * 0.68))}px`,
+        fontWeight: 600,
+        lineHeight: 1,
+        color: "var(--nm-muted, currentColor)",
+        userSelect: "none"
+      }
+    },
+    char
+  );
+}
+function renderBrandIcon(React, props) {
+  const h = React.createElement;
+  const brand = props.brand || resolveBrandFromModelOrPlatform({
+    model: props.model,
+    platform: props.platform,
+    groupId: props.groupId,
+    groupLabel: props.groupLabel
+  });
+  const rawSize = typeof props.size === "number" && Number.isFinite(props.size) ? props.size : 16;
+  const size = Math.max(14, Math.min(48, Math.round(rawSize)));
+  const brandTitle = props.title || BRAND_DISPLAY_NAMES[brand] || "Modelo";
+  const hostIcons = props.hostIcons || (props.hostUI ? detectHostBrandIcons(props.hostUI) : null);
+  const HostComp = hostIcons && (brand === "claude" ? hostIcons.claude : brand === "openai" ? hostIcons.openai : brand === "grok" ? hostIcons.grok : brand === "deepseek" ? hostIcons.deepseek : brand === "glm" ? hostIcons.glm : brand === "kimi" ? hostIcons.kimi : brand === "goose" ? hostIcons.goose : brand === "pi" ? hostIcons.pi : null);
+  const officialRenderer = OFFICIAL_ARTWORK[brand];
+  const iconContent = typeof HostComp === "function" ? h(HostComp, { size }) : typeof officialRenderer === "function" ? officialRenderer(h, size) : renderNeutralMonogram(h, brand, size, String(props.model || props.groupLabel || brandTitle));
+  return h(
+    "span",
+    {
+      className: props.className ? `nm-brand-logo ${props.className}` : "nm-brand-logo",
+      "data-brand": brand,
+      "data-host-icon": typeof HostComp === "function" ? "true" : "false",
+      "data-official-artwork": typeof officialRenderer === "function" ? "true" : "false",
+      title: brandTitle,
+      "aria-label": brandTitle,
+      role: "img",
+      style: {
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: `${size}px`,
+        height: `${size}px`,
+        flexShrink: 0,
+        color: "currentColor",
+        verticalAlign: "middle",
+        lineHeight: 1
+      }
+    },
+    iconContent
+  );
+}
+const ICON_ACTION_CSS = `
+[data-nexusmind-root="true"] .nm-icon-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nm-fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action:hover:not(:disabled) {
+  background: var(--nm-surface);
+  border-color: var(--nm-border);
+  color: var(--nm-fg);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action[data-active="true"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+  color: var(--nm-primary-text);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action[data-destructive="true"]:hover:not(:disabled) {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+  color: var(--nm-danger);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action[data-destructive="true"][data-active="true"] {
+  background: var(--nm-danger-soft);
+  border-color: var(--nm-danger-border);
+  color: var(--nm-danger);
+}
+
+[data-nexusmind-root="true"] .nm-icon-action:focus-visible {
+  outline: 2px solid var(--nm-primary, var(--affordance-accent-prominent));
+  outline-offset: 2px;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--nm-inset);
+  border: 1px solid var(--nm-border);
+  flex-shrink: 0;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action-group .nm-icon-action {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+[data-nexusmind-root="true"] .nm-icon-action-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+`;
+function renderActionGlyphSvg(React, kind, size = 16) {
+  const h = React.createElement;
+  const base = {
+    viewBox: "0 0 24 24",
+    width: size,
+    height: size,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.75,
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true",
+    focusable: "false",
+    style: { display: "block", flexShrink: 0 }
+  };
+  switch (kind) {
+    case "test":
+      return h(
+        "svg",
+        base,
+        h("polyline", { points: "22 12 18 12 15 21 9 3 6 12 2 12" })
+      );
+    case "qualify":
+      return h(
+        "svg",
+        base,
+        h("path", {
+          d: "m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"
+        })
+      );
+    case "auto":
+      return h(
+        "svg",
+        base,
+        h("circle", { cx: 12, cy: 12, r: 3 }),
+        h("path", {
+          d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.73 0-1.25.4-1.51 1z"
+        })
+      );
+    case "vip":
+      return h(
+        "svg",
+        base,
+        h("path", { d: "M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4L3 18z" })
+      );
+    case "block":
+      return h(
+        "svg",
+        base,
+        h("circle", { cx: 12, cy: 12, r: 9 }),
+        h("line", { x1: 5.6, y1: 5.6, x2: 18.4, y2: 18.4 })
+      );
+    case "pin":
+      return h(
+        "svg",
+        base,
+        h("line", { x1: 12, y1: 17, x2: 12, y2: 22 }),
+        h("path", { d: "M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" })
+      );
+    case "apply":
+      return h(
+        "svg",
+        base,
+        h("polyline", { points: "20 6 9 17 4 12" })
+      );
+    case "power":
+    default:
+      return h(
+        "svg",
+        base,
+        h("path", { d: "M18.36 6.64a9 9 0 1 1-12.73 0" }),
+        h("line", { x1: 12, y1: 2, x2: 12, y2: 12 })
+      );
+  }
+}
+function renderIconAction(React, props) {
+  var _a, _b;
+  const h = React.createElement;
+  const label = props["aria-label"];
+  const tooltipText = props.title || label;
+  const iconEl = renderActionGlyphSvg(React, props.kind, 16);
+  const HostIconButton = (_a = props.hostUI) == null ? void 0 : _a.IconButton;
+  const HostTooltip = (_b = props.hostUI) == null ? void 0 : _b.Tooltip;
+  let buttonNode;
+  if (typeof HostIconButton === "function") {
+    const variant = props.destructive ? "destructive-quiet" : props.active ? "tint" : "bare";
+    buttonNode = h(HostIconButton, {
+      "aria-label": label,
+      "aria-pressed": props.active !== void 0 ? props.active ? "true" : "false" : void 0,
+      icon: iconEl,
+      variant,
+      size: "xs",
+      shape: "control",
+      disabled: Boolean(props.disabled || props.busy),
+      title: tooltipText,
+      onClick: props.onClick,
+      ...props.dataAttrs || {}
+    });
+  } else {
+    buttonNode = h(
+      "button",
+      {
+        type: "button",
+        className: "nm-icon-action",
+        "aria-label": label,
+        "aria-pressed": props.active !== void 0 ? props.active ? "true" : "false" : void 0,
+        "data-active": props.active ? "true" : "false",
+        "data-destructive": props.destructive ? "true" : void 0,
+        "data-busy": props.busy ? "true" : void 0,
+        "data-icon-action": props.kind,
+        title: tooltipText,
+        disabled: Boolean(props.disabled || props.busy),
+        onClick: props.onClick,
+        ...props.dataAttrs || {}
+      },
+      iconEl
+    );
+  }
+  if (typeof HostTooltip === "function" && tooltipText) {
+    return h(HostTooltip, { content: tooltipText }, buttonNode);
+  }
+  return buttonNode;
+}
+function renderIconActionGroup(React, label, children) {
+  const h = React.createElement;
+  return h(
+    "div",
+    {
+      className: "nm-icon-action-group",
+      role: "group",
+      "aria-label": label
+    },
+    ...children
+  );
+}
+const STATE_LABELS = {
+  live: "ao vivo",
+  stale: "desatualizado",
+  error: "erro"
+};
+function toEpochMs(value) {
+  if (value === null || value === void 0) return null;
+  if (value instanceof Date) {
+    const t = value.getTime();
+    return Number.isFinite(t) ? t : null;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    return value < 1e12 ? value * 1e3 : value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+function formatRelativeAge$1(updatedAt, nowMs = Date.now()) {
+  const ts = toEpochMs(updatedAt);
+  if (ts === null) return "sem leitura";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1e3));
+  if (diffSec < 5) return "agora";
+  if (diffSec < 60) return `há ${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `há ${diffHour}h`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `há ${diffDay}d`;
+}
+function renderDataAge(React, props) {
+  var _a;
+  const h = React.createElement;
+  const state = props.state ?? "live";
+  const tsMs = toEpochMs(props.updatedAt);
+  const HostRelativeTime = (_a = props.hostUI) == null ? void 0 : _a.RelativeTime;
+  let ageNode;
+  if (typeof HostRelativeTime === "function" && tsMs !== null) {
+    ageNode = h(HostRelativeTime, { timestamp: tsMs });
+  } else {
+    ageNode = props.label ?? formatRelativeAge$1(props.updatedAt, props.nowMs);
+  }
+  return h(
+    "span",
+    {
+      className: "nm-data-age",
+      "data-state": state,
+      "data-source": props.source,
+      title: `${props.source} · ${STATE_LABELS[state]}`
+    },
+    h("span", { className: "nm-data-age-dot", "aria-hidden": "true" }),
+    h("span", { className: "nm-data-age-state" }, STATE_LABELS[state]),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", null, props.source),
+    h("span", { "aria-hidden": "true" }, "·"),
+    h("span", { className: "nm-num" }, ageNode)
+  );
+}
+const HOST_UI_AUDIT = Object.freeze({
+  packageVersion: "0.0.0-preview.1-89e2d15",
+  contextUiServiceDeclared: false,
+  existsInBuzzAuthorDesignSystem: [
+    "AlertDialog",
+    "Avatar",
+    "AvatarStack",
+    "Button",
+    "Checkbox",
+    "Dialog",
+    "EmptyState",
+    "Field",
+    "Header",
+    "IconButton",
+    "InlineChip",
+    "Input",
+    "Menu",
+    "ModalWindowDrag",
+    "NavigationItem",
+    "PanelHeader",
+    "PanelHeaderLabel",
+    "Popover",
+    "PreferenceRow",
+    "PreviewCard",
+    "RadioGroup",
+    "ScrollEdgeMaterial",
+    "Select",
+    "ShimmerText",
+    "TabDragFeedback",
+    "Tabs",
+    "Textarea",
+    "Toast",
+    "Tooltip",
+    "TypingDots",
+    "ThinkingBadge"
+  ],
+  missingFromBuzzAuthorTypes: [
+    "ctx.ui (Cordis Context service)",
+    "Accordion",
+    "SearchField",
+    "Switch",
+    "SwitchPreferenceRow",
+    "SplitButton",
+    "Badge",
+    "CountBadge",
+    "ValueChip",
+    "KeyboardShortcut",
+    "SettingsGroup",
+    "SettingsGroupExpand",
+    "LoadingRegion",
+    "MessageListRow",
+    "IdentityRow",
+    "RelativeTime (React component; only relativeTimestamp helper exists)"
+  ]
+});
+function resolveHostUI(ctx) {
+  var _a;
+  if (!ctx || typeof ctx !== "object") return null;
+  try {
+    const reflected = typeof ((_a = ctx.reflect) == null ? void 0 : _a.get) === "function" ? ctx.reflect.get("ui") : null;
+    if (reflected && typeof reflected === "object") {
+      return reflected;
+    }
+  } catch {
+  }
+  if (ctx.ui && typeof ctx.ui === "object") {
+    return ctx.ui;
+  }
+  return null;
+}
+function getAvailableHostUINames(hostUI) {
+  if (!hostUI) return [];
+  return Object.keys(hostUI).filter((k) => typeof hostUI[k] === "function");
+}
+const CONTROL_PLANE_CACHE_KEY = "nexusmind_routing_control_plane_cache_v1";
+const USAGE_SUMMARY_CACHE_KEY = "nexusmind_routing_usage_cache_v1";
+const MODEL_RANKING_APPROVAL_THRESHOLD = 80;
 const TIER_OPTIONS = [
   { id: "geral", label: "Geral" },
-  { id: "tier1_fast", label: "Tier 1 Rápido" },
-  { id: "tier2_balanced", label: "Tier 2 Código" },
-  { id: "tier3_frontier", label: "Tier 3 Frontier" },
+  { id: "tier1_fast", label: "Tier 1 rápido" },
+  { id: "tier2_balanced", label: "Tier 2 código" },
+  { id: "tier3_frontier", label: "Tier 3 frontier" },
   { id: "reasoning", label: "Raciocínio" },
   { id: "decision", label: "Decisão" }
 ];
@@ -2569,6 +3414,92 @@ const STRATEGY_OPTIONS = [
   { id: "quality", label: "Máxima qualidade" },
   { id: "cost", label: "Menor custo" }
 ];
+const PAGE_SIZE_OPTIONS = [25, 50];
+function sanitizeDisplayModelName(modelId) {
+  const raw = String(modelId || "").trim();
+  if (!raw) return "";
+  const parts = raw.split("/").filter((seg) => seg.length > 0);
+  if (parts.length <= 1) return raw;
+  const deduped = [];
+  for (const seg of parts) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.toLowerCase() === seg.toLowerCase()) continue;
+    deduped.push(seg);
+  }
+  return deduped.join("/");
+}
+function formatProviderDisplayName(rawProvider) {
+  const clean = String(rawProvider || "").trim().replace(/^nexusmind_/i, "");
+  if (!clean) return "Provedor";
+  const brand = resolveBrandFromModelOrPlatform({ platform: clean, groupId: rawProvider });
+  if (brand !== "unknown" && BRAND_DISPLAY_NAMES[brand]) {
+    return BRAND_DISPLAY_NAMES[brand];
+  }
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+function loadCachedControlPlane() {
+  var _a, _b;
+  try {
+    const raw = (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.getItem) == null ? void 0 : _b.call(_a, CONTROL_PLANE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.data && Array.isArray(parsed.data.models)) {
+      return {
+        data: parsed.data,
+        cachedAt: typeof parsed.cachedAt === "string" ? parsed.cachedAt : (/* @__PURE__ */ new Date()).toISOString()
+      };
+    }
+  } catch {
+  }
+  return null;
+}
+function saveCachedControlPlane(data, cachedAt) {
+  var _a, _b;
+  if (!data || !Array.isArray(data.models)) return;
+  try {
+    (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.setItem) == null ? void 0 : _b.call(
+      _a,
+      CONTROL_PLANE_CACHE_KEY,
+      JSON.stringify({
+        data,
+        cachedAt: cachedAt || data.updatedAt || (/* @__PURE__ */ new Date()).toISOString()
+      })
+    );
+  } catch {
+  }
+}
+function loadCachedUsageSummary() {
+  var _a, _b;
+  try {
+    const raw = (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.getItem) == null ? void 0 : _b.call(_a, USAGE_SUMMARY_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.byModel === "object") {
+      return {
+        sampleSize: Number(parsed.sampleSize || 0),
+        byModel: parsed.byModel,
+        cachedAt: typeof parsed.cachedAt === "string" ? parsed.cachedAt : (/* @__PURE__ */ new Date()).toISOString()
+      };
+    }
+  } catch {
+  }
+  return null;
+}
+function saveCachedUsageSummary(sampleSize, byModel, cachedAt) {
+  var _a, _b;
+  try {
+    (_b = (_a = globalThis == null ? void 0 : globalThis.localStorage) == null ? void 0 : _a.setItem) == null ? void 0 : _b.call(
+      _a,
+      USAGE_SUMMARY_CACHE_KEY,
+      JSON.stringify({
+        sampleSize,
+        byModel,
+        cachedAt: cachedAt || (/* @__PURE__ */ new Date()).toISOString()
+      })
+    );
+  } catch {
+  }
+}
 function safeCount(val) {
   if (typeof val === "number" && Number.isFinite(val)) return Math.max(0, Math.round(val));
   return null;
@@ -2592,6 +3523,10 @@ function fmtMs(ms) {
   }
   return `${Math.round(ms)} ms`;
 }
+function fmtScorePtBr(score) {
+  if (score === null || score === void 0 || !Number.isFinite(score) || score < 0) return "—";
+  return score.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+}
 function fmtUsdPtBr(val, decimals) {
   return `US$ ${val.toLocaleString("pt-BR", {
     minimumFractionDigits: decimals,
@@ -2609,9 +3544,950 @@ function fmtCost(usd, opts) {
   }
   return "—";
 }
+function resolveRowLatencyMs(row) {
+  return row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs ?? null;
+}
+function sortRankedModels(rows, sortKey, sortDir) {
+  const factor = sortDir === "asc" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    let diff = 0;
+    switch (sortKey) {
+      case "model":
+        diff = sanitizeDisplayModelName(a.model).localeCompare(sanitizeDisplayModelName(b.model), "pt-BR");
+        break;
+      case "score":
+        diff = (a.score ?? -1) - (b.score ?? -1);
+        break;
+      case "latency": {
+        const la = resolveRowLatencyMs(a);
+        const lb = resolveRowLatencyMs(b);
+        if (la === null && lb === null) diff = 0;
+        else if (la === null) return 1;
+        else if (lb === null) return -1;
+        else diff = la - lb;
+        break;
+      }
+      case "calls":
+        diff = (a.calls ?? 0) - (b.calls ?? 0);
+        break;
+      case "cost": {
+        const ca = a.isFree ? 0 : a.avgCostUsd ?? Number.POSITIVE_INFINITY;
+        const cb = b.isFree ? 0 : b.avgCostUsd ?? Number.POSITIVE_INFINITY;
+        diff = ca - cb;
+        break;
+      }
+      case "rank":
+      default:
+        diff = (a.rank ?? 0) - (b.rank ?? 0);
+        break;
+    }
+    if (diff !== 0) return diff * factor;
+    return (a.rank ?? 0) - (b.rank ?? 0);
+  });
+}
+function paginateRankedModels(rows, page, pageSize) {
+  const total = rows.length;
+  const safeSize = pageSize === 50 ? 50 : 25;
+  const totalPages = Math.max(1, Math.ceil(total / safeSize));
+  const safePage = Math.max(1, Math.min(totalPages, Math.trunc(page) || 1));
+  const start = (safePage - 1) * safeSize;
+  const items = rows.slice(start, start + safeSize);
+  return {
+    items,
+    page: safePage,
+    totalPages,
+    startIdx: total === 0 ? 0 : start + 1,
+    endIdx: start + items.length,
+    total
+  };
+}
+const ROUTING_RANKING_CSS = `
+${ICON_ACTION_CSS}
+
+[data-routing-ranking="true"] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  font-family: inherit;
+  color: var(--nm-fg);
+}
+
+[data-routing-ranking="true"] * {
+  box-sizing: border-box;
+}
+
+/* ── Faixa de KPIs unificada (espelha OverviewTab .ov-today) ─────────────── */
+.rt-kpi-wrap {
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.rt-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 11px 16px 9px;
+  border-bottom: 1px solid var(--nm-border);
+}
+
+.rt-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nm-fg);
+  letter-spacing: -0.01em;
+}
+
+.rt-section-sub {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+}
+
+.rt-meta-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-block;
+  background: var(--nm-muted);
+}
+.rt-dot[data-tone="ok"] { background: var(--nm-ok); }
+.rt-dot[data-tone="warn"] { background: var(--nm-warn); }
+.rt-dot[data-tone="danger"] { background: var(--nm-danger); }
+
+.rt-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.rt-kpi-cell {
+  padding: 13px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  border-right: 1px solid var(--nm-border);
+}
+
+.rt-kpi-cell:last-child {
+  border-right: none;
+}
+
+.rt-kpi-label {
+  font-size: 12px;
+  color: var(--nm-muted);
+  font-weight: 500;
+}
+
+.rt-kpi-val {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--nm-fg);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-kpi-val[data-tone="ok"] { color: var(--nm-ok); }
+.rt-kpi-val[data-tone="warn"] { color: var(--nm-warn); }
+
+.rt-kpi-sub {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Gráficos modernos (espelha OverviewTab .ov-grid2 e .ov-card) ────────── */
+.rt-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.rt-chart-card {
+  position: relative;
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.rt-chart-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rt-chart-tooltip {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  background: var(--nm-inset);
+  border: 1px solid var(--nm-border-strong);
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  color: var(--nm-fg);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 3;
+  max-width: 240px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 14px color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.rt-chart-tooltip-title {
+  font-weight: 600;
+  color: var(--nm-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-chart-tooltip-sub {
+  font-size: 11px;
+  color: var(--nm-fg-secondary);
+}
+
+/* Gráfico 1: Melhores modelos */
+.rt-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.rt-model-bar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(80px, 1.45fr) 44px 56px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
+  cursor: default;
+  transition: background 0.12s ease;
+  min-width: 0;
+}
+
+.rt-model-bar-row:hover,
+.rt-model-bar-row[data-hovered="true"] {
+  background: var(--nm-surface);
+}
+
+.rt-model-bar-id {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.rt-model-bar-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--nm-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.rt-track-wrap {
+  position: relative;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--nm-inset);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.rt-track-approved-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 80%;
+  right: 0;
+  background: color-mix(in srgb, var(--nm-ok) 12%, transparent);
+  pointer-events: none;
+}
+
+.rt-track-threshold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 80%;
+  width: 1.5px;
+  background: var(--nm-fg-secondary);
+  opacity: 0.65;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.rt-track-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--nm-ok);
+  transition: width 0.2s ease;
+  z-index: 1;
+}
+
+.rt-track-fill[data-tone="accent"] { background: var(--nm-primary); }
+.rt-track-fill[data-tone="warn"] { background: var(--nm-warn); }
+.rt-track-fill[data-tone="danger"] { background: var(--nm-danger); }
+
+.rt-bar-score {
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+  color: var(--nm-fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rt-bar-lat {
+  font-size: 11.5px;
+  text-align: right;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rt-threshold-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--nm-border);
+  font-size: 11px;
+  color: var(--nm-muted);
+}
+
+/* Gráfico 2: Saúde por provedor */
+.rt-prov-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 5px 6px;
+  margin: 0 -6px;
+  border-radius: 8px;
+  transition: background 0.12s ease;
+  min-width: 0;
+}
+
+.rt-prov-row:hover,
+.rt-prov-row[data-hovered="true"] {
+  background: var(--nm-surface);
+}
+
+.rt-prov-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rt-prov-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.rt-prov-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nm-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-prov-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.rt-prov-approved {
+  color: var(--nm-fg);
+  font-weight: 600;
+}
+
+/* ── FilterBar local (contrato T171) ─────────────────────────────────────── */
+.rt-filter-bar {
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rt-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rt-provider-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-inset);
+  color: var(--nm-fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.rt-chip:hover {
+  border-color: var(--nm-border-strong);
+  color: var(--nm-fg);
+}
+
+.rt-chip[data-active="true"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+  color: var(--nm-primary-text);
+  font-weight: 600;
+}
+
+.rt-chip-count {
+  font-size: 11px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.rt-filter-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--nm-border);
+  align-items: center;
+  min-width: 0;
+}
+
+.rt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rt-field-label {
+  font-size: 11px;
+  color: var(--nm-muted);
+  font-weight: 500;
+}
+
+.rt-field select,
+.rt-field input {
+  width: 100%;
+  min-width: 0;
+}
+
+.rt-toggles {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rt-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-inset);
+  color: var(--nm-fg-secondary);
+  white-space: nowrap;
+}
+
+.rt-toggle-pill[data-active="true"] {
+  border-color: var(--nm-primary-border);
+  background: var(--nm-primary-soft);
+  color: var(--nm-primary-text);
+  font-weight: 600;
+}
+
+/* ── Faixa do Modelo #1 eleito ───────────────────────────────────────────── */
+.rt-winner-bar {
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rt-winner-bar[data-has-winner="true"] {
+  border-color: var(--nm-primary-border);
+}
+
+.rt-winner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.rt-winner-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nm-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.rt-winner-apply {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rt-winner-apply select {
+  max-width: 220px;
+  min-width: 0;
+}
+
+/* ── Tabela sem rolagem horizontal (table-layout: fixed + cards < 720px) ─── */
+.rt-table-card {
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.rt-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rt-table col.rt-col-rank { width: 32px; }
+.rt-table col.rt-col-model { width: auto; }
+.rt-table col.rt-col-score { width: 54px; }
+.rt-table col.rt-col-lat { width: 72px; }
+.rt-table col.rt-col-calls { width: 66px; }
+.rt-table col.rt-col-cost { width: 78px; }
+.rt-table col.rt-col-mode { width: 100px; }
+.rt-table col.rt-col-actions { width: 96px; }
+
+.rt-table thead tr {
+  border-bottom: 1px solid var(--nm-border);
+}
+
+.rt-table th {
+  padding: 9px 6px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--nm-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rt-table th:first-child { padding-left: 12px; }
+.rt-table th:last-child { padding-right: 12px; text-align: right; }
+.rt-table th[data-align="right"] { text-align: right; }
+
+.rt-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+  max-width: 100%;
+}
+
+.rt-sort-btn:hover,
+.rt-sort-btn[data-active="true"] {
+  color: var(--nm-fg);
+  font-weight: 600;
+}
+
+.rt-table td {
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--nm-border);
+  vertical-align: middle;
+  min-width: 0;
+}
+
+.rt-table td:first-child { padding-left: 12px; }
+.rt-table td:last-child { padding-right: 12px; }
+
+.rt-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.rt-table tbody tr:hover {
+  background: var(--nm-surface);
+}
+
+.rt-table tbody tr[data-blocked="true"] {
+  opacity: 0.65;
+}
+
+.rt-cell-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rt-cell-score {
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
+.rt-cell-muted {
+  color: var(--nm-fg-secondary);
+}
+
+.rt-model-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rt-model-icon {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.rt-model-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.rt-model-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.rt-model-name {
+  font-weight: 600;
+  color: var(--nm-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.rt-model-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--nm-muted);
+  min-width: 0;
+}
+
+.rt-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.rt-status-inline[data-tone="ok"] { color: var(--nm-ok); }
+.rt-status-inline[data-tone="danger"] { color: var(--nm-danger); }
+.rt-status-inline[data-tone="warn"] { color: var(--nm-warn); }
+
+.rt-tc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--nm-ok-border);
+  background: var(--nm-ok-soft);
+  color: var(--nm-ok);
+  white-space: nowrap;
+}
+
+.rt-tc-badge[data-ok="false"] {
+  border-color: var(--nm-danger-border);
+  background: var(--nm-danger-soft);
+  color: var(--nm-danger);
+}
+
+.rt-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-surface);
+  color: var(--nm-fg-secondary);
+  white-space: nowrap;
+}
+
+.rt-mini-tag[data-tone="accent"] {
+  border-color: var(--nm-primary-border);
+  background: var(--nm-primary-soft);
+  color: var(--nm-primary-text);
+}
+
+.rt-cell-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+
+/* ── Paginação 25/50 ─────────────────────────────────────────────────────── */
+.rt-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--nm-border);
+  font-size: 12px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rt-page-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ── Responsivo <= 760px: gráficos e KPIs em coluna única / 2x2 ─────────── */
+@media (max-width: 760px) {
+  .rt-charts-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rt-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rt-kpi-cell {
+    border-right: none;
+    border-bottom: 1px solid var(--nm-border);
+  }
+  .rt-kpi-cell:nth-child(odd) {
+    border-right: 1px solid var(--nm-border);
+  }
+  .rt-kpi-cell:nth-last-child(-n+2) {
+    border-bottom: none;
+  }
+}
+
+/* ── Abaixo de 720px: tabela vira lista de cartões sem rolagem horizontal ── */
+@media (max-width: 719px) {
+  .rt-table,
+  .rt-table thead,
+  .rt-table tbody,
+  .rt-table tr,
+  .rt-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .rt-table colgroup,
+  .rt-table thead {
+    display: none;
+  }
+
+  .rt-table tbody {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .rt-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--nm-border);
+    background: var(--nm-inset);
+  }
+
+  .rt-table tbody tr.rt-empty-row {
+    display: block;
+    border: none;
+    background: transparent;
+  }
+
+  .rt-table td {
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .rt-table td:first-child {
+    padding-left: 0;
+    display: none;
+  }
+
+  .rt-table td:last-child {
+    padding-right: 0;
+  }
+
+  .rt-table td[data-col="model"] {
+    grid-column: 1 / -1;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--nm-border);
+  }
+
+  .rt-table td[data-col="score"],
+  .rt-table td[data-col="latency"],
+  .rt-table td[data-col="calls"],
+  .rt-table td[data-col="cost"] {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
+    gap: 2px;
+  }
+
+  .rt-table td[data-col="score"]::before,
+  .rt-table td[data-col="latency"]::before,
+  .rt-table td[data-col="calls"]::before,
+  .rt-table td[data-col="cost"]::before {
+    content: attr(data-label);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--nm-muted);
+  }
+
+  .rt-table td[data-col="mode"],
+  .rt-table td[data-col="actions"] {
+    padding-top: 6px;
+    border-top: 1px solid var(--nm-border);
+    display: flex;
+    align-items: center;
+  }
+
+  .rt-table td[data-col="actions"] {
+    justify-content: flex-end;
+  }
+
+  .rt-model-bar-row {
+    grid-template-columns: minmax(0, 1fr) 42px 52px;
+  }
+
+  .rt-model-bar-row .rt-track-wrap {
+    grid-column: 1 / -1;
+    order: 4;
+  }
+}
+`;
+function renderAgeText(React, hostUI, fetchedAt, nowMs) {
+  const h = React.createElement;
+  const ts = toEpochMs(fetchedAt);
+  const HostRel = hostUI == null ? void 0 : hostUI.RelativeTime;
+  if (typeof HostRel === "function" && ts !== null) {
+    return h(HostRel, { timestamp: ts });
+  }
+  return formatRelativeAge$1(fetchedAt, nowMs);
+}
 function createModelRankingTabComponent(ctx, groups) {
   const React = ctx.react;
   const h = React.createElement;
+  const defaultHostUI = resolveHostUI(ctx);
   return function ModelRankingTab({
     models,
     disabledModels,
@@ -2624,13 +4500,46 @@ function createModelRankingTabComponent(ctx, groups) {
     qualityBench,
     onUpdateQualityBench,
     quarantines,
-    initialControlPlane
+    initialControlPlane,
+    hostUI: propHostUI,
+    nowMs: propNowMs
   }) {
     var _a, _b;
+    const hostUI = propHostUI !== void 0 ? propHostUI : defaultHostUI;
+    const hostIcons = React.useMemo(() => detectHostBrandIcons(ctx), []);
+    const nowMs = propNowMs ?? Date.now();
+    const initialCpCache = React.useMemo(() => {
+      if (initialControlPlane) {
+        return {
+          data: initialControlPlane,
+          status: "live",
+          fetchedAt: typeof initialControlPlane.updatedAt === "string" ? initialControlPlane.updatedAt : new Date(nowMs).toISOString()
+        };
+      }
+      const cached = loadCachedControlPlane();
+      if (cached) {
+        return {
+          data: cached.data,
+          status: "stale",
+          fetchedAt: cached.cachedAt
+        };
+      }
+      return {
+        data: null,
+        status: "loading",
+        fetchedAt: null
+      };
+    }, [initialControlPlane]);
+    const initialUsageCache = React.useMemo(() => loadCachedUsageSummary(), []);
     const [selectedTier, setSelectedTier] = React.useState("geral");
+    const [selectedProvider, setSelectedProvider] = React.useState("all");
     const [policy, setPolicy] = React.useState(() => loadSavedRoutingPolicy());
-    const [usageByModel, setUsageByModel] = React.useState({});
-    const [usageSampleSize, setUsageSampleSize] = React.useState(0);
+    const [usageByModel, setUsageByModel] = React.useState(
+      () => (initialUsageCache == null ? void 0 : initialUsageCache.byModel) || {}
+    );
+    const [usageSampleSize, setUsageSampleSize] = React.useState(
+      () => (initialUsageCache == null ? void 0 : initialUsageCache.sampleSize) || 0
+    );
     const [probingTop, setProbingTop] = React.useState(false);
     const [runningEval, setRunningEval] = React.useState(false);
     const [evalProgress, setEvalProgress] = React.useState(null);
@@ -2638,18 +4547,35 @@ function createModelRankingTabComponent(ctx, groups) {
     const [applyingModel, setApplyingModel] = React.useState(null);
     const [onlyAutoEligible, setOnlyAutoEligible] = React.useState(false);
     const [searchFilter, setSearchFilter] = React.useState("");
-    const [controlPlane, setControlPlane] = React.useState(() => initialControlPlane ?? null);
+    const [sortKey, setSortKey] = React.useState("rank");
+    const [sortDir, setSortDir] = React.useState("asc");
+    const [pageSize, setPageSize] = React.useState(25);
+    const [currentPage, setCurrentPage] = React.useState(1);
+    const [hoveredModel, setHoveredModel] = React.useState(null);
+    const [hoveredProvider, setHoveredProvider] = React.useState(null);
+    const [controlPlane, setControlPlane] = React.useState(() => initialCpCache.data);
+    const [cpStatus, setCpStatus] = React.useState(
+      () => initialCpCache.status
+    );
+    const [cpFetchedAt, setCpFetchedAt] = React.useState(() => initialCpCache.fetchedAt);
     const refreshControlPlane = React.useCallback(async () => {
       const host = ctx == null ? void 0 : ctx.host;
       if (typeof (host == null ? void 0 : host.readFile) !== "function") return;
-      for (const p of ["~/.buzz/.scratch/model-control-plane.json", "/Users/heltonfraga/.buzz/.scratch/model-control-plane.json"]) {
+      for (const p of [
+        "~/.buzz/.scratch/model-control-plane.json",
+        "/Users/heltonfraga/.buzz/.scratch/model-control-plane.json"
+      ]) {
         try {
           const raw = await host.readFile(p);
           if (!raw) continue;
           const txt = typeof raw === "string" ? raw : new TextDecoder("utf-8").decode(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
           const parsed = JSON.parse(txt);
           if (parsed && Array.isArray(parsed.models)) {
+            const ts = typeof parsed.updatedAt === "string" ? parsed.updatedAt : (/* @__PURE__ */ new Date()).toISOString();
             setControlPlane(parsed);
+            setCpStatus("live");
+            setCpFetchedAt(ts);
+            saveCachedControlPlane(parsed, ts);
             return;
           }
         } catch {
@@ -2657,8 +4583,10 @@ function createModelRankingTabComponent(ctx, groups) {
       }
     }, []);
     React.useEffect(() => {
-      refreshControlPlane();
-    }, [refreshControlPlane]);
+      if (!initialControlPlane) {
+        void refreshControlPlane();
+      }
+    }, [refreshControlPlane, initialControlPlane]);
     const updatePolicy = (updater) => {
       setPolicy((prev) => {
         const next = updater(prev);
@@ -2692,11 +4620,14 @@ function createModelRankingTabComponent(ctx, groups) {
     }, [agentsList, selectedAgentKey]);
     const refreshUsageTelemetry = React.useCallback(async () => {
       const loaded = await loadGatewayUsageByModel(ctx);
-      setUsageByModel(loaded.byModel);
-      setUsageSampleSize(loaded.sampleSize);
+      if (loaded.sampleSize > 0 || Object.keys(loaded.byModel).length > 0) {
+        setUsageByModel(loaded.byModel);
+        setUsageSampleSize(loaded.sampleSize);
+        saveCachedUsageSummary(loaded.sampleSize, loaded.byModel);
+      }
     }, []);
     React.useEffect(() => {
-      refreshUsageTelemetry();
+      void refreshUsageTelemetry();
     }, [refreshUsageTelemetry]);
     const snapshot = React.useMemo(() => {
       return buildModelRankingSnapshot({
@@ -2714,21 +4645,85 @@ function createModelRankingTabComponent(ctx, groups) {
         controlPlaneModels: Array.isArray(controlPlane == null ? void 0 : controlPlane.models) ? controlPlane.models : void 0,
         controlPlaneTierLadders: (controlPlane == null ? void 0 : controlPlane.tierFallbackGroups) && typeof controlPlane.tierFallbackGroups === "object" ? controlPlane.tierFallbackGroups : void 0
       });
-    }, [models, usageByModel, usageSampleSize, modelTests, disabledModels, selectedTier, policy, vipPolicy, qualityBench, quarantines, controlPlane]);
+    }, [
+      models,
+      usageByModel,
+      usageSampleSize,
+      modelTests,
+      disabledModels,
+      selectedTier,
+      policy,
+      vipPolicy,
+      qualityBench,
+      quarantines,
+      controlPlane
+    ]);
     React.useEffect(() => {
       if (snapshot.models.length === 0) return;
-      persistModelRankingSnapshot(ctx, snapshot);
+      void persistModelRankingSnapshot(ctx, snapshot);
     }, [snapshot]);
-    const visibleRows = React.useMemo(() => {
+    const providerChipOptions = React.useMemo(() => {
+      const counts = /* @__PURE__ */ new Map();
+      let totalActive = 0;
+      for (const r of snapshot.models) {
+        if (r.isDisabled) continue;
+        totalActive += 1;
+        const gid = r.group || "nexusmind_openai";
+        const cur = counts.get(gid);
+        if (cur) {
+          cur.count += 1;
+        } else {
+          const grpDef = groups[gid];
+          const label = formatProviderDisplayName((grpDef == null ? void 0 : grpDef.groupName) || gid);
+          const brand = resolveBrandFromModelOrPlatform({
+            platform: r.platform || (grpDef == null ? void 0 : grpDef.platformKey),
+            groupId: gid,
+            groupLabel: label
+          });
+          counts.set(gid, { id: gid, label, brand, count: 1 });
+        }
+      }
+      return {
+        totalActive,
+        providers: Array.from(counts.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+      };
+    }, [snapshot.models, groups]);
+    const filteredRows = React.useMemo(() => {
       const q = searchFilter.trim().toLowerCase();
       return snapshot.models.filter((r) => {
         if (r.isDisabled) return false;
+        if (selectedProvider !== "all" && r.group !== selectedProvider) return false;
         if (policy.forceFree && !r.isFree) return false;
         if (onlyAutoEligible && !r.eligibleForAuto) return false;
-        if (q && !r.model.toLowerCase().includes(q)) return false;
+        if (q) {
+          const clean = sanitizeDisplayModelName(r.model).toLowerCase();
+          if (!r.model.toLowerCase().includes(q) && !clean.includes(q)) return false;
+        }
         return true;
-      }).slice(0, 40);
-    }, [snapshot, policy.forceFree, onlyAutoEligible, searchFilter]);
+      });
+    }, [snapshot.models, selectedProvider, policy.forceFree, onlyAutoEligible, searchFilter]);
+    const sortedRows = React.useMemo(
+      () => sortRankedModels(filteredRows, sortKey, sortDir),
+      [filteredRows, sortKey, sortDir]
+    );
+    const paged = React.useMemo(
+      () => paginateRankedModels(sortedRows, currentPage, pageSize),
+      [sortedRows, currentPage, pageSize]
+    );
+    React.useEffect(() => {
+      if (currentPage > paged.totalPages) {
+        setCurrentPage(paged.totalPages);
+      }
+    }, [currentPage, paged.totalPages]);
+    const handleSortColumn = (key) => {
+      if (sortKey === key) {
+        setSortDir((prev) => prev === "asc" ? "desc" : "asc");
+      } else {
+        setSortKey(key);
+        setSortDir(key === "model" || key === "latency" || key === "cost" || key === "rank" ? "asc" : "desc");
+      }
+      setCurrentPage(1);
+    };
     const activeWinner = snapshot.bestByTier[selectedTier] || null;
     const pinnedForTier = policy.tierPins[selectedTier] || null;
     const toggleAutoAssignBlock = (modelId) => {
@@ -2751,7 +4746,7 @@ function createModelRankingTabComponent(ctx, groups) {
       });
     };
     const handleProbeTopCandidates = async () => {
-      const topToTest = visibleRows.slice(0, 6);
+      const topToTest = paged.items.slice(0, 6);
       if (topToTest.length === 0) return;
       setProbingTop(true);
       onNotify({ type: "info", text: `Testando saúde HTTP 200 dos top ${topToTest.length} modelos...` });
@@ -2764,13 +4759,13 @@ function createModelRankingTabComponent(ctx, groups) {
       }
     };
     const handleRunManualEval = async () => {
-      const topToEval = visibleRows.slice(0, 8);
+      const topToEval = paged.items.slice(0, 8);
       if (topToEval.length === 0) return;
       setRunningEval(true);
       setEvalProgress(`Eval 0/${topToEval.length}`);
       onNotify({
         type: "info",
-        text: `Rodando Eval de Qualidade & Tool-Calling nos top ${topToEval.length} modelos...`
+        text: `Rodando Eval de qualidade e tool-calling nos top ${topToEval.length} modelos...`
       });
       try {
         const candidates = topToEval.map((row) => ({
@@ -2787,10 +4782,10 @@ function createModelRankingTabComponent(ctx, groups) {
         const approved = testedSlice.filter((r) => r.online && r.toolCallOk).length;
         onNotify({
           type: "success",
-          text: `Eval concluído: ${approved}/${testedSlice.length} aprovados em Tool-Calling. Ranking e OrgFy atualizados.`
+          text: `Eval concluído: ${approved}/${testedSlice.length} aprovados em tool-calling. Ranking e OrgFy atualizados.`
         });
       } catch (err) {
-        onNotify({ type: "error", text: `Erro no Eval manual: ${(err == null ? void 0 : err.message) || err}` });
+        onNotify({ type: "error", text: `Erro no eval manual: ${(err == null ? void 0 : err.message) || err}` });
       } finally {
         setRunningEval(false);
         setEvalProgress(null);
@@ -2811,7 +4806,7 @@ function createModelRankingTabComponent(ctx, groups) {
           provider: groupId
         };
         await agentsApi.save(target.key, { config: nextCfg });
-        onNotify({ type: "success", text: `${target.name || target.key} atualizado para ${modelId}.` });
+        onNotify({ type: "success", text: `${target.name || target.key} atualizado para ${sanitizeDisplayModelName(modelId)}.` });
       } catch (err) {
         onNotify({ type: "error", text: `Falha ao aplicar: ${(err == null ? void 0 : err.message) || err}` });
       } finally {
@@ -2824,16 +4819,135 @@ function createModelRankingTabComponent(ctx, groups) {
     const hasDecisionApi = typeof ((_a = ctx == null ? void 0 : ctx.decisions) == null ? void 0 : _a.decide) === "function";
     const approvedList = cpModels.filter((m) => m.evalApproved);
     const avgApprovedLat = approvedList.length > 0 ? Math.round(approvedList.reduce((acc, m) => acc + Number(m.latencyMs || 0), 0) / approvedList.length) : null;
+    const topChartModels = React.useMemo(() => {
+      if (cpModels.length > 0) {
+        return cpModels.slice(0, 8).map((m) => {
+          var _a2;
+          return {
+            model: String(m.model || ""),
+            displayName: sanitizeDisplayModelName(String(m.model || "")),
+            provider: String(m.provider || ""),
+            score: Math.max(0, Math.min(100, Number(m.evalScore ?? 0))),
+            latencyMs: typeof m.latencyMs === "number" ? m.latencyMs : null,
+            online: m.online !== false,
+            evalApproved: Boolean(m.evalApproved),
+            policyState: String(m.policyState || "auto"),
+            prodSuccessPct: typeof ((_a2 = m.prod24h) == null ? void 0 : _a2.successRate24hPct) === "number" ? m.prod24h.successRate24hPct : null
+          };
+        });
+      }
+      return snapshot.models.filter((r) => !r.isDisabled).slice(0, 8).map((r) => ({
+        model: r.model,
+        displayName: sanitizeDisplayModelName(r.model),
+        provider: r.group,
+        score: Math.max(0, Math.min(100, Number(r.score ?? 0))),
+        latencyMs: resolveRowLatencyMs(r),
+        online: r.online !== false,
+        evalApproved: r.score >= MODEL_RANKING_APPROVAL_THRESHOLD && r.toolCallOk !== false,
+        policyState: r.accessMode,
+        prodSuccessPct: null
+      }));
+    }, [cpModels, snapshot.models]);
+    const providerHealthItems = React.useMemo(() => {
+      if (cpProviders.length > 0) {
+        return cpProviders.map((p) => {
+          const total = safeCount(p.total) ?? 0;
+          const approved = safeCount(p.approved) ?? 0;
+          const online = safeCount(p.online) ?? 0;
+          const pct = total > 0 ? Math.round(approved / total * 100) : Math.max(0, Math.min(100, Number(p.healthPct ?? 0)));
+          return {
+            provider: String(p.provider || ""),
+            displayName: formatProviderDisplayName(String(p.provider || "")),
+            approved,
+            total,
+            online,
+            healthPct: pct,
+            avgLatencyMs: typeof p.avgLatencyMs === "number" ? p.avgLatencyMs : null
+          };
+        });
+      }
+      const byGroup = /* @__PURE__ */ new Map();
+      for (const r of snapshot.models) {
+        if (r.isDisabled) continue;
+        const g = r.group || "nexusmind_openai";
+        const st = byGroup.get(g) || { total: 0, approved: 0, online: 0, latSum: 0, latN: 0 };
+        st.total += 1;
+        if (r.score >= MODEL_RANKING_APPROVAL_THRESHOLD && r.toolCallOk !== false) st.approved += 1;
+        if (r.online === true) st.online += 1;
+        const lat = resolveRowLatencyMs(r);
+        if (typeof lat === "number" && lat > 0) {
+          st.latSum += lat;
+          st.latN += 1;
+        }
+        byGroup.set(g, st);
+      }
+      return Array.from(byGroup.entries()).map(([provider, st]) => ({
+        provider,
+        displayName: formatProviderDisplayName(provider),
+        approved: st.approved,
+        total: st.total,
+        online: st.online,
+        healthPct: st.total > 0 ? Math.round(st.approved / st.total * 100) : 0,
+        avgLatencyMs: st.latN > 0 ? Math.round(st.latSum / st.latN) : null
+      }));
+    }, [cpProviders, snapshot.models]);
+    const ageStatusLabel = cpStatus === "live" ? "Ao vivo" : cpStatus === "stale" ? "Em cache" : "Atualizando";
+    const ageTone = cpStatus === "live" ? "ok" : cpStatus === "stale" ? "warn" : "neutral";
+    const renderSortHeader = (label, key, align) => {
+      const active = sortKey === key;
+      const ariaSort = active ? sortDir === "asc" ? "ascending" : "descending" : "none";
+      const arrow = active ? sortDir === "asc" ? "↑" : "↓" : "";
+      return h(
+        "th",
+        {
+          key,
+          "aria-sort": ariaSort,
+          "data-align": align,
+          "data-sort-col": key
+        },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "rt-sort-btn",
+            "data-active": active ? "true" : "false",
+            onClick: () => handleSortColumn(key),
+            title: `Ordenar por ${label}`
+          },
+          h("span", null, label),
+          arrow ? h("span", { "aria-hidden": "true" }, arrow) : null
+        )
+      );
+    };
+    const showCharts = topChartModels.length > 0 || providerHealthItems.length > 0;
     return h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "14px" } },
-      // 0. Dashboard SOTA Eval-First Control Plane (KPIs + Gráficos SVG nativos)
+      { "data-routing-ranking": "true" },
+      h("style", { "data-routing-ranking-css": "true" }, ROUTING_RANKING_CSS),
+      // 0. Card do topo (KPIs + idade do snapshot em cache/ao vivo — renderiza imediatamente)
       cpSummary && h(
-        "div",
-        { "data-nm-sota-dashboard": "true", style: { display: "flex", flexDirection: "column", gap: "12px" } },
+        "section",
+        { className: "rt-kpi-wrap", "data-nm-sota-dashboard": "true" },
         h(
           "div",
-          { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" } },
+          { className: "rt-kpi-head" },
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h("h4", { className: "rt-section-title" }, "Resumo do roteamento"),
+            h("span", { className: "rt-section-sub" }, (controlPlane == null ? void 0 : controlPlane.evalVersion) ? `Eval ${controlPlane.evalVersion}` : "Eval ativo")
+          ),
+          h(
+            "span",
+            { className: "rt-meta-age", "data-snapshot-status": cpStatus },
+            h("span", { className: "rt-dot", "data-tone": ageTone, "aria-hidden": "true" }),
+            h("span", null, ageStatusLabel),
+            cpFetchedAt ? h("span", { "data-snapshot-age": "true" }, renderAgeText(React, hostUI, cpFetchedAt, nowMs)) : null
+          )
+        ),
+        h(
+          "div",
+          { className: "rt-kpi-strip" },
           [
             {
               label: "Aprovados no eval",
@@ -2843,7 +4957,10 @@ function createModelRankingTabComponent(ctx, groups) {
             },
             {
               label: "Sucesso real em 24h",
-              val: typeof cpSummary.prodSuccessRate24hPct === "number" && Number.isFinite(cpSummary.prodSuccessRate24hPct) ? `${cpSummary.prodSuccessRate24hPct.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%` : "—",
+              val: typeof cpSummary.prodSuccessRate24hPct === "number" && Number.isFinite(cpSummary.prodSuccessRate24hPct) ? `${cpSummary.prodSuccessRate24hPct.toLocaleString("pt-BR", {
+                minimumFractionDigits: 1,
+                maximumFractionDigits: 1
+              })}%` : "—",
               sub: `${(safeCount(cpSummary.prodTurns24h) ?? 0).toLocaleString("pt-BR")} turnos, ${safeCount(cpSummary.prodErrors24h) ?? 0} erros`,
               tone: (cpSummary.prodSuccessRate24hPct ?? 100) >= 95 ? "ok" : "warn"
             },
@@ -2856,129 +4973,285 @@ function createModelRankingTabComponent(ctx, groups) {
             {
               label: "Roteamento e decisão",
               val: hasDecisionApi ? "Decision API" : "Eval-First",
-              sub: policy.forceFree ? "Modo :free ativo" : `Auto #1: ${((_b = controlPlane == null ? void 0 : controlPlane.bestByTier) == null ? void 0 : _b.geral) || "—"}`,
-              tone: "accent"
+              sub: policy.forceFree ? "Modo :free ativo" : `Auto #1: ${((_b = controlPlane == null ? void 0 : controlPlane.bestByTier) == null ? void 0 : _b.geral) ? sanitizeDisplayModelName(String(controlPlane.bestByTier.geral)) : "—"}`,
+              tone: "neutral"
             }
           ].map(
             (k) => h(
               "div",
-              { key: k.label, className: "nm-card-pad", style: { padding: "11px 13px" } },
-              h("div", { style: { fontSize: "11.5px", fontWeight: 500, color: "var(--nm-muted)" } }, k.label),
-              h("div", { className: "nm-num", style: { fontSize: "18px", fontWeight: 700, marginTop: "4px", color: k.tone === "ok" ? "var(--nm-ok)" : k.tone === "warn" ? "var(--nm-warn)" : "var(--nm-fg)" } }, k.val),
-              h("div", { style: { fontSize: "11px", color: "var(--nm-muted)", marginTop: "2px" } }, k.sub)
-            )
-          )
-        ),
-        h(
-          "div",
-          { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "12px" } },
-          // Gráfico 1: SVG Eval Score × Latência × Sucesso 24h (Top 8)
-          h(
-            "div",
-            { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", padding: "12px 14px" } },
-            h(
-              "div",
-              { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-              h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Eval SOTA v2 (score, latência e prod 24h)"),
-              h("span", { className: "nm-num", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, "0–100 pts")
-            ),
-            h(
-              "svg",
-              { viewBox: "0 0 440 212", style: { width: "100%", height: "212px", display: "block" }, role: "img", "aria-label": "Ranking Eval Score por modelo" },
-              cpModels.slice(0, 8).map((m, i) => {
-                var _a2;
-                const y = 8 + i * 25;
-                const score = Math.max(0, Math.min(100, Number(m.evalScore || 0)));
-                const barW = Math.max(4, score / 100 * 190);
-                const color = !m.online ? "var(--nm-danger)" : m.policyState === "blocked" ? "var(--nm-warn)" : m.policyState === "vip" ? "var(--nm-primary)" : "var(--nm-ok)";
-                const shortName = String(m.model || "").split("/").pop() || m.model;
-                const label = shortName.length > 22 ? shortName.slice(0, 20) + "…" : shortName;
-                const prodPct = (_a2 = m.prod24h) == null ? void 0 : _a2.successRate24hPct;
-                return h(
-                  "g",
-                  { key: m.model },
-                  h("text", { x: 0, y: y + 12, fill: "var(--text-secondary, var(--nm-fg-secondary))", fontSize: "10.5", style: { fontFamily: "inherit" } }, label),
-                  h("rect", { x: 150, y: y + 2, width: 190, height: 13, rx: 4, fill: "var(--surface-inset, var(--nm-inset))" }),
-                  h("rect", { x: 150, y: y + 2, width: barW, height: 13, rx: 4, fill: color }),
-                  h(
-                    "text",
-                    { x: 348, y: y + 12, fill: "var(--text-primary, var(--nm-fg))", fontSize: "10", style: { fontFamily: "inherit", fontVariantNumeric: "tabular-nums" } },
-                    `${score.toFixed(1)}, ${fmtMs(m.latencyMs)}${typeof prodPct === "number" ? `, ${Math.round(prodPct)}%` : ""}`
-                  )
-                );
-              })
-            )
-          ),
-          // Gráfico 2: Saúde por Provedor (Provider Health Matrix)
-          h(
-            "div",
-            { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px", padding: "12px 14px" } },
-            h(
-              "div",
-              { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-              h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Saúde por provedor (API NexusMind)"),
-              h("span", { className: "nm-num", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, `${cpProviders.length} provedores`)
-            ),
-            cpProviders.map((p) => {
-              const pct = Math.max(0, Math.min(100, Number(p.healthPct || 0)));
-              const toneColor2 = pct >= 70 ? "var(--nm-ok)" : pct >= 40 ? "var(--nm-warn)" : "var(--nm-danger)";
-              return h(
-                "div",
-                { key: p.provider, style: { display: "flex", flexDirection: "column", gap: "4px" } },
-                h(
-                  "div",
-                  { style: { display: "flex", justifyContent: "space-between", fontSize: "11.5px" } },
-                  h("span", { style: { fontWeight: 600 } }, String(p.provider || "").replace("nexusmind_", "")),
-                  h("span", { className: "nm-num", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${safeCount(p.approved) ?? 0}/${safeCount(p.total) ?? 0} aprov., ${safeCount(p.online) ?? 0} online, ${fmtMs(p.avgLatencyMs)}`)
-                ),
-                h(
-                  "div",
-                  { style: { height: "8px", borderRadius: "999px", backgroundColor: "var(--surface-inset, var(--nm-inset))", overflow: "hidden" } },
-                  h("div", { style: { width: `${Math.max(4, pct)}%`, height: "100%", borderRadius: "999px", backgroundColor: toneColor2 } })
-                )
-              );
-            }),
-            h(
-              "div",
-              { style: { marginTop: "auto", paddingTop: "8px", borderTop: "1px solid var(--nm-border)", fontSize: "10.5px", color: "var(--nm-muted)", display: "flex", justifyContent: "space-between" } },
-              h("span", null, "Hard Gate: Tool Call ≥ 80% + Schema ≥ 80% + Score ≥ 80"),
-              h("span", { className: "nm-mono" }, (controlPlane == null ? void 0 : controlPlane.evalVersion) || "sota-v2")
+              { key: k.label, className: "rt-kpi-cell" },
+              h("span", { className: "rt-kpi-label" }, k.label),
+              h("span", { className: "rt-kpi-val", "data-tone": k.tone }, k.val),
+              h("span", { className: "rt-kpi-sub", title: k.sub }, k.sub)
             )
           )
         )
       ),
-      // 1. Barra compacta de Tier + Critérios de Roteamento (CodeDen + Buzz Theme)
-      h(
+      // 1. Gráficos modernos (espelhando OverviewTab: logos, barras limpas, limiar 80, LED e tooltip no hover)
+      showCharts && h(
         "div",
-        {
-          className: "nm-card-pad",
-          style: { display: "flex", flexDirection: "column", gap: "10px", padding: "12px 14px" }
-        },
-        // Linha 1: Tiers + Ação de Healthcheck
+        { className: "rt-charts-grid", "data-routing-charts": "true" },
+        // Gráfico 1: Melhores modelos
         h(
-          "div",
-          { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
+          "section",
+          {
+            className: "rt-chart-card",
+            "data-routing-chart": "top-models",
+            onMouseLeave: () => setHoveredModel(null)
+          },
           h(
             "div",
-            { className: "nm-segmented", style: { flexWrap: "nowrap", overflowX: "auto", maxWidth: "100%" } },
-            TIER_OPTIONS.map((t) => {
-              const active = selectedTier === t.id;
+            { className: "rt-chart-head" },
+            h(
+              "div",
+              { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
+              h("h4", { className: "rt-section-title" }, "Melhores modelos"),
+              h("span", { className: "rt-section-sub" }, "Nota de avaliação e latência (limiar de aprovação em 80)")
+            ),
+            !cpSummary && h(
+              "span",
+              { className: "rt-meta-age", "data-snapshot-status": cpStatus },
+              h("span", { className: "rt-dot", "data-tone": ageTone, "aria-hidden": "true" }),
+              h("span", null, ageStatusLabel),
+              cpFetchedAt ? h("span", { "data-snapshot-age": "true" }, renderAgeText(React, hostUI, cpFetchedAt, nowMs)) : null
+            )
+          ),
+          hoveredModel && h(
+            "div",
+            { className: "rt-chart-tooltip", role: "status", "data-chart-tooltip": "top-models" },
+            h("span", { className: "rt-chart-tooltip-title" }, hoveredModel.displayName),
+            h(
+              "span",
+              { className: "rt-chart-tooltip-sub" },
+              `Nota ${fmtScorePtBr(hoveredModel.score)} / 100 (${hoveredModel.score >= MODEL_RANKING_APPROVAL_THRESHOLD ? "acima do limiar 80" : "abaixo do limiar 80"})`
+            ),
+            h(
+              "span",
+              { className: "rt-chart-tooltip-sub" },
+              `Latência ${fmtMs(hoveredModel.latencyMs)}${typeof hoveredModel.prodSuccessPct === "number" ? `, sucesso 24h ${Math.round(hoveredModel.prodSuccessPct)}%` : ""}`
+            )
+          ),
+          h(
+            "div",
+            { className: "rt-bar-list", role: "list", "aria-label": "Melhores modelos por nota" },
+            topChartModels.map((m) => {
+              const tone = !m.online ? "danger" : m.policyState === "blocked" ? "warn" : m.policyState === "vip" ? "accent" : m.score >= MODEL_RANKING_APPROVAL_THRESHOLD ? "ok" : "warn";
+              const isHovered = (hoveredModel == null ? void 0 : hoveredModel.model) === m.model;
               return h(
-                "button",
+                "div",
                 {
-                  key: t.id,
-                  type: "button",
-                  className: "nm-seg-btn",
-                  "data-active": active ? "true" : "false",
-                  onClick: () => setSelectedTier(t.id)
+                  key: m.model,
+                  className: "rt-model-bar-row",
+                  role: "listitem",
+                  tabIndex: 0,
+                  "data-hovered": isHovered ? "true" : "false",
+                  "data-chart-model-row": m.model,
+                  onMouseEnter: () => setHoveredModel(m),
+                  onFocus: () => setHoveredModel(m),
+                  onBlur: () => setHoveredModel(null)
                 },
-                t.label
+                h(
+                  "div",
+                  { className: "rt-model-bar-id", title: m.model },
+                  renderBrandIcon(React, {
+                    model: m.model,
+                    groupId: m.provider,
+                    size: 16,
+                    hostIcons
+                  }),
+                  h("span", { className: "rt-model-bar-name" }, m.displayName)
+                ),
+                h(
+                  "div",
+                  {
+                    className: "rt-track-wrap",
+                    title: `Nota ${fmtScorePtBr(m.score)} (limiar de aprovação: ${MODEL_RANKING_APPROVAL_THRESHOLD})`
+                  },
+                  h("div", { className: "rt-track-approved-zone", "aria-hidden": "true" }),
+                  h("div", {
+                    className: "rt-track-threshold",
+                    "data-threshold-marker": String(MODEL_RANKING_APPROVAL_THRESHOLD),
+                    "aria-hidden": "true"
+                  }),
+                  h("div", {
+                    className: "rt-track-fill",
+                    "data-tone": tone,
+                    style: { width: `${Math.max(3, Math.min(100, m.score))}%` }
+                  })
+                ),
+                h("span", { className: "rt-bar-score" }, fmtScorePtBr(m.score)),
+                h("span", { className: "rt-bar-lat" }, fmtMs(m.latencyMs))
               );
             })
           ),
           h(
             "div",
-            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            { className: "rt-threshold-legend" },
+            h("span", null, `Faixa de aprovação marcada em ${MODEL_RANKING_APPROVAL_THRESHOLD} pontos`),
+            h("span", { className: "nm-num" }, "Escala 0–100")
+          )
+        ),
+        // Gráfico 2: Saúde por provedor
+        h(
+          "section",
+          {
+            className: "rt-chart-card",
+            "data-routing-chart": "provider-health",
+            onMouseLeave: () => setHoveredProvider(null)
+          },
+          h(
+            "div",
+            { className: "rt-chart-head" },
+            h(
+              "div",
+              { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
+              h("h4", { className: "rt-section-title" }, "Saúde por provedor"),
+              h("span", { className: "rt-section-sub" }, "Aprovados sobre total e estado online")
+            ),
+            h("span", { className: "rt-section-sub nm-num" }, `${providerHealthItems.length} provedores`)
+          ),
+          hoveredProvider && h(
+            "div",
+            { className: "rt-chart-tooltip", role: "status", "data-chart-tooltip": "provider-health" },
+            h("span", { className: "rt-chart-tooltip-title" }, hoveredProvider.displayName),
+            h(
+              "span",
+              { className: "rt-chart-tooltip-sub" },
+              `${hoveredProvider.approved}/${hoveredProvider.total} aprovados (${hoveredProvider.healthPct}%), ${hoveredProvider.online} online`
+            ),
+            h(
+              "span",
+              { className: "rt-chart-tooltip-sub" },
+              `Latência média ${fmtMs(hoveredProvider.avgLatencyMs)}`
+            )
+          ),
+          h(
+            "div",
+            { className: "rt-bar-list", role: "list", "aria-label": "Saúde por provedor" },
+            providerHealthItems.map((p) => {
+              const pct = Math.max(0, Math.min(100, p.healthPct));
+              const ledTone = p.online > 0 && pct >= 70 ? "ok" : p.online > 0 || pct >= 40 ? "warn" : "danger";
+              const barTone = pct >= 70 ? "ok" : pct >= 40 ? "warn" : "danger";
+              const isHovered = (hoveredProvider == null ? void 0 : hoveredProvider.provider) === p.provider;
+              return h(
+                "div",
+                {
+                  key: p.provider,
+                  className: "rt-prov-row",
+                  role: "listitem",
+                  tabIndex: 0,
+                  "data-hovered": isHovered ? "true" : "false",
+                  "data-chart-provider-row": p.provider,
+                  onMouseEnter: () => setHoveredProvider(p),
+                  onFocus: () => setHoveredProvider(p),
+                  onBlur: () => setHoveredProvider(null)
+                },
+                h(
+                  "div",
+                  { className: "rt-prov-head" },
+                  h(
+                    "span",
+                    { className: "rt-prov-left" },
+                    renderBrandIcon(React, {
+                      platform: p.provider,
+                      groupId: p.provider,
+                      groupLabel: p.displayName,
+                      size: 16,
+                      hostIcons
+                    }),
+                    h("span", { className: "rt-prov-name" }, p.displayName),
+                    h("span", {
+                      className: "nm-led",
+                      "data-tone": ledTone,
+                      "data-provider-led": p.provider,
+                      title: `${p.online} online`,
+                      "aria-label": `${p.online} online`
+                    })
+                  ),
+                  h(
+                    "span",
+                    { className: "rt-prov-metrics" },
+                    h("span", { className: "rt-prov-approved" }, `${p.approved}/${p.total} aprov.`),
+                    h("span", null, fmtMs(p.avgLatencyMs))
+                  )
+                ),
+                h(
+                  "div",
+                  { className: "rt-track-wrap", title: `${p.approved} de ${p.total} aprovados (${pct}%)` },
+                  h("div", {
+                    className: "rt-track-fill",
+                    "data-tone": barTone,
+                    style: { width: `${Math.max(pct > 0 ? 4 : 0, pct)}%` }
+                  })
+                )
+              );
+            })
+          ),
+          h(
+            "div",
+            { className: "rt-threshold-legend" },
+            h("span", null, "Corte: tool-calling ≥ 80%, schema ≥ 80% e nota ≥ 80"),
+            h("span", { className: "nm-mono" }, (controlPlane == null ? void 0 : controlPlane.evalVersion) || "sota-v2")
+          )
+        )
+      ),
+      // 2. FilterBar local
+      // TODO(T171): substituir esta barra local pelo componente compartilhado src/ui/FilterBar.tsx
+      // quando a entrega T171 entrar na base, mantendo o mesmo contrato de filtros.
+      h(
+        "section",
+        { className: "rt-filter-bar", "data-routing-filter-bar": "true" },
+        // Linha 1: Chips de provedor com logo + ações rápidas
+        h(
+          "div",
+          { className: "rt-filter-row" },
+          h(
+            "div",
+            { className: "rt-provider-chips", role: "group", "aria-label": "Filtrar por provedor" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "rt-chip",
+                "data-provider-chip": "all",
+                "data-active": selectedProvider === "all" ? "true" : "false",
+                onClick: () => {
+                  setSelectedProvider("all");
+                  setCurrentPage(1);
+                }
+              },
+              h("span", null, "Todos"),
+              h("span", { className: "rt-chip-count" }, String(providerChipOptions.totalActive))
+            ),
+            providerChipOptions.providers.map(
+              (prov) => h(
+                "button",
+                {
+                  key: prov.id,
+                  type: "button",
+                  className: "rt-chip",
+                  "data-provider-chip": prov.id,
+                  "data-active": selectedProvider === prov.id ? "true" : "false",
+                  onClick: () => {
+                    setSelectedProvider(prov.id);
+                    setCurrentPage(1);
+                  }
+                },
+                renderBrandIcon(React, {
+                  brand: prov.brand,
+                  groupId: prov.id,
+                  groupLabel: prov.label,
+                  size: 14,
+                  hostIcons
+                }),
+                h("span", null, prov.label),
+                h("span", { className: "rt-chip-count" }, String(prov.count))
+              )
+            )
+          ),
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
             onQuickProtectVips && h(
               "button",
               {
@@ -2997,10 +5270,10 @@ function createModelRankingTabComponent(ctx, groups) {
                 "data-variant": "soft",
                 "data-run-manual-eval": "true",
                 onClick: handleRunManualEval,
-                disabled: runningEval || probingTop || visibleRows.length === 0,
-                title: "Testa Tool-Calling, integridade e latência dos top 8 modelos e atualiza o Ranking + OrgFy"
+                disabled: runningEval || probingTop || paged.items.length === 0,
+                title: "Testa tool-calling, integridade e latência dos top 8 modelos e atualiza o Ranking e o OrgFy"
               },
-              runningEval ? evalProgress || "Rodando Eval..." : "Rodar Eval (Top 8)"
+              runningEval ? evalProgress || "Rodando eval..." : "Rodar eval (top 8)"
             ),
             h(
               "button",
@@ -3011,182 +5284,183 @@ function createModelRankingTabComponent(ctx, groups) {
                 onClick: handleProbeTopCandidates,
                 disabled: probingTop || runningEval
               },
-              probingTop ? "Testando..." : "Testar Top 6"
+              probingTop ? "Testando..." : "Testar top 6"
             )
           )
         ),
-        // Linha 2: Critérios de Política (Estratégia, Teto de Custo, Forçar :free, Busca)
+        // Linha 2: Tier, Critério, Teto de custo, Busca e toggles
         h(
           "div",
-          {
-            style: {
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: "10px",
-              paddingTop: "8px",
-              borderTop: "1px solid var(--border-primary, var(--nm-border))"
-            }
-          },
+          { className: "rt-filter-controls" },
           h(
-            "div",
-            { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
-            // Estratégia
+            "label",
+            { className: "rt-field" },
+            h("span", { className: "rt-field-label" }, "Tier"),
             h(
-              "label",
-              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "var(--text-secondary, var(--nm-muted))" } },
-              "Critério:",
-              h(
-                "select",
-                {
-                  className: "nm-select",
-                  value: policy.strategy,
-                  onChange: (e) => updatePolicy((p) => ({ ...p, strategy: e.target.value })),
-                  style: {
-                    backgroundColor: "var(--surface-inset, var(--nm-inset))",
-                    color: "var(--text-primary, var(--nm-fg))",
-                    border: "1px solid var(--border-primary, var(--nm-border))",
-                    borderRadius: "6px",
-                    padding: "4px 8px",
-                    fontSize: "11.5px"
-                  }
-                },
-                STRATEGY_OPTIONS.map((s) => h("option", { key: s.id, value: s.id }, s.label))
-              )
-            ),
-            // Teto de custo por requisição
-            h(
-              "label",
-              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "var(--text-secondary, var(--nm-muted))" } },
-              "Teto custo/req:",
-              h(
-                "select",
-                {
-                  className: "nm-select",
-                  value: policy.maxCostPerReqUsd === null ? "" : String(policy.maxCostPerReqUsd),
-                  onChange: (e) => {
-                    const v = e.target.value ? Number(e.target.value) : null;
-                    updatePolicy((p) => ({ ...p, maxCostPerReqUsd: v }));
-                  },
-                  style: {
-                    backgroundColor: "var(--surface-inset, var(--nm-inset))",
-                    color: "var(--text-primary, var(--nm-fg))",
-                    border: "1px solid var(--border-primary, var(--nm-border))",
-                    borderRadius: "6px",
-                    padding: "4px 8px",
-                    fontSize: "11.5px"
-                  }
-                },
-                h("option", { value: "" }, "Sem teto"),
-                h("option", { value: "0.005" }, "≤ US$ 0,005"),
-                h("option", { value: "0.02" }, "≤ US$ 0,020"),
-                h("option", { value: "0.05" }, "≤ US$ 0,050")
-              )
-            ),
-            // Toggle Forçar :free (explicitamente pedido)
-            h(
-              "label",
+              "select",
               {
-                style: {
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  fontSize: "11px",
-                  padding: "4px 9px",
-                  borderRadius: "7px",
-                  cursor: "pointer",
-                  border: `1px solid ${policy.forceFree ? "var(--nm-primary-border)" : "var(--nm-border)"}`,
-                  backgroundColor: policy.forceFree ? "var(--nm-primary-soft)" : "transparent",
-                  color: policy.forceFree ? "var(--nm-primary-text)" : "var(--nm-fg-secondary)",
-                  fontWeight: policy.forceFree ? "600" : "500"
+                className: "nm-select",
+                "data-filter-tier": "true",
+                value: selectedTier,
+                onChange: (e) => {
+                  setSelectedTier(e.target.value);
+                  setCurrentPage(1);
                 }
               },
-              h("input", {
-                type: "checkbox",
-                className: "nm-check",
-                checked: policy.forceFree,
-                onChange: (e) => updatePolicy((p) => ({ ...p, forceFree: Boolean(e.target.checked) }))
-              }),
-              "Forçar modelos :free"
-            ),
-            // Filtro elegíveis para auto-designação
-            h(
-              "label",
-              { style: { display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", color: "var(--nm-muted)", cursor: "pointer" } },
-              h("input", {
-                type: "checkbox",
-                className: "nm-check",
-                checked: onlyAutoEligible,
-                onChange: (e) => setOnlyAutoEligible(Boolean(e.target.checked))
-              }),
-              "Só elegíveis (Auto)"
+              TIER_OPTIONS.map((t) => h("option", { key: t.id, value: t.id }, t.label))
             )
           ),
-          h("input", {
-            type: "text",
-            className: "nm-input",
-            placeholder: "Filtrar modelo...",
-            value: searchFilter,
-            onChange: (e) => setSearchFilter(e.target.value),
-            style: { width: "170px", fontSize: "11.5px" }
-          })
+          h(
+            "label",
+            { className: "rt-field" },
+            h("span", { className: "rt-field-label" }, "Critério"),
+            h(
+              "select",
+              {
+                className: "nm-select",
+                "data-filter-strategy": "true",
+                value: policy.strategy,
+                onChange: (e) => {
+                  updatePolicy((p) => ({ ...p, strategy: e.target.value }));
+                  setCurrentPage(1);
+                }
+              },
+              STRATEGY_OPTIONS.map((s) => h("option", { key: s.id, value: s.id }, s.label))
+            )
+          ),
+          h(
+            "label",
+            { className: "rt-field" },
+            h("span", { className: "rt-field-label" }, "Teto custo/req"),
+            h(
+              "select",
+              {
+                className: "nm-select",
+                "data-filter-cost-cap": "true",
+                value: policy.maxCostPerReqUsd === null ? "" : String(policy.maxCostPerReqUsd),
+                onChange: (e) => {
+                  const v = e.target.value ? Number(e.target.value) : null;
+                  updatePolicy((p) => ({ ...p, maxCostPerReqUsd: v }));
+                  setCurrentPage(1);
+                }
+              },
+              h("option", { value: "" }, "Sem teto"),
+              h("option", { value: "0.005" }, "≤ US$ 0,005"),
+              h("option", { value: "0.02" }, "≤ US$ 0,020"),
+              h("option", { value: "0.05" }, "≤ US$ 0,050")
+            )
+          ),
+          h(
+            "label",
+            { className: "rt-field" },
+            h("span", { className: "rt-field-label" }, "Buscar"),
+            h("input", {
+              type: "text",
+              className: "nm-input",
+              "data-filter-search": "true",
+              placeholder: "Filtrar modelo...",
+              value: searchFilter,
+              onChange: (e) => {
+                setSearchFilter(e.target.value);
+                setCurrentPage(1);
+              }
+            })
+          )
+        ),
+        // Linha 3: Toggles compactos
+        h(
+          "div",
+          { className: "rt-toggles" },
+          h(
+            "label",
+            {
+              className: "rt-toggle-pill",
+              "data-active": onlyAutoEligible ? "true" : "false"
+            },
+            h("input", {
+              type: "checkbox",
+              className: "nm-check",
+              "data-filter-only-eligible": "true",
+              checked: onlyAutoEligible,
+              onChange: (e) => {
+                setOnlyAutoEligible(Boolean(e.target.checked));
+                setCurrentPage(1);
+              }
+            }),
+            "Só elegíveis"
+          ),
+          h(
+            "label",
+            {
+              className: "rt-toggle-pill",
+              "data-active": policy.forceFree ? "true" : "false"
+            },
+            h("input", {
+              type: "checkbox",
+              className: "nm-check",
+              "data-filter-force-free": "true",
+              checked: policy.forceFree,
+              onChange: (e) => {
+                updatePolicy((p) => ({ ...p, forceFree: Boolean(e.target.checked) }));
+                setCurrentPage(1);
+              }
+            }),
+            "Forçar modelos :free"
+          )
         )
       ),
-      // 2. Faixa única do Modelo #1 Eleito + Aplicação Direta (com acento herdado do Buzz)
+      // 3. Faixa única do Modelo #1 eleito + aplicação direta em agente
       h(
         "div",
         {
-          className: "nm-card-pad",
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "12px",
-            padding: "11px 14px",
-            borderColor: activeWinner ? "var(--nm-primary-border)" : "var(--nm-border)"
-          }
+          className: "rt-winner-bar",
+          "data-has-winner": activeWinner ? "true" : "false",
+          "data-routing-winner": "true"
         },
         h(
           "div",
-          { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
+          { className: "rt-winner-left" },
           h(
             "span",
             { className: "nm-pill", "data-tone": "accent" },
             (activeWinner == null ? void 0 : activeWinner.pinned) ? "Fixado" : "Auto #1"
           ),
+          activeWinner && renderBrandIcon(React, {
+            model: activeWinner.model,
+            platform: activeWinner.platform,
+            groupId: activeWinner.group,
+            size: 16,
+            hostIcons
+          }),
           h(
             "span",
-            { className: "nm-mono", style: { fontSize: "13px", fontWeight: "700", color: "var(--nm-fg)" } },
-            activeWinner ? activeWinner.model : "Nenhum elegível"
+            {
+              className: "rt-winner-name",
+              title: activeWinner ? activeWinner.model : void 0
+            },
+            activeWinner ? sanitizeDisplayModelName(activeWinner.model) : "Nenhum elegível"
           ),
           activeWinner && h(
             "span",
             { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } },
-            `score ${activeWinner.score}, ${activeWinner.calls.toLocaleString("pt-BR")} reqs, ${fmtCost(activeWinner.avgCostUsd)}`
-          ),
-          h(
-            "span",
-            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `(${usageSampleSize.toLocaleString("pt-BR")} chamadas, ${policy.autoAssignBlocked.length} bloqueados p/ auto)`
+            `nota ${fmtScorePtBr(activeWinner.score)}, ${activeWinner.calls.toLocaleString("pt-BR")} reqs, ${fmtCost(activeWinner.avgCostUsd)}`
           )
         ),
         agentsList.length > 0 && h(
           "div",
-          { style: { display: "flex", alignItems: "center", gap: "8px" } },
+          { className: "rt-winner-apply" },
           h(
             "select",
             {
               className: "nm-select",
+              "aria-label": "Selecionar agente para aplicar modelo",
               value: selectedAgentKey,
-              onChange: (e) => setSelectedAgentKey(e.target.value),
-              style: { fontSize: "11.5px" }
+              onChange: (e) => setSelectedAgentKey(e.target.value)
             },
             agentsList.map(
               (a) => {
                 var _a2;
-                return h("option", { key: a.key, value: a.key }, `${a.name || a.key} (${((_a2 = a.config) == null ? void 0 : _a2.model) || "padrão"})`);
+                return h("option", { key: a.key, value: a.key }, `${a.name || a.key} (${sanitizeDisplayModelName(String(((_a2 = a.config) == null ? void 0 : _a2.model) || "padrão"))})`);
               }
             )
           ),
@@ -3197,232 +5471,302 @@ function createModelRankingTabComponent(ctx, groups) {
               className: "nm-btn",
               "data-variant": "soft",
               onClick: () => handleApplyModel(activeWinner.model, activeWinner.group),
-              disabled: applyingModel !== null,
-              style: { padding: "5px 10px", fontSize: "11.5px" }
+              disabled: applyingModel !== null
             },
             "Aplicar #1"
           )
         )
       ),
-      // 3. Tabela minimalista de Ranking + Controle de Auto-Designação por Modelo
+      // 4. Tabela de duas camadas sem rolagem horizontal (cartões abaixo de 720 px)
       h(
-        "div",
-        { className: "nm-card", style: { overflowX: "auto" } },
+        "section",
+        { className: "rt-table-card" },
         h(
           "table",
-          { className: "nm-table" },
+          { className: "rt-table", "data-testid": "routing-ranking-table" },
+          h(
+            "colgroup",
+            null,
+            h("col", { className: "rt-col-rank" }),
+            h("col", { className: "rt-col-model" }),
+            h("col", { className: "rt-col-score" }),
+            h("col", { className: "rt-col-lat" }),
+            h("col", { className: "rt-col-calls" }),
+            h("col", { className: "rt-col-cost" }),
+            h("col", { className: "rt-col-mode" }),
+            h("col", { className: "rt-col-actions" })
+          ),
           h(
             "thead",
             null,
             h(
               "tr",
-              {
-                style: {
-                  borderBottom: "1px solid var(--border-primary, var(--nm-border))",
-                  textAlign: "left",
-                  color: "var(--text-secondary, var(--nm-muted))",
-                  fontSize: "11.5px"
-                }
-              },
-              ["#", "Modelo", "Auto-designação", "Score", "Na escada", "Estado", "Chamadas", "Latência p50", "Custo", "Ações"].map(
-                (col) => h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
-              )
+              null,
+              h("th", { key: "rank" }, "#"),
+              renderSortHeader("Modelo", "model"),
+              renderSortHeader("Nota", "score", "right"),
+              renderSortHeader("Latência p50", "latency", "right"),
+              renderSortHeader("Chamadas", "calls", "right"),
+              renderSortHeader("Custo", "cost", "right"),
+              h("th", { key: "mode" }, "Modo"),
+              h("th", { key: "actions", "data-align": "right" }, "Ações")
             )
           ),
           h(
             "tbody",
             null,
-            visibleRows.length === 0 ? h(
+            paged.items.length === 0 ? h(
               "tr",
-              null,
+              { className: "rt-empty-row" },
               h(
                 "td",
-                { colSpan: 10, style: { padding: "24px", textAlign: "center", color: "var(--text-secondary, var(--nm-muted))" } },
+                {
+                  colSpan: 8,
+                  style: {
+                    padding: "24px 16px",
+                    textAlign: "center",
+                    color: "var(--nm-muted)"
+                  }
+                },
                 "Nenhum modelo corresponde aos critérios atuais."
               )
-            ) : visibleRows.map((row, idx) => {
+            ) : paged.items.map((row, idx) => {
               var _a2;
+              const displayRank = (paged.page - 1) * pageSize + idx + 1;
+              const cleanName = sanitizeDisplayModelName(row.model);
               const isPinned = pinnedForTier === row.model;
               const ledTone = row.quarantined ? "danger" : row.online === true ? "ok" : row.online === false ? "danger" : "idle";
               const healthLabel = row.quarantined ? "Quarentena" : row.online === true ? "Online" : row.online === false ? "Erro" : "Sem teste";
-              const healthColor = row.quarantined ? "var(--nm-danger)" : row.online === true ? "var(--nm-ok)" : row.online === false ? "var(--nm-danger)" : "var(--text-secondary, var(--nm-muted))";
+              const groupShort = formatProviderDisplayName(row.group);
+              const latMs = resolveRowLatencyMs(row);
+              const costLabel = fmtCost(row.avgCostUsd, {
+                isFree: row.isFree,
+                estimatedProbeUsd: ((_a2 = qualityBench == null ? void 0 : qualityBench[row.model]) == null ? void 0 : _a2.estimatedCostUsd) ?? null
+              });
+              const modeControl = onSetModelAccessMode ? renderIconActionGroup(React, `Modo de acesso de ${cleanName}`, [
+                renderIconAction(React, {
+                  kind: "auto",
+                  "aria-label": `Auto para ${cleanName}`,
+                  title: "Auto: liberado para pool automático dos agentes",
+                  active: row.accessMode === "auto",
+                  hostUI,
+                  onClick: () => onSetModelAccessMode(row.model, "auto"),
+                  dataAttrs: { "data-row-mode": "auto", "data-model": row.model }
+                }),
+                renderIconAction(React, {
+                  kind: "vip",
+                  "aria-label": `VIP para ${cleanName}`,
+                  title: "VIP: reservado para Iris e Conselho",
+                  active: row.accessMode === "vip",
+                  hostUI,
+                  onClick: () => onSetModelAccessMode(row.model, "vip"),
+                  dataAttrs: { "data-row-mode": "vip", "data-model": row.model }
+                }),
+                renderIconAction(React, {
+                  kind: "block",
+                  "aria-label": `Bloquear ${cleanName}`,
+                  title: "Bloqueado para roteamento automático",
+                  active: row.accessMode === "blocked",
+                  destructive: true,
+                  hostUI,
+                  onClick: () => onSetModelAccessMode(row.model, "blocked"),
+                  dataAttrs: { "data-row-mode": "blocked", "data-model": row.model }
+                })
+              ]) : renderIconAction(React, {
+                kind: row.autoAssignBlocked ? "block" : "auto",
+                "aria-label": row.autoAssignBlocked ? `Desbloquear ${cleanName}` : `Bloquear ${cleanName} para auto`,
+                title: row.autoAssignBlocked ? "Bloqueado para auto (clique para liberar)" : "Liberado para auto (clique para bloquear)",
+                active: !row.autoAssignBlocked,
+                destructive: row.autoAssignBlocked,
+                hostUI,
+                onClick: () => toggleAutoAssignBlock(row.model)
+              });
               return h(
                 "tr",
                 {
                   key: row.model,
-                  style: {
-                    borderBottom: "1px solid var(--border-primary, var(--nm-border))",
-                    opacity: row.autoAssignBlocked ? 0.65 : 1
-                  }
+                  "data-ranking-row": row.model,
+                  "data-blocked": row.autoAssignBlocked ? "true" : "false"
                 },
-                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, `${idx + 1}`),
+                h("td", { className: "rt-cell-muted nm-num" }, String(displayRank)),
+                // Coluna Modelo em 2 camadas
                 h(
                   "td",
-                  { style: { padding: "8px 12px", fontWeight: "500", color: "var(--text-primary, var(--nm-fg))" } },
-                  h("span", null, row.model),
+                  { "data-col": "model" },
                   h(
-                    "span",
-                    { style: { marginLeft: "6px", fontSize: "11px", color: "var(--text-secondary, var(--nm-muted))" } },
-                    row.group.replace("nexusmind_", "")
-                  ),
-                  row.isFree && h(
-                    "span",
-                    { className: "nm-pill", style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" } },
-                    "Grátis"
-                  ),
-                  isPinned && h(
-                    "span",
-                    { className: "nm-pill", "data-tone": "accent", style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" } },
-                    "Fixado"
-                  )
-                ),
-                // Controle 1-clique em 3 estados: Auto | VIP | Bloq.
-                h(
-                  "td",
-                  { style: { padding: "8px 12px" } },
-                  onSetModelAccessMode ? h(
                     "div",
-                    { className: "nm-mode-group" },
-                    [
-                      { id: "auto", label: "Auto" },
-                      { id: "vip", label: "VIP" },
-                      { id: "blocked", label: "Bloq." }
-                    ].map(
-                      (opt) => h(
-                        "button",
-                        {
-                          key: opt.id,
-                          type: "button",
-                          className: "nm-mode-btn",
-                          "data-active": row.accessMode === opt.id ? opt.id : void 0,
-                          onClick: () => onSetModelAccessMode(row.model, opt.id),
-                          title: opt.id === "auto" ? "Liberado para pool automático dos agentes" : opt.id === "vip" ? "Reservado apenas para Iris e Conselho" : "Bloqueado para roteamento automático"
-                        },
-                        opt.label
+                    { className: "rt-model-cell" },
+                    h(
+                      "span",
+                      { className: "rt-model-icon" },
+                      renderBrandIcon(React, {
+                        model: row.model,
+                        platform: row.platform,
+                        groupId: row.group,
+                        size: 16,
+                        hostIcons
+                      })
+                    ),
+                    h(
+                      "div",
+                      { className: "rt-model-layers" },
+                      h(
+                        "div",
+                        { className: "rt-model-top" },
+                        h(
+                          "span",
+                          { className: "rt-model-name", title: row.model, "data-model-display": "true" },
+                          cleanName
+                        ),
+                        isPinned && h("span", { className: "rt-mini-tag", "data-tone": "accent" }, "Fixado"),
+                        row.isFree && h("span", { className: "rt-mini-tag" }, "Grátis")
+                      ),
+                      h(
+                        "div",
+                        { className: "rt-model-sub", "data-model-sub": "true" },
+                        h("span", null, groupShort),
+                        row.toolCallOk !== null && h(
+                          "span",
+                          {
+                            className: "rt-tc-badge",
+                            "data-ok": row.toolCallOk ? "true" : "false",
+                            title: row.toolCallOk ? "Tool-calling validado" : "Falha no tool-calling"
+                          },
+                          row.toolCallOk ? "TC" : "TC!"
+                        ),
+                        h(
+                          "span",
+                          {
+                            className: "rt-status-inline",
+                            "data-tone": ledTone === "idle" ? void 0 : ledTone,
+                            title: row.inLadder ? `Ativo na escada${row.ladderTiers.length ? ` (${row.ladderTiers.join(", ")})` : ""}` : row.ladderExclusionReason || healthLabel
+                          },
+                          h("span", { className: "nm-led", "data-tone": ledTone === "idle" ? void 0 : ledTone }),
+                          healthLabel
+                        )
                       )
                     )
-                  ) : h(
-                    "button",
-                    {
-                      onClick: () => toggleAutoAssignBlock(row.model),
-                      className: "nm-btn",
-                      style: { padding: "3px 8px", fontSize: "11px" }
-                    },
-                    row.autoAssignBlocked ? "Bloq." : "Auto"
                   )
+                ),
+                // Colunas numéricas compactas
+                h(
+                  "td",
+                  { className: "rt-cell-num rt-cell-score", "data-col": "score", "data-label": "Nota" },
+                  fmtScorePtBr(row.score)
                 ),
                 h(
                   "td",
-                  { className: "nm-num", style: { padding: "8px 12px", fontWeight: "600", color: "var(--nm-fg)" } },
-                  `${row.score}`,
-                  row.toolCallOk !== null && h(
-                    "span",
-                    {
-                      className: "nm-pill",
-                      "data-tone": row.toolCallOk ? "ok" : "danger",
-                      style: { marginLeft: "6px", fontSize: "9.5px", padding: "1px 5px" },
-                      title: row.toolCallOk ? "Tool-Calling validado" : "Falha no Tool-Calling"
-                    },
-                    row.toolCallOk ? "TC" : "TC!"
-                  )
+                  { className: "rt-cell-num rt-cell-muted", "data-col": "latency", "data-label": "Latência p50" },
+                  fmtMs(latMs)
                 ),
                 h(
                   "td",
-                  {
-                    style: { padding: "8px 12px", fontSize: "11px", maxWidth: "220px" },
-                    title: row.inLadder ? `Ativo na escada do Control Plane${row.ladderTiers.length ? ` (${row.ladderTiers.join(", ")})` : ""}` : row.ladderExclusionReason || "Fora da escada"
-                  },
-                  row.inLadder ? h(
-                    "span",
-                    { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } },
-                    "Sim"
-                  ) : h(
-                    "div",
-                    { style: { display: "flex", flexDirection: "column", gap: "2px", alignItems: "flex-start" } },
-                    h(
-                      "span",
-                      {
-                        className: "nm-pill",
-                        "data-tone": row.ladderExclusionReason === "VIP" ? "accent" : row.ladderExclusionReason === "bloqueado" ? "warn" : "danger",
-                        style: { fontSize: "10px", padding: "1px 6px" }
-                      },
-                      "Não"
-                    ),
-                    row.ladderExclusionReason && h(
-                      "span",
-                      {
-                        style: {
-                          fontSize: "10.5px",
-                          color: "var(--text-secondary, var(--nm-muted))",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          maxWidth: "200px",
-                          display: "inline-block"
-                        }
-                      },
-                      row.ladderExclusionReason
-                    )
-                  )
+                  { className: "rt-cell-num rt-cell-muted", "data-col": "calls", "data-label": "Chamadas" },
+                  row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"
                 ),
                 h(
                   "td",
-                  { className: "nm-num", style: { padding: "8px 12px", fontSize: "11.5px", color: healthColor, whiteSpace: "nowrap" } },
-                  h(
-                    "span",
-                    { style: { display: "inline-flex", alignItems: "center", gap: "6px" } },
-                    h("span", { className: "nm-led", "data-tone": ledTone === "idle" ? void 0 : ledTone }),
-                    healthLabel
-                  )
+                  { className: "rt-cell-num rt-cell-muted", "data-col": "cost", "data-label": "Custo" },
+                  costLabel
                 ),
-                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-fg-secondary))" } }, row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"),
-                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtMs(row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs)),
-                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtCost(row.avgCostUsd, { isFree: row.isFree, estimatedProbeUsd: ((_a2 = qualityBench == null ? void 0 : qualityBench[row.model]) == null ? void 0 : _a2.estimatedCostUsd) ?? null })),
+                // Modo Auto/VIP/Bloq como IconAction
+                h("td", { "data-col": "mode" }, modeControl),
+                // Ações Fixar, Testar, Aplicar como IconAction
                 h(
                   "td",
-                  { style: { padding: "8px 12px", whiteSpace: "nowrap" } },
+                  { "data-col": "actions" },
                   h(
                     "div",
-                    { style: { display: "flex", gap: "5px" } },
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": isPinned ? "soft" : "ghost",
-                        onClick: () => togglePinForTier(row.model),
-                        title: isPinned ? "Desafixar deste tier" : `Fixar como padrão para ${selectedTier}`,
-                        style: { padding: "3px 8px", fontSize: "11px" }
-                      },
-                      isPinned ? "Desafixar" : "Fixar"
-                    ),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": "ghost",
-                        onClick: () => onTestSingleModel(row.model),
-                        style: { padding: "3px 8px", fontSize: "11px" }
-                      },
-                      "Testar"
-                    ),
-                    agentsList.length > 0 && row.accessMode !== "blocked" && h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": "soft",
-                        onClick: () => handleApplyModel(row.model, row.group),
-                        disabled: applyingModel === row.model,
-                        style: { padding: "3px 8px", fontSize: "11px", fontWeight: "600" }
-                      },
-                      applyingModel === row.model ? "..." : "Aplicar"
-                    )
+                    { className: "rt-cell-actions" },
+                    renderIconAction(React, {
+                      kind: "pin",
+                      "aria-label": isPinned ? `Desafixar ${cleanName}` : `Fixar ${cleanName} neste tier`,
+                      title: isPinned ? "Desafixar deste tier" : `Fixar como padrão para ${selectedTier}`,
+                      active: isPinned,
+                      hostUI,
+                      onClick: () => togglePinForTier(row.model),
+                      dataAttrs: { "data-row-action": "pin", "data-model": row.model }
+                    }),
+                    renderIconAction(React, {
+                      kind: "test",
+                      "aria-label": `Testar ${cleanName}`,
+                      title: "Testar latência e resposta HTTP 200",
+                      hostUI,
+                      onClick: () => void onTestSingleModel(row.model),
+                      dataAttrs: { "data-row-action": "test", "data-model": row.model }
+                    }),
+                    renderIconAction(React, {
+                      kind: "apply",
+                      "aria-label": `Aplicar ${cleanName} no agente`,
+                      title: agentsList.length === 0 ? "Nenhum agente selecionado" : row.accessMode === "blocked" ? "Modelo bloqueado" : "Aplicar este modelo no agente selecionado",
+                      disabled: agentsList.length === 0 || row.accessMode === "blocked" || applyingModel === row.model,
+                      busy: applyingModel === row.model,
+                      hostUI,
+                      onClick: () => void handleApplyModel(row.model, row.group),
+                      dataAttrs: { "data-row-action": "apply", "data-model": row.model }
+                    })
                   )
                 )
               );
             })
+          )
+        ),
+        // Rodapé de paginação 25/50
+        h(
+          "div",
+          { className: "rt-pagination", "data-routing-pagination": "true" },
+          h(
+            "span",
+            null,
+            paged.total === 0 ? "0 modelos" : `Mostrando ${paged.startIdx}–${paged.endIdx} de ${paged.total.toLocaleString("pt-BR")} modelos`
+          ),
+          h(
+            "div",
+            { className: "rt-page-controls" },
+            h(
+              "div",
+              { className: "nm-segmented", role: "group", "aria-label": "Itens por página" },
+              PAGE_SIZE_OPTIONS.map(
+                (sz) => h(
+                  "button",
+                  {
+                    key: sz,
+                    type: "button",
+                    className: "nm-seg-btn",
+                    "data-page-size": String(sz),
+                    "data-active": pageSize === sz ? "true" : "false",
+                    onClick: () => {
+                      setPageSize(sz);
+                      setCurrentPage(1);
+                    }
+                  },
+                  `${sz}/pág`
+                )
+              )
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-page-nav": "prev",
+                disabled: paged.page <= 1,
+                onClick: () => setCurrentPage((p) => Math.max(1, p - 1))
+              },
+              "Anterior"
+            ),
+            h("span", { className: "nm-num" }, `${paged.page}/${paged.totalPages}`),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-page-nav": "next",
+                disabled: paged.page >= paged.totalPages,
+                onClick: () => setCurrentPage((p) => Math.min(paged.totalPages, p + 1))
+              },
+              "Próxima"
+            )
           )
         )
       )
@@ -5061,699 +7405,6 @@ async function loadLocalGroupHealth(ctx, opts = {}) {
     source: "mcp",
     route
   };
-}
-const HOST_ICON_CANDIDATE_KEYS = [
-  { brand: "claude", keys: ["ClaudeLogoArtwork", "ClaudeLogoIcon", "ClaudeIcon", "claude"] },
-  { brand: "openai", keys: ["CodexLogoArtwork", "OpenAILogoArtwork", "OpenAILogoIcon", "openai", "codex"] },
-  { brand: "grok", keys: ["GrokLogoIcon", "GrokLogoArtwork", "GrokIcon", "grok"] },
-  { brand: "deepseek", keys: ["DeepSeekLogoIcon", "DeepSeekLogoArtwork", "DeepSeekIcon", "deepseek"] },
-  { brand: "glm", keys: ["ZaiLogoIcon", "ZaiLogoArtwork", "ZaiIcon", "glm", "zai"] },
-  { brand: "kimi", keys: ["KimiLogoIcon", "KimiLogoArtwork", "KimiIcon", "kimi"] },
-  { brand: "goose", keys: ["GooseLogoIcon", "GooseLogoArtwork", "goose"] },
-  { brand: "pi", keys: ["PiLogoIcon", "PiLogoArtwork", "pi"] },
-  { brand: "hermes", keys: ["HermesLogoArtwork", "HermesLogoIcon", "hermes"] },
-  { brand: "builderlab", keys: ["BuilderlabLogoIcon", "BuilderlabLogoArtwork", "builderlab"] }
-];
-let _loggedHostIconProbe = false;
-function safeGet(obj, key) {
-  if (!obj || typeof obj !== "object" && typeof obj !== "function") return void 0;
-  try {
-    return obj[key];
-  } catch {
-    return void 0;
-  }
-}
-function detectHostBrandIcons(ctxOrUi) {
-  var _a, _b;
-  const registry = { foundNames: [] };
-  if (!ctxOrUi || typeof ctxOrUi !== "object") return registry;
-  const sources = [];
-  try {
-    const reflectedIcons = typeof ((_a = ctxOrUi.reflect) == null ? void 0 : _a.get) === "function" ? ctxOrUi.reflect.get("icons") : null;
-    if (reflectedIcons && typeof reflectedIcons === "object") sources.push(reflectedIcons);
-  } catch {
-  }
-  try {
-    const reflectedUi = typeof ((_b = ctxOrUi.reflect) == null ? void 0 : _b.get) === "function" ? ctxOrUi.reflect.get("ui") : null;
-    if (reflectedUi && typeof reflectedUi === "object") {
-      sources.push(reflectedUi);
-      const reflectedUiIcons = safeGet(reflectedUi, "icons");
-      if (reflectedUiIcons && typeof reflectedUiIcons === "object") sources.push(reflectedUiIcons);
-    }
-  } catch {
-  }
-  const ui = safeGet(ctxOrUi, "ui");
-  if (ui && typeof ui === "object") {
-    sources.push(ui);
-    const uiIcons = safeGet(ui, "icons");
-    if (uiIcons && typeof uiIcons === "object") sources.push(uiIcons);
-  }
-  const icons = safeGet(ctxOrUi, "icons");
-  if (icons && typeof icons === "object") sources.push(icons);
-  if (!ui && !safeGet(ctxOrUi, "reflect") && !icons) {
-    sources.push(ctxOrUi);
-  }
-  for (const { brand, keys } of HOST_ICON_CANDIDATE_KEYS) {
-    for (const src of sources) {
-      let matched = false;
-      for (const k of keys) {
-        const comp = safeGet(src, k);
-        if (typeof comp === "function") {
-          registry[brand] = comp;
-          if (!registry.foundNames.includes(k)) registry.foundNames.push(k);
-          matched = true;
-          break;
-        }
-      }
-      if (matched) break;
-    }
-  }
-  if (!_loggedHostIconProbe && sources.length > 0) {
-    _loggedHostIconProbe = true;
-    try {
-      console.info(
-        "[NEXUSMIND] Probe de ícones do host:",
-        registry.foundNames.length > 0 ? registry.foundNames.join(", ") : "nenhum logo exposto; usando artworks oficiais locais"
-      );
-    } catch {
-    }
-  }
-  return registry;
-}
-function resolveBrandFromModelOrPlatform(input) {
-  const model = String(input.model || "").trim().toLowerCase();
-  const platform = String(input.platform || "").trim().toLowerCase();
-  const groupId = String(input.groupId || "").trim().toLowerCase();
-  const groupLabel = String(input.groupLabel || "").trim().toLowerCase();
-  if (model) {
-    if (model.includes("claude") || model.startsWith("anthropic/")) return "claude";
-    if (model.startsWith("gpt-") || model.includes("/gpt-") || /^o[134]($|[-_])/.test(model) || model.includes("codex") || model.startsWith("openai/") || model.includes("chatgpt")) {
-      return "openai";
-    }
-    if (model.includes("gemma")) return "google";
-    if (model.includes("gemini") || model.includes("imagen")) return "gemini";
-    if (model.startsWith("google/")) return "google";
-    if (model.includes("antigravity")) return "antigravity";
-    if (model.includes("grok") || model.startsWith("xai/") || model.startsWith("x-ai/")) {
-      return "grok";
-    }
-    if (model.includes("nemotron") || model.startsWith("nvidia/") || model.includes("nvidia-")) {
-      return "nvidia";
-    }
-    if (model.includes("deepseek")) return "deepseek";
-    if (model.includes("glm") || model.includes("zhipu") || model.startsWith("zai/") || model.startsWith("z-ai/")) {
-      return "glm";
-    }
-    if (model.includes("kimi") || model.includes("moonshot")) return "kimi";
-    if (model.includes("qwen") || model.includes("qwq")) return "qwen";
-    if (model.includes("minimax")) return "minimax";
-    if (model.includes("mistral") || model.includes("mixtral") || model.includes("codestral") || model.includes("magistral") || model.includes("pixtral")) {
-      return "mistral";
-    }
-    if (model.includes("llama") || model.startsWith("meta-llama/") || model.startsWith("meta/")) {
-      return "llama";
-    }
-  }
-  const hint = `${platform} ${groupId} ${groupLabel}`.trim();
-  if (hint.includes("anthropic") || hint.includes("claude")) return "claude";
-  if (hint.includes("openai") || hint.includes("codex")) return "openai";
-  if (hint.includes("gemini") || hint.includes("google")) return "gemini";
-  if (hint.includes("grok") || hint.includes("xai")) return "grok";
-  if (hint.includes("deepseek")) return "deepseek";
-  if (hint.includes("glm") || hint.includes("zai") || hint.includes("zhipu")) return "glm";
-  if (hint.includes("kimi") || hint.includes("moonshot")) return "kimi";
-  if (hint.includes("nvidia") || hint.includes("nemotron")) return "nvidia";
-  if (hint.includes("minimax")) return "minimax";
-  if (hint.includes("qwen")) return "qwen";
-  if (hint.includes("mistral")) return "mistral";
-  if (hint.includes("llama") || hint.includes("meta")) return "llama";
-  if (hint.includes("antigravity")) return "antigravity";
-  if (hint.includes("goose")) return "goose";
-  if (hint === "pi" || hint.includes("pi-")) return "pi";
-  return "unknown";
-}
-const BRAND_DISPLAY_NAMES = Object.freeze({
-  claude: "Claude",
-  openai: "OpenAI",
-  gemini: "Gemini",
-  google: "Google",
-  grok: "Grok",
-  deepseek: "DeepSeek",
-  glm: "GLM",
-  kimi: "Kimi",
-  nvidia: "NVIDIA",
-  minimax: "MiniMax",
-  qwen: "Qwen",
-  mistral: "Mistral",
-  llama: "Meta",
-  antigravity: "Antigravity",
-  goose: "Goose",
-  pi: "Pi",
-  unknown: "Modelo"
-});
-const BRAND_MONOGRAM_CHAR = Object.freeze({
-  claude: "C",
-  openai: "O",
-  gemini: "G",
-  google: "G",
-  grok: "X",
-  deepseek: "D",
-  glm: "Z",
-  kimi: "K",
-  nvidia: "N",
-  minimax: "M",
-  qwen: "Q",
-  mistral: "M",
-  llama: "M",
-  antigravity: "A",
-  goose: "G",
-  pi: "P",
-  unknown: "•"
-});
-const H = String.fromCharCode(35);
-const CLAUDE_PNG_DATA_URI = "data:image/png;base64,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";
-const KIMI_PNG_DATA_URI = "data:image/png;base64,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";
-const OFFICIAL_ARTWORK = {
-  // ClaudeLogoArtwork — reused unchanged from block/buzz-app (claude.png)
-  claude: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 32 32",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("image", { href: CLAUDE_PNG_DATA_URI, width: 32, height: 32 })
-  ),
-  // CodexLogoArtwork — OpenAI Blossom mark (block/buzz-app, OpenAI Brand Kit)
-  openai: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      viewBox: "176 176 364 364",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z" })
-  ),
-  // DeepSeekLogoArtwork — MIT © DeepSeek, Wikimedia Commons (block/buzz-app)
-  deepseek: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 30 30",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { fill: `${H}4D6BFE`, d: "M27.501 8.46875C27.249 8.3457 27.1406 8.58008 26.9932 8.69922C26.9434 8.73828 26.9004 8.78906 26.8584 8.83398C26.4902 9.22852 26.0605 9.48633 25.5 9.45508C24.6787 9.41016 23.9785 9.66797 23.3594 10.2969C23.2275 9.52148 22.79 9.05859 22.125 8.76172C21.7764 8.60742 21.4238 8.45312 21.1807 8.11719C21.0098 7.87891 20.9639 7.61328 20.8779 7.35156C20.8242 7.19336 20.7695 7.03125 20.5879 7.00391C20.3906 6.97266 20.3135 7.13867 20.2363 7.27734C19.9258 7.84375 19.8066 8.46875 19.8174 9.10156C19.8447 10.5234 20.4453 11.6562 21.6367 12.4629C21.7725 12.5547 21.8076 12.6484 21.7646 12.7832C21.6836 13.0605 21.5869 13.3301 21.501 13.6074C21.4473 13.7852 21.3662 13.8242 21.1768 13.7461C20.5225 13.4727 19.957 13.0684 19.458 12.5781C18.6104 11.7578 17.8438 10.8516 16.8877 10.1426C16.6631 9.97656 16.4395 9.82227 16.207 9.67578C15.2314 8.72656 16.335 7.94727 16.5898 7.85547C16.8574 7.75977 16.6826 7.42773 15.8193 7.43164C14.957 7.43555 14.167 7.72461 13.1611 8.10938C13.0137 8.16797 12.8594 8.21094 12.7002 8.24414C11.7871 8.07227 10.8389 8.0332 9.84766 8.14453C7.98242 8.35352 6.49219 9.23633 5.39648 10.7441C4.08105 12.5547 3.77148 14.6133 4.15039 16.7617C4.54883 19.0234 5.70215 20.8984 7.47559 22.3633C9.31348 23.8809 11.4307 24.625 13.8457 24.4824C15.3125 24.3984 16.9463 24.2012 18.7881 22.6406C19.2529 22.8711 19.7402 22.9629 20.5498 23.0332C21.1729 23.0918 21.7725 23.002 22.2373 22.9062C22.9648 22.752 22.9141 22.0781 22.6514 21.9531C20.5186 20.959 20.9863 21.3633 20.5605 21.0371C21.6445 19.752 23.2783 18.418 23.917 14.0977C23.9668 13.7539 23.9238 13.5391 23.917 13.2598C23.9131 13.0918 23.9512 13.0254 24.1445 13.0059C24.6787 12.9453 25.1973 12.7988 25.6738 12.5352C27.0557 11.7793 27.6123 10.5391 27.7441 9.05078C27.7637 8.82422 27.7402 8.58789 27.501 8.46875ZM15.46 21.8613C13.3926 20.2344 12.3906 19.6992 11.9766 19.7227C11.5898 19.7441 11.6592 20.1875 11.7441 20.4766C11.833 20.7617 11.9492 20.959 12.1123 21.209C12.2246 21.375 12.3018 21.623 12 21.8066C11.334 22.2207 10.1768 21.668 10.1221 21.6406C8.77539 20.8477 7.64941 19.7988 6.85547 18.3652C6.08984 16.9844 5.64453 15.5039 5.57129 13.9238C5.55176 13.541 5.66406 13.4062 6.04297 13.3379C6.54199 13.2461 7.05762 13.2266 7.55664 13.2988C9.66602 13.6074 11.4619 14.5527 12.9668 16.0469C13.8262 16.9004 14.4766 17.918 15.1465 18.9121C15.8584 19.9688 16.625 20.9746 17.6006 21.7988C17.9443 22.0879 18.2197 22.3086 18.4824 22.4707C17.6895 22.5586 16.3652 22.5781 15.46 21.8613ZM16.4502 15.4805C16.4502 15.3105 16.5859 15.1758 16.7568 15.1758C16.7949 15.1758 16.8301 15.1836 16.8613 15.1953C16.9033 15.2109 16.9424 15.2344 16.9727 15.2695C17.0273 15.3223 17.0586 15.4004 17.0586 15.4805C17.0586 15.6504 16.9229 15.7852 16.7529 15.7852C16.582 15.7852 16.4502 15.6504 16.4502 15.4805ZM19.5273 17.0625C19.3301 17.1426 19.1328 17.2129 18.9434 17.2207C18.6494 17.2344 18.3281 17.1152 18.1533 16.9688C17.8828 16.7422 17.6895 16.6152 17.6074 16.2168C17.5732 16.0469 17.5928 15.7852 17.623 15.6348C17.6934 15.3105 17.6152 15.1035 17.3877 14.9141C17.2012 14.7598 16.9658 14.7188 16.7061 14.7188C16.6094 14.7188 16.5205 14.6758 16.4541 14.6406C16.3457 14.5859 16.2568 14.4512 16.3418 14.2852C16.3691 14.2324 16.501 14.1016 16.5322 14.0781C16.8838 13.877 17.29 13.9434 17.666 14.0938C18.0146 14.2363 18.2773 14.498 18.6562 14.8672C19.0439 15.3145 19.1133 15.4395 19.334 15.7734C19.5078 16.0371 19.667 16.3066 19.7754 16.6152C19.8408 16.8066 19.7559 16.9648 19.5273 17.0625Z" })
-  ),
-  // GrokLogoArtwork — Public Domain, Wikimedia Commons (block/buzz-app)
-  grok: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 34 34",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { fill: "currentColor", d: "M13.2371 21.0407L24.3186 12.8506C24.8619 12.4491 25.6384 12.6057 25.8973 13.2294C27.2597 16.5185 26.651 20.4712 23.9403 23.1851C21.2297 25.8989 17.4581 26.4941 14.0108 25.1386L10.2449 26.8843C15.6463 30.5806 22.2053 29.6665 26.304 25.5601C29.5551 22.3051 30.562 17.8683 29.6205 13.8673L29.629 13.8758C28.2637 7.99809 29.9647 5.64871 33.449 0.844576C33.5314 0.730667 33.6139 0.616757 33.6964 0.5L29.1113 5.09055V5.07631L13.2343 21.0436" }),
-    h("path", { fill: "currentColor", d: "M10.9503 23.0313C7.07343 19.3235 7.74185 13.5853 11.0498 10.2763C13.4959 7.82722 17.5036 6.82767 21.0021 8.2971L24.7595 6.55998C24.0826 6.07017 23.215 5.54334 22.2195 5.17313C17.7198 3.31926 12.3326 4.24192 8.67479 7.90126C5.15635 11.4239 4.0499 16.8403 5.94992 21.4622C7.36924 24.9165 5.04257 27.3598 2.69884 29.826C1.86829 30.7002 1.0349 31.5745 0.36364 32.5L10.9474 23.0341" })
-  ),
-  // ZaiLogoArtwork — Public Domain, Z.ai official favicon (block/buzz-app)
-  glm: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 30 30",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", {
-      fill: `${H}2D2D2D`,
-      stroke: `${H}FFF`,
-      strokeWidth: "0.6317",
-      strokeMiterlimit: "10",
-      d: "M24.51,28.51H5.49c-2.21,0-4-1.79-4-4V5.49c0-2.21,1.79-4,4-4h19.03c2.21,0,4,1.79,4,4v19.03   C28.51,26.72,26.72,28.51,24.51,28.51z"
-    }),
-    h("path", { fill: `${H}FFF`, d: "M15.47,7.1l-1.3,1.85c-0.2,0.29-0.54,0.47-0.9,0.47h-7.1V7.09C6.16,7.1,15.47,7.1,15.47,7.1z" }),
-    h("polygon", { fill: `${H}FFF`, points: "24.3,7.1 13.14,22.91 5.7,22.91 16.86,7.1" }),
-    h("path", { fill: `${H}FFF`, d: "M14.53,22.91l1.31-1.86c0.2-0.29,0.54-0.47,0.9-0.47h7.09v2.33H14.53z" })
-  ),
-  // KimiLogoArtwork — Moonshot Kimi official favicon (block/buzz-app, kimi.png)
-  kimi: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 48 48",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("image", { href: KIMI_PNG_DATA_URI, width: 48, height: 48 })
-  ),
-  // GooseLogoArtwork — Apache-2.0 © Block, Inc. (block/buzz-app)
-  goose: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      viewBox: "0 0 45 45",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M43.2098 39.2492L39.8118 36.4522C37.9646 34.9318 36.3923 33.1051 35.1631 31.0529C33.4647 28.2172 31.1178 25.8243 28.3164 24.071L26.9482 23.2744C26.4794 22.9485 26.1525 22.4405 26.106 21.8675C26.0762 21.4981 26.1647 21.1678 26.3712 20.8771C27.0837 19.873 30.9617 15.6995 31.6365 15.1411C32.5056 14.4228 33.4739 13.8253 34.3724 13.1412C34.5001 13.0438 34.6283 12.9469 34.7545 12.8481C34.7589 12.8437 34.7653 12.8403 34.7692 12.8363C35.0574 12.6088 35.3295 12.3671 35.5458 12.0803C36.5993 10.8604 36.5783 9.82938 36.5783 9.82938C36.5783 9.82938 36.5793 9.8284 36.5798 9.82791C36.4677 9.5534 36.0645 8.69902 35.2449 8.29825C35.9696 8.28406 36.7872 8.55564 37.1582 8.91873C37.6039 8.21947 37.8922 7.76585 38.3404 7.00347C38.4471 6.82241 38.5038 6.48771 38.2998 6.30029C38.2998 6.30029 38.2988 6.30029 38.2978 6.30029C38.2978 6.30029 38.2978 6.29931 38.2978 6.29833C38.2939 6.29442 38.289 6.29148 38.2851 6.28757C38.2812 6.28365 38.2787 6.27925 38.2743 6.27485C38.2743 6.27485 38.2734 6.27485 38.2724 6.27485C38.2724 6.27485 38.2724 6.27387 38.2724 6.27289C38.2641 6.26457 38.2548 6.25821 38.246 6.25038C38.2406 6.245 38.2362 6.23864 38.2313 6.23276C38.2254 6.22787 38.219 6.22347 38.2137 6.21808C38.2053 6.20977 38.2 6.19949 38.1911 6.19166C38.1911 6.19166 38.1897 6.19117 38.1892 6.19166C38.1892 6.19166 38.1892 6.19068 38.1892 6.1897C38.1853 6.18579 38.1804 6.18285 38.1765 6.17894C38.1726 6.17502 38.1696 6.17013 38.1657 6.16621C38.1657 6.16621 38.1642 6.16572 38.1637 6.16621C38.1637 6.16621 38.1637 6.16524 38.1637 6.16426C37.9763 5.9602 37.6416 6.01697 37.4606 6.12364C36.4692 6.70693 35.5047 7.33475 34.6351 7.88525C34.6351 7.88525 33.6046 7.86372 32.3842 8.91775C32.097 9.13452 31.8552 9.4066 31.6282 9.69433C31.6238 9.69873 31.6199 9.7046 31.6164 9.70901C31.5171 9.83476 31.4202 9.96297 31.3233 10.0912C30.6387 10.9901 30.0417 11.958 29.3234 12.8271C28.7656 13.5023 24.5915 17.3798 23.5874 18.0923C23.2967 18.2988 22.9669 18.3879 22.597 18.3575C22.0245 18.3115 21.5161 17.9842 21.1902 17.5154L20.3935 16.1472C18.6402 13.3448 16.2474 10.9989 13.4117 9.30041C11.3594 8.0712 9.5332 6.49847 8.01234 4.65172L5.2153 1.25377C5.0773 1.08642 4.81306 1.11382 4.71422 1.30662C4.39615 1.92612 3.78888 3.23411 3.32353 4.99327C3.31227 5.03487 3.32206 5.07891 3.34946 5.11218C3.92786 5.81095 5.26717 7.35089 6.8624 8.65351C6.97348 8.74403 6.88246 8.92313 6.74447 8.88496C5.36846 8.51013 4.03062 7.90825 3.02944 7.39542C2.94772 7.35383 2.84887 7.4057 2.83713 7.49672C2.68152 8.74354 2.64139 10.1127 2.80581 11.5562C2.8107 11.6032 2.84055 11.6438 2.8841 11.6629C4.02572 12.1596 5.85143 12.8804 7.76816 13.3389C7.90713 13.3722 7.90273 13.5723 7.76229 13.5992C6.26982 13.8801 4.70688 13.9427 3.43656 13.9261C3.3475 13.9251 3.28193 14.0093 3.30591 14.0949C3.56085 14.9958 3.90632 15.9118 4.3619 16.8342C4.55029 17.2487 4.75532 17.6553 4.97504 18.0532C5.01271 18.1212 5.08562 18.1618 5.16343 18.1584C6.21207 18.107 7.47946 17.9964 8.75369 17.7713C8.97095 17.7331 9.08741 18.0189 8.90391 18.1417C8.03877 18.7201 7.11588 19.2183 6.25758 19.6283C6.14259 19.6836 6.1054 19.8304 6.18125 19.9327C6.69114 20.6236 7.25191 21.2774 7.86114 21.8866C7.86114 21.8866 10.8608 24.9763 10.9425 25.2185C12.6928 23.4261 15.5701 21.4394 18.7474 19.7047C14.4921 23.1672 12.1198 25.7235 10.9258 27.1758L10.0935 28.3439C9.66091 28.9507 9.2856 29.5951 8.97193 30.2709C7.92231 32.5292 6.19201 37.0966 6.19201 37.0966C6.0594 37.4543 6.16755 37.8072 6.39753 38.0371C6.40292 38.0425 6.4083 38.0479 6.41417 38.0528C6.41955 38.0582 6.42445 38.0641 6.42983 38.0694C6.66031 38.2999 7.01263 38.4076 7.37033 38.275C7.37033 38.275 11.9368 36.5447 14.1961 35.495C14.8719 35.1814 15.5168 34.8056 16.1231 34.3735L17.4095 33.457C18.0907 32.9715 19.0234 33.0489 19.615 33.6405L22.5804 36.6058C23.1896 37.2151 23.8433 37.7758 24.5343 38.2857C24.637 38.3611 24.7833 38.3244 24.8386 38.2094C25.2492 37.3516 25.7473 36.4277 26.3252 35.5631C26.4481 35.3796 26.7343 35.4965 26.6957 35.7133C26.4701 36.988 26.3605 38.2554 26.3086 39.3035C26.3047 39.3809 26.3458 39.4543 26.4138 39.4919C26.8112 39.7121 27.2178 39.9172 27.6327 40.1051C28.5551 40.5606 29.4717 40.9066 30.3721 41.1611C30.4577 41.185 30.5419 41.1195 30.5409 41.0304C30.5237 39.7596 30.5864 38.1967 30.8677 36.7047C30.8942 36.5638 31.0943 36.5593 31.1281 36.6988C31.5861 38.616 32.3069 40.4417 32.8041 41.5829C32.8231 41.6264 32.8633 41.6558 32.9107 41.6612C34.3543 41.8256 35.7234 41.7855 36.9703 41.6298C37.0618 41.6186 37.1136 41.5197 37.0715 41.4375C36.5587 40.4364 35.9568 39.0975 35.582 37.7225C35.5443 37.584 35.7229 37.4935 35.8135 37.6046C37.1161 39.1998 38.656 40.5391 39.3548 41.1175C39.3881 41.1449 39.4326 41.1542 39.4737 41.1434C41.2333 40.6786 42.5413 40.0713 43.1604 39.7528C43.3532 39.6539 43.3806 39.3897 43.2132 39.2517L43.2098 39.2492Z" })
-  ),
-  // PiLogoArtwork — MIT © 2026 Earendil Inc. (block/buzz-app)
-  pi: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 800 800",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("rect", { width: 800, height: 800, rx: 120, fill: `${H}09090b` }),
-    h("path", { fill: `${H}fff`, fillRule: "evenodd", d: "M165.29 165.29 H517.36 V400 H400 V517.36 H282.65 V634.72 H165.29 Z M282.65 282.65 V400 H400 V282.65 Z" }),
-    h("path", { fill: `${H}fff`, d: "M517.36 400 H634.72 V634.72 H517.36 Z" })
-  ),
-  // Gemini — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, gemini.svg)
-  gemini: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      fillRule: "evenodd",
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" })
-  ),
-  // Google — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, google-color.svg)
-  google: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { fill: `${H}4285F4`, d: "M23 12.245c0-.905-.075-1.565-.236-2.25h-10.54v4.083h6.186c-.124 1.014-.797 2.542-2.294 3.569l-.021.136 3.332 2.53.23.022C21.779 18.417 23 15.593 23 12.245z" }),
-    h("path", { fill: `${H}34A853`, d: "M12.225 23c3.03 0 5.574-.978 7.433-2.665l-3.542-2.688c-.948.648-2.22 1.1-3.891 1.1a6.745 6.745 0 01-6.386-4.572l-.132.011-3.465 2.628-.045.124C4.043 20.531 7.835 23 12.225 23z" }),
-    h("path", { fill: `${H}FBBC05`, d: "M5.84 14.175A6.65 6.65 0 015.463 12c0-.758.138-1.491.361-2.175l-.006-.147-3.508-2.67-.115.054A10.831 10.831 0 001 12c0 1.772.436 3.447 1.197 4.938l3.642-2.763z" }),
-    h("path", { fill: `${H}EB4335`, d: "M12.225 5.253c2.108 0 3.529.892 4.34 1.638l3.167-3.031C17.787 2.088 15.255 1 12.225 1 7.834 1 4.043 3.469 2.197 7.062l3.63 2.763a6.77 6.77 0 016.398-4.572z" })
-  ),
-  // NVIDIA — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, nvidia.svg)
-  nvidia: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      fillRule: "evenodd",
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M10.212 8.976V7.62c.127-.01.256-.017.388-.021 3.596-.117 5.957 3.184 5.957 3.184s-2.548 3.647-5.282 3.647a3.227 3.227 0 01-1.063-.175v-4.109c1.4.174 1.681.812 2.523 2.258l1.873-1.627a4.905 4.905 0 00-3.67-1.846 6.594 6.594 0 00-.729.044m0-4.476v2.025c.13-.01.259-.019.388-.024 5.002-.174 8.261 4.226 8.261 4.226s-3.743 4.69-7.643 4.69c-.338 0-.675-.031-1.007-.092v1.25c.278.038.558.057.838.057 3.629 0 6.253-1.91 8.794-4.169.421.347 2.146 1.193 2.501 1.564-2.416 2.083-8.048 3.763-11.24 3.763-.308 0-.603-.02-.894-.048V19.5H24v-15H10.21zm0 9.756v1.068c-3.356-.616-4.287-4.21-4.287-4.21a7.173 7.173 0 014.287-2.138v1.172h-.005a3.182 3.182 0 00-2.502 1.178s.615 2.276 2.507 2.931m-5.961-3.3c1.436-1.935 3.604-3.148 5.961-3.336V6.523C5.81 6.887 2 10.723 2 10.723s2.158 6.427 8.21 7.015v-1.166C5.77 16 4.25 10.958 4.25 10.958h-.002z" })
-  ),
-  // Mistral — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, mistral.svg)
-  mistral: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      fillRule: "evenodd",
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { clipRule: "evenodd", d: "M3.428 3.4h3.429v3.428h3.429v3.429h-.002 3.431V6.828h3.427V3.4h3.43v13.714H24v3.429H13.714v-3.428h-3.428v-3.429h-3.43v3.428h3.43v3.429H0v-3.429h3.428V3.4zm10.286 13.715h3.428v-3.429h-3.427v3.429z" })
-  ),
-  // Meta / Llama — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, meta.svg)
-  llama: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      fillRule: "evenodd",
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M6.897 4c1.915 0 3.516.932 5.43 3.376l.282-.373c.19-.246.383-.484.58-.71l.313-.35C14.588 4.788 15.792 4 17.225 4c1.273 0 2.469.557 3.491 1.516l.218.213c1.73 1.765 2.917 4.71 3.053 8.026l.011.392.002.25c0 1.501-.28 2.759-.818 3.7l-.14.23-.108.153c-.301.42-.664.758-1.086 1.009l-.265.142-.087.04a3.493 3.493 0 01-.302.118 4.117 4.117 0 01-1.33.208c-.524 0-.996-.067-1.438-.215-.614-.204-1.163-.56-1.726-1.116l-.227-.235c-.753-.812-1.534-1.976-2.493-3.586l-1.43-2.41-.544-.895-1.766 3.13-.343.592C7.597 19.156 6.227 20 4.356 20c-1.21 0-2.205-.42-2.936-1.182l-.168-.184c-.484-.573-.837-1.311-1.043-2.189l-.067-.32a8.69 8.69 0 01-.136-1.288L0 14.468c.002-.745.06-1.49.174-2.23l.1-.573c.298-1.53.828-2.958 1.536-4.157l.209-.34c1.177-1.83 2.789-3.053 4.615-3.16L6.897 4zm-.033 2.615l-.201.01c-.83.083-1.606.673-2.252 1.577l-.138.199-.01.018c-.67 1.017-1.185 2.378-1.456 3.845l-.004.022a12.591 12.591 0 00-.207 2.254l.002.188c.004.18.017.36.04.54l.043.291c.092.503.257.908.486 1.208l.117.137c.303.323.698.492 1.17.492 1.1 0 1.796-.676 3.696-3.641l2.175-3.4.454-.701-.139-.198C9.11 7.3 8.084 6.616 6.864 6.616zm10.196-.552l-.176.007c-.635.048-1.223.359-1.82.933l-.196.198c-.439.462-.887 1.064-1.367 1.807l.266.398c.18.274.362.56.55.858l.293.475 1.396 2.335.695 1.114c.583.926 1.03 1.6 1.408 2.082l.213.262c.282.326.529.54.777.673l.102.05c.227.1.457.138.718.138.176.002.35-.023.518-.073.338-.104.61-.32.813-.637l.095-.163.077-.162c.194-.459.29-1.06.29-1.785l-.006-.449c-.08-2.871-.938-5.372-2.2-6.798l-.176-.189c-.67-.683-1.444-1.074-2.27-1.074z" })
-  ),
-  // Qwen — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, qwen.svg)
-  qwen: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      fillRule: "evenodd",
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z" })
-  ),
-  // MiniMax — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, minimax.svg)
-  minimax: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      fillRule: "evenodd",
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z" })
-  ),
-  // Antigravity — MIT © LobeHub (@lobehub/icons-static-svg@1.107.0, antigravity.svg)
-  antigravity: (h, size) => h(
-    "svg",
-    {
-      width: size,
-      height: size,
-      fill: "currentColor",
-      fillRule: "evenodd",
-      viewBox: "0 0 24 24",
-      xmlns: "http://www.w3.org/2000/svg",
-      "aria-hidden": "true",
-      focusable: "false",
-      style: { display: "block", flexShrink: 0 }
-    },
-    h("path", { d: "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" })
-  )
-};
-function renderNeutralMonogram(h, brand, size, label) {
-  const char = brand !== "unknown" ? BRAND_MONOGRAM_CHAR[brand] : (label || "M").trim().charAt(0).toUpperCase() || "•";
-  return h(
-    "span",
-    {
-      className: "nm-brand-monogram",
-      "data-monogram": "true",
-      "aria-hidden": "true",
-      style: {
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        width: `${size}px`,
-        height: `${size}px`,
-        fontSize: `${Math.max(10, Math.round(size * 0.68))}px`,
-        fontWeight: 600,
-        lineHeight: 1,
-        color: "var(--nm-muted, currentColor)",
-        userSelect: "none"
-      }
-    },
-    char
-  );
-}
-function renderBrandIcon(React, props) {
-  const h = React.createElement;
-  const brand = props.brand || resolveBrandFromModelOrPlatform({
-    model: props.model,
-    platform: props.platform,
-    groupId: props.groupId,
-    groupLabel: props.groupLabel
-  });
-  const rawSize = typeof props.size === "number" && Number.isFinite(props.size) ? props.size : 16;
-  const size = Math.max(14, Math.min(48, Math.round(rawSize)));
-  const brandTitle = props.title || BRAND_DISPLAY_NAMES[brand] || "Modelo";
-  const hostIcons = props.hostIcons || (props.hostUI ? detectHostBrandIcons(props.hostUI) : null);
-  const HostComp = hostIcons && (brand === "claude" ? hostIcons.claude : brand === "openai" ? hostIcons.openai : brand === "grok" ? hostIcons.grok : brand === "deepseek" ? hostIcons.deepseek : brand === "glm" ? hostIcons.glm : brand === "kimi" ? hostIcons.kimi : brand === "goose" ? hostIcons.goose : brand === "pi" ? hostIcons.pi : null);
-  const officialRenderer = OFFICIAL_ARTWORK[brand];
-  const iconContent = typeof HostComp === "function" ? h(HostComp, { size }) : typeof officialRenderer === "function" ? officialRenderer(h, size) : renderNeutralMonogram(h, brand, size, String(props.model || props.groupLabel || brandTitle));
-  return h(
-    "span",
-    {
-      className: props.className ? `nm-brand-logo ${props.className}` : "nm-brand-logo",
-      "data-brand": brand,
-      "data-host-icon": typeof HostComp === "function" ? "true" : "false",
-      "data-official-artwork": typeof officialRenderer === "function" ? "true" : "false",
-      title: brandTitle,
-      "aria-label": brandTitle,
-      role: "img",
-      style: {
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        width: `${size}px`,
-        height: `${size}px`,
-        flexShrink: 0,
-        color: "currentColor",
-        verticalAlign: "middle",
-        lineHeight: 1
-      }
-    },
-    iconContent
-  );
-}
-const ICON_ACTION_CSS = `
-[data-nexusmind-root="true"] .nm-icon-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--nm-fg-secondary);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
-}
-
-[data-nexusmind-root="true"] .nm-icon-action:hover:not(:disabled) {
-  background: var(--nm-surface);
-  border-color: var(--nm-border);
-  color: var(--nm-fg);
-}
-
-[data-nexusmind-root="true"] .nm-icon-action[data-active="true"] {
-  background: var(--nm-primary-soft);
-  border-color: var(--nm-primary-border);
-  color: var(--nm-primary-text);
-}
-
-[data-nexusmind-root="true"] .nm-icon-action[data-destructive="true"]:hover:not(:disabled) {
-  background: var(--nm-danger-soft);
-  border-color: var(--nm-danger-border);
-  color: var(--nm-danger);
-}
-
-[data-nexusmind-root="true"] .nm-icon-action[data-destructive="true"][data-active="true"] {
-  background: var(--nm-danger-soft);
-  border-color: var(--nm-danger-border);
-  color: var(--nm-danger);
-}
-
-[data-nexusmind-root="true"] .nm-icon-action:focus-visible {
-  outline: 2px solid var(--nm-primary, var(--affordance-accent-prominent));
-  outline-offset: 2px;
-}
-
-[data-nexusmind-root="true"] .nm-icon-action:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-
-[data-nexusmind-root="true"] .nm-icon-action-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--nm-inset);
-  border: 1px solid var(--nm-border);
-  flex-shrink: 0;
-}
-
-[data-nexusmind-root="true"] .nm-icon-action-group .nm-icon-action {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-}
-
-[data-nexusmind-root="true"] .nm-icon-action-bar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  flex-wrap: nowrap;
-  flex-shrink: 0;
-}
-`;
-function renderActionGlyphSvg(React, kind, size = 16) {
-  const h = React.createElement;
-  const base = {
-    viewBox: "0 0 24 24",
-    width: size,
-    height: size,
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.75,
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    "aria-hidden": "true",
-    focusable: "false",
-    style: { display: "block", flexShrink: 0 }
-  };
-  switch (kind) {
-    case "test":
-      return h(
-        "svg",
-        base,
-        h("polyline", { points: "22 12 18 12 15 21 9 3 6 12 2 12" })
-      );
-    case "qualify":
-      return h(
-        "svg",
-        base,
-        h("path", {
-          d: "m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"
-        })
-      );
-    case "auto":
-      return h(
-        "svg",
-        base,
-        h("circle", { cx: 12, cy: 12, r: 3 }),
-        h("path", {
-          d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.73 0-1.25.4-1.51 1z"
-        })
-      );
-    case "vip":
-      return h(
-        "svg",
-        base,
-        h("path", { d: "M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4L3 18z" })
-      );
-    case "block":
-      return h(
-        "svg",
-        base,
-        h("circle", { cx: 12, cy: 12, r: 9 }),
-        h("line", { x1: 5.6, y1: 5.6, x2: 18.4, y2: 18.4 })
-      );
-    case "power":
-    default:
-      return h(
-        "svg",
-        base,
-        h("path", { d: "M18.36 6.64a9 9 0 1 1-12.73 0" }),
-        h("line", { x1: 12, y1: 2, x2: 12, y2: 12 })
-      );
-  }
-}
-function renderIconAction(React, props) {
-  var _a, _b;
-  const h = React.createElement;
-  const label = props["aria-label"];
-  const tooltipText = props.title || label;
-  const iconEl = renderActionGlyphSvg(React, props.kind, 16);
-  const HostIconButton = (_a = props.hostUI) == null ? void 0 : _a.IconButton;
-  const HostTooltip = (_b = props.hostUI) == null ? void 0 : _b.Tooltip;
-  let buttonNode;
-  if (typeof HostIconButton === "function") {
-    const variant = props.destructive ? "destructive-quiet" : props.active ? "tint" : "bare";
-    buttonNode = h(HostIconButton, {
-      "aria-label": label,
-      "aria-pressed": props.active !== void 0 ? props.active ? "true" : "false" : void 0,
-      icon: iconEl,
-      variant,
-      size: "xs",
-      shape: "control",
-      disabled: Boolean(props.disabled || props.busy),
-      title: tooltipText,
-      onClick: props.onClick,
-      ...props.dataAttrs || {}
-    });
-  } else {
-    buttonNode = h(
-      "button",
-      {
-        type: "button",
-        className: "nm-icon-action",
-        "aria-label": label,
-        "aria-pressed": props.active !== void 0 ? props.active ? "true" : "false" : void 0,
-        "data-active": props.active ? "true" : "false",
-        "data-destructive": props.destructive ? "true" : void 0,
-        "data-busy": props.busy ? "true" : void 0,
-        "data-icon-action": props.kind,
-        title: tooltipText,
-        disabled: Boolean(props.disabled || props.busy),
-        onClick: props.onClick,
-        ...props.dataAttrs || {}
-      },
-      iconEl
-    );
-  }
-  if (typeof HostTooltip === "function" && tooltipText) {
-    return h(HostTooltip, { content: tooltipText }, buttonNode);
-  }
-  return buttonNode;
-}
-function renderIconActionGroup(React, label, children) {
-  const h = React.createElement;
-  return h(
-    "div",
-    {
-      className: "nm-icon-action-group",
-      role: "group",
-      "aria-label": label
-    },
-    ...children
-  );
 }
 function resolveNativeAgentActivityTab(ctx, target) {
   var _a, _b;
@@ -7434,6 +9085,1144 @@ function scanLiveAgentErrors(ctx) {
   }
   return out;
 }
+function deriveGatewayHealth(input = {}) {
+  const monitor = String(input.monitorHealth || "").trim().toLowerCase();
+  const router = input.routerHealth;
+  const prof = input.profileStatus;
+  const dash = input.dashboardStatus;
+  const modelsCount = Number(input.modelsCount || 0);
+  if (monitor === "critical" || monitor === "down" || monitor === "outage") {
+    return { state: "down", label: "Fora do ar", tone: "danger", title: "Monitor de canais em estado crítico" };
+  }
+  if (router && router.ok === false && prof !== "live" && dash !== "live") {
+    return { state: "down", label: "Fora do ar", tone: "danger", title: "Roteador local indisponível" };
+  }
+  if (prof === "error" && dash === "error" || input.hasError && prof !== "live" && dash !== "live" && modelsCount === 0) {
+    return { state: "down", label: "Fora do ar", tone: "danger", title: "Gateway sem resposta" };
+  }
+  if (monitor === "warning" || monitor === "degraded" || router && typeof router.openCircuits === "number" && router.openCircuits > 0 || prof === "stale" || dash === "stale" || prof === "error" || dash === "error" || input.hasError) {
+    return { state: "degraded", label: "Instável", tone: "warn", title: "Alguns canais ou dados estão degradados" };
+  }
+  if (monitor === "healthy" || monitor === "ok" || (router == null ? void 0 : router.ok) === true || prof === "live" || dash === "live" || modelsCount > 0) {
+    return { state: "ok", label: "Gateway no ar", tone: "ok", title: "Gateway operacional" };
+  }
+  return { state: "checking", label: "Verificando", tone: "neutral", title: "Consultando estado do gateway" };
+}
+function renderGatewayHealthPill(React, health) {
+  const h = React.createElement;
+  return h(
+    "span",
+    {
+      className: "nm-health-pill",
+      "data-health": health.state,
+      "data-tone": health.tone,
+      title: health.title || health.label
+    },
+    h("i", { className: "nm-led", "data-tone": health.tone, "aria-hidden": "true" }),
+    h("span", null, health.label)
+  );
+}
+function renderAppShell(React, props) {
+  var _a, _b;
+  const h = React.createElement;
+  const HostPanelHeader = (_a = props.hostUI) == null ? void 0 : _a.PanelHeader;
+  const HostTabs = (_b = props.hostUI) == null ? void 0 : _b.Tabs;
+  const tabVariant = props.tabVariant ?? "segmented";
+  const useHostTabs = typeof HostTabs === "function" && props.tabsStyle !== "v3";
+  const tabsItems = props.tabs.map((t) => ({
+    value: t.id,
+    label: t.count !== void 0 && t.count !== null && t.count !== "" ? `${t.label} (${t.count})` : t.label,
+    disabled: t.disabled
+  }));
+  const navigationNode = useHostTabs ? h(HostTabs, {
+    value: props.activeTab,
+    items: tabsItems,
+    label: props.navLabel ?? props.title,
+    onValueChange: props.onTabChange,
+    variant: tabVariant
+  }) : h(
+    "nav",
+    {
+      className: "nm-tabs",
+      role: "tablist",
+      "aria-label": props.navLabel ?? props.title,
+      "data-variant": tabVariant
+    },
+    props.tabs.map((tab) => {
+      const active = props.activeTab === tab.id;
+      const hasCount = tab.count !== void 0 && tab.count !== null && tab.count !== "";
+      return h(
+        "button",
+        {
+          key: tab.id,
+          type: "button",
+          role: "tab",
+          "aria-selected": active ? "true" : "false",
+          className: "nm-tab",
+          "data-active": active ? "true" : "false",
+          disabled: Boolean(tab.disabled),
+          onClick: () => props.onTabChange(tab.id)
+        },
+        tab.label,
+        hasCount ? h("span", { className: "nm-tab-count nm-num" }, String(tab.count)) : null
+      );
+    })
+  );
+  const titleNode = h(
+    "span",
+    { className: "nm-brand" },
+    props.icon ? h("span", { className: "nm-brand-mark", "aria-hidden": "true" }, props.icon) : null,
+    h("span", { className: "nm-shell-title" }, props.title),
+    props.statusBadge ?? null
+  );
+  const headerNode = typeof HostPanelHeader === "function" ? h(HostPanelHeader, {
+    title: titleNode,
+    actions: props.actions,
+    variant: props.headerVariant ?? "default"
+  }) : h(
+    "header",
+    { className: "nm-shell-header nm-top", "data-shell-mode": "fallback" },
+    h(
+      "div",
+      { className: "nm-brand" },
+      props.icon ? h("span", { className: "nm-brand-mark", "aria-hidden": "true" }, props.icon) : null,
+      h("h1", { className: "nm-shell-title" }, props.title),
+      props.statusBadge ?? null
+    ),
+    props.actions ? h("div", { className: "nm-shell-actions" }, props.actions) : null
+  );
+  const navWrapNode = useHostTabs ? h("div", { className: "nm-shell-nav-wrap" }, navigationNode) : navigationNode;
+  return h(
+    "div",
+    {
+      className: "nm-shell",
+      "data-host-ui-header": typeof HostPanelHeader === "function" ? "true" : "false",
+      "data-host-ui-tabs": useHostTabs ? "true" : "false"
+    },
+    headerNode,
+    navWrapNode,
+    props.banner ?? null,
+    h("div", { className: "nm-shell-body" }, props.children)
+  );
+}
+const NEXUSMIND_PORTAL_ORIGIN = "https://nexusmind.digital";
+const NEXUSMIND_RECHARGE_URL = `${NEXUSMIND_PORTAL_ORIGIN}/redeem`;
+const DEFAULT_WORKSPACE_SECTION = "overview";
+function formatUsdPtBr(value) {
+  const safe = Number.isFinite(value) ? value : 0;
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(safe).replace(/\u00a0/g, " ");
+}
+function buildV3ShellTabs(opts = {}) {
+  const activeModelsCount = Number(opts.activeModelsCount || 0);
+  const agentsCount = Number(opts.agentsCount || 0);
+  return [
+    { id: "overview", label: "Visão geral" },
+    { id: "usage", label: "Uso" },
+    { id: "models", label: "Modelos", count: activeModelsCount > 0 ? activeModelsCount : void 0 },
+    { id: "routing", label: "Roteamento" },
+    { id: "quality", label: "Qualidade" },
+    { id: "agents", label: "Agentes", count: agentsCount > 0 ? agentsCount : void 0 },
+    ...opts.devShowcaseEnabled ? [{ id: "showcase", label: "Vitrine (dev)" }] : []
+  ];
+}
+function renderStatusBorder(React, props) {
+  const h = React.createElement;
+  return h(
+    "div",
+    {
+      className: "nm-status-border",
+      "data-status": props.status,
+      "data-pulse": props.pulse ? "true" : "false",
+      role: props.ariaLabel ? "region" : void 0,
+      "aria-label": props.ariaLabel,
+      style: props.padding ? { padding: props.padding } : void 0
+    },
+    props.children
+  );
+}
+function renderMetricChip(React, props) {
+  const h = React.createElement;
+  const kind = props.kind ?? "custom";
+  const tone = props.tone ?? "neutral";
+  return h(
+    "span",
+    {
+      className: "nm-metric-chip",
+      "data-kind": kind,
+      "data-tone": tone,
+      title: props.title ?? `${props.label}: ${props.value}`
+    },
+    h("span", { className: "nm-metric-chip-label" }, props.label),
+    h("span", { className: "nm-metric-chip-val" }, props.value)
+  );
+}
+function toneToStrokeVar(tone = "accent") {
+  switch (tone) {
+    case "ok":
+      return "var(--nm-ok)";
+    case "warn":
+      return "var(--nm-warn)";
+    case "danger":
+      return "var(--nm-danger)";
+    case "info":
+      return "var(--nm-info)";
+    default:
+      return "var(--nm-primary)";
+  }
+}
+function renderSparkline(React, props) {
+  const h = React.createElement;
+  const width = Math.max(40, props.width ?? 112);
+  const height = Math.max(16, props.height ?? 28);
+  const pad = 2;
+  const clean = (props.values || []).filter((v) => typeof v === "number" && Number.isFinite(v));
+  const stroke = toneToStrokeVar(props.tone);
+  if (clean.length === 0) {
+    return h(
+      "svg",
+      {
+        className: "nm-sparkline",
+        viewBox: `0 0 ${width} ${height}`,
+        width,
+        height,
+        role: "img",
+        "aria-label": props.ariaLabel ?? "Sem dados"
+      },
+      h("line", {
+        x1: pad,
+        y1: height / 2,
+        x2: width - pad,
+        y2: height / 2,
+        stroke: "var(--nm-border-strong)",
+        strokeWidth: 1.25,
+        strokeDasharray: "3 3"
+      })
+    );
+  }
+  const min = Math.min(...clean);
+  const max = Math.max(...clean);
+  const span = max - min || 1;
+  const innerW = width - pad * 2;
+  const innerH = height - pad * 2;
+  const coords = clean.map((v, i) => {
+    const x = clean.length === 1 ? width / 2 : pad + i / (clean.length - 1) * innerW;
+    const y = pad + (1 - (v - min) / span) * innerH;
+    return [Number(x.toFixed(2)), Number(y.toFixed(2))];
+  });
+  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  const last = coords[coords.length - 1];
+  const first = coords[0];
+  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - pad} L${first[0]} ${height - pad} Z` : "";
+  return h(
+    "svg",
+    {
+      className: "nm-sparkline",
+      viewBox: `0 0 ${width} ${height}`,
+      width,
+      height,
+      role: "img",
+      "aria-label": props.ariaLabel ?? "Tendência"
+    },
+    areaPath && h("path", {
+      d: areaPath,
+      fill: stroke,
+      fillOpacity: 0.14
+    }),
+    coords.length > 1 && h("path", {
+      d: linePath,
+      fill: "none",
+      stroke,
+      strokeWidth: 1.75,
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }),
+    h("circle", {
+      cx: last[0],
+      cy: last[1],
+      r: 2.3,
+      fill: stroke
+    })
+  );
+}
+let areaChartSeq = 0;
+function renderAreaChart(React, props) {
+  const h = React.createElement;
+  const width = Math.max(120, props.width ?? 360);
+  const height = Math.max(64, props.height ?? 110);
+  const padX = 6;
+  const padY = 8;
+  const clean = (props.points || []).filter(
+    (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
+  );
+  const stroke = toneToStrokeVar(props.tone);
+  const fmt = props.formatValue ?? ((v) => String(v));
+  if (clean.length === 0) {
+    return h(
+      "div",
+      { className: "nm-area-chart", "data-empty": "true" },
+      h("div", { className: "nm-kpi-sub" }, "Sem pontos para exibir.")
+    );
+  }
+  const values = clean.map((p) => p.value);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+  const coords = clean.map((p, i) => {
+    const x = clean.length === 1 ? width / 2 : padX + i / (clean.length - 1) * innerW;
+    const y = padY + (1 - (p.value - min) / span) * innerH;
+    return [Number(x.toFixed(2)), Number(y.toFixed(2)), p];
+  });
+  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z` : "";
+  const areaGradId = `nm-area-grad-${++areaChartSeq}`;
+  return h(
+    "div",
+    { className: "nm-area-chart" },
+    h(
+      "svg",
+      {
+        className: "nm-area-chart-svg",
+        viewBox: `0 0 ${width} ${height}`,
+        role: "img",
+        "aria-label": props.ariaLabel ?? "Gráfico de área"
+      },
+      h(
+        "defs",
+        null,
+        h(
+          "linearGradient",
+          { id: areaGradId, x1: "0", y1: "0", x2: "0", y2: "1" },
+          h("stop", { offset: "0%", style: { stopColor: stroke, stopOpacity: 0.24 } }),
+          h("stop", { offset: "100%", style: { stopColor: stroke, stopOpacity: 0 } })
+        )
+      ),
+      // Linhas de grade sutis (topo, meio, base)
+      [0, 0.5, 1].map(
+        (ratio, idx) => h("line", {
+          key: idx,
+          x1: padX,
+          y1: Number((padY + ratio * innerH).toFixed(2)),
+          x2: width - padX,
+          y2: Number((padY + ratio * innerH).toFixed(2)),
+          stroke: "var(--nm-border)",
+          style: { strokeWidth: 1 }
+        })
+      ),
+      areaPath && h("path", {
+        d: areaPath,
+        fill: `url(#${areaGradId})`
+      }),
+      coords.length > 1 && h("path", {
+        d: linePath,
+        fill: "none",
+        stroke,
+        style: {
+          strokeWidth: 2,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        }
+      }),
+      coords.map(
+        ([x, y, pt], idx) => h("circle", {
+          key: `${pt.label}-${idx}`,
+          cx: x,
+          cy: y,
+          r: idx === coords.length - 1 ? 3.5 : 2,
+          fill: idx === coords.length - 1 ? "var(--nm-card-bg, var(--bg-panel, Canvas))" : stroke,
+          stroke: idx === coords.length - 1 ? stroke : void 0,
+          style: idx === coords.length - 1 ? { strokeWidth: 2 } : void 0
+        })
+      )
+    ),
+    h(
+      "div",
+      { className: "nm-area-chart-axis" },
+      h("span", null, clean[0].label),
+      h("span", null, `mín ${fmt(min)} · máx ${fmt(max)}`),
+      h("span", null, clean[clean.length - 1].label)
+    )
+  );
+}
+function renderBarList(React, props) {
+  const h = React.createElement;
+  const items = props.items || [];
+  if (items.length === 0) {
+    return h(
+      "div",
+      { className: "nm-bar-list", "data-empty": "true" },
+      h("div", { className: "nm-kpi-sub" }, "Sem itens para listar.")
+    );
+  }
+  const computedMax = Math.max(
+    props.maxValue ?? 0,
+    ...items.map((it) => Number.isFinite(it.value) ? it.value : 0),
+    1
+  );
+  return h(
+    "div",
+    {
+      className: "nm-bar-list",
+      role: "list",
+      "aria-label": props.ariaLabel ?? "Lista de barras"
+    },
+    items.map((item, idx) => {
+      const pct = Math.max(0, Math.min(100, Math.max(0, item.value) / computedMax * 100));
+      const fill = toneToStrokeVar(item.tone);
+      return h(
+        "div",
+        {
+          key: item.id ?? `${item.label}-${idx}`,
+          className: "nm-bar-list-item",
+          role: "listitem"
+        },
+        h(
+          "div",
+          { className: "nm-bar-list-head" },
+          h("span", { className: "nm-bar-list-label" }, item.label),
+          h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
+        ),
+        h(
+          "svg",
+          {
+            viewBox: "0 0 100 6",
+            width: "100%",
+            height: 6,
+            preserveAspectRatio: "none",
+            "aria-hidden": "true"
+          },
+          h("rect", {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 6,
+            rx: 3,
+            fill: "var(--nm-surface)"
+          }),
+          h("rect", {
+            x: 0,
+            y: 0,
+            width: Number(pct.toFixed(2)),
+            height: 6,
+            rx: 3,
+            fill
+          })
+        )
+      );
+    })
+  );
+}
+let trendAreaGradSeq = 0;
+function nextTrendGradientId(reactId) {
+  trendAreaGradSeq += 1;
+  const clean = String(reactId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  return clean ? `nm-trend-grad-${clean}-${trendAreaGradSeq}` : `nm-trend-grad-${trendAreaGradSeq}`;
+}
+function resolveToneAccent(tone) {
+  if (tone === "ok") return "var(--nm-ok)";
+  if (tone === "warn") return "var(--nm-warn)";
+  if (tone === "danger") return "var(--nm-danger)";
+  if (tone === "info") return "var(--nm-info)";
+  return "var(--ov-accent, var(--affordance-accent-prominent, var(--nm-primary, AccentColor)))";
+}
+function createTrendAreaChartComponent(React) {
+  const h = React.createElement;
+  return function TrendAreaChart(props) {
+    var _a, _b;
+    const rawReactId = typeof React.useId === "function" ? React.useId() : "";
+    const gradientId = typeof React.useMemo === "function" ? React.useMemo(() => nextTrendGradientId(rawReactId), []) : nextTrendGradientId(rawReactId);
+    const [hoveredIdx, setHoveredIdx] = React.useState(null);
+    const clean = (props.points || []).filter(
+      (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
+    );
+    if (clean.length === 0) {
+      return h(
+        "div",
+        {
+          className: "ov-chart-empty",
+          ...props.wrapperAttr || {}
+        },
+        props.emptyLabel || "Sem série temporal disponível para o período."
+      );
+    }
+    const width = Math.max(160, props.width ?? 680);
+    const height = Math.max(80, props.height ?? 160);
+    const padLeft = 6;
+    const padRight = 6;
+    const padTop = 18;
+    const padBottom = 18;
+    const innerW = width - padLeft - padRight;
+    const innerH = height - padTop - padBottom;
+    const accent = props.accentColor || resolveToneAccent(props.tone);
+    const panelBg = props.panelBgColor || "var(--ov-bg-panel, var(--nm-card-bg, var(--bg-panel, Canvas)))";
+    const gridColor = props.gridColor || "var(--ov-border, var(--nm-border, var(--border-primary)))";
+    const mutedColor = props.mutedColor || "var(--ov-fg-ter, var(--nm-muted, var(--text-tertiary)))";
+    const borderStrong = props.borderStrongColor || "var(--ov-border-strong, var(--nm-border-strong, var(--border-prominent)))";
+    const surfaceInset = props.surfaceInsetColor || "var(--ov-surface-inset, var(--nm-surface-inset, var(--surface-inset, Canvas)))";
+    const values = clean.map((p) => p.value);
+    const avgVal = typeof props.avgValue === "number" && Number.isFinite(props.avgValue) && props.avgValue > 0 ? props.avgValue : null;
+    const maxVal = Math.max(...values, avgVal ?? 0, 0.01);
+    const coords = clean.map((pt, idx) => {
+      const x = clean.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (clean.length - 1) * innerW;
+      const y = padTop + innerH - pt.value / maxVal * innerH;
+      return { x, y, pt };
+    });
+    const lastPt = coords[coords.length - 1];
+    const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
+    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
+    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
+    const tailTo = hasPartialTail ? lastPt : null;
+    const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
+    const baseY = (padTop + innerH).toFixed(1);
+    const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
+    const avgY = avgVal !== null ? padTop + innerH - avgVal / maxVal * innerH : null;
+    const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
+    const firstLabel = ((_a = clean[0]) == null ? void 0 : _a.label) || "";
+    const midLabel = clean.length >= 3 ? ((_b = clean[Math.floor(clean.length / 2)]) == null ? void 0 : _b.label) || "" : "";
+    const lastLabel = (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? "hoje, parcial" : (lastPt == null ? void 0 : lastPt.pt.label) || "";
+    const hitW = clean.length > 1 ? innerW / (clean.length - 1) : innerW;
+    return h(
+      "div",
+      {
+        className: "ov-chart-wrap",
+        style: { position: "relative", width: "100%", minWidth: 0 },
+        onMouseLeave: () => setHoveredIdx(null),
+        ...props.wrapperAttr || {}
+      },
+      activeCoord && h(
+        "div",
+        {
+          className: "ov-chart-tooltip",
+          "data-chart-tooltip": "true",
+          style: {
+            position: "absolute",
+            top: "6px",
+            right: "8px",
+            background: surfaceInset,
+            border: `1px solid ${borderStrong}`,
+            borderRadius: "10px",
+            padding: "6px 10px",
+            fontSize: "12px",
+            pointerEvents: "none",
+            zIndex: 2,
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h(
+          "div",
+          { style: { fontWeight: 600 } },
+          activeCoord.pt.tooltipTitle || (activeCoord.pt.isPartialToday ? `${activeCoord.pt.label} (hoje, parcial)` : activeCoord.pt.label)
+        ),
+        activeCoord.pt.tooltipValue && h("div", null, activeCoord.pt.tooltipValue),
+        activeCoord.pt.tooltipSub && h(
+          "div",
+          { style: { color: mutedColor, fontSize: "11px" } },
+          activeCoord.pt.tooltipSub
+        )
+      ),
+      h(
+        "svg",
+        {
+          className: "ov-chart-svg",
+          style: { width: "100%", height: "auto", display: "block", overflow: "visible" },
+          viewBox: `0 0 ${width} ${height}`,
+          role: "img",
+          "aria-label": props.ariaLabel || "Gráfico de tendência"
+        },
+        h(
+          "defs",
+          null,
+          h(
+            "linearGradient",
+            { id: gradientId, x1: "0", y1: "0", x2: "0", y2: "1" },
+            h("stop", {
+              offset: "0%",
+              style: { stopColor: accent, stopOpacity: 0.28 }
+            }),
+            h("stop", {
+              offset: "100%",
+              style: { stopColor: accent, stopOpacity: 0 }
+            })
+          )
+        ),
+        // Linha de base
+        h("line", {
+          x1: padLeft,
+          y1: padTop + innerH,
+          x2: width - padRight,
+          y2: padTop + innerH,
+          stroke: gridColor,
+          style: { strokeWidth: 1 }
+        }),
+        // Área com degradê do acento
+        areaPath && h("path", {
+          d: areaPath,
+          fill: `url(#${gradientId})`
+        }),
+        // Linha média tracejada opcional
+        avgY !== null && h(
+          "g",
+          { "data-avg-line": "true" },
+          h("line", {
+            x1: padLeft,
+            y1: avgY.toFixed(1),
+            x2: width - padRight,
+            y2: avgY.toFixed(1),
+            stroke: mutedColor,
+            style: { strokeWidth: 1, strokeDasharray: "4 4", opacity: 0.75 }
+          }),
+          props.avgLabel && h(
+            "text",
+            {
+              x: (width - padRight - 6).toFixed(1),
+              y: Math.max(12, avgY - 5).toFixed(1),
+              textAnchor: "end",
+              style: {
+                textAnchor: "end",
+                fontSize: "10.5px",
+                fill: mutedColor
+              }
+            },
+            props.avgLabel
+          )
+        ),
+        // Curva sólida (2 px)
+        solidLinePath && h("path", {
+          d: solidLinePath,
+          fill: "none",
+          stroke: accent,
+          style: {
+            strokeWidth: 2,
+            strokeLinecap: "round",
+            strokeLinejoin: "round"
+          }
+        }),
+        // Segmento tracejado para "hoje, parcial" + ponto final vazado
+        tailFrom && tailTo && h(
+          "g",
+          { "data-partial-today-segment": "true" },
+          h("line", {
+            x1: tailFrom.x.toFixed(1),
+            y1: tailFrom.y.toFixed(1),
+            x2: tailTo.x.toFixed(1),
+            y2: tailTo.y.toFixed(1),
+            stroke: accent,
+            style: {
+              strokeWidth: 2,
+              strokeDasharray: "4 4",
+              strokeLinecap: "round"
+            }
+          }),
+          h("circle", {
+            cx: tailTo.x.toFixed(1),
+            cy: tailTo.y.toFixed(1),
+            r: "4",
+            fill: panelBg,
+            stroke: accent,
+            style: { strokeWidth: 2 }
+          })
+        ),
+        // Ponto final vazado quando série não tem segmento parcial tracejado
+        !hasPartialTail && lastPt && h("circle", {
+          cx: lastPt.x.toFixed(1),
+          cy: lastPt.y.toFixed(1),
+          r: "4",
+          fill: panelBg,
+          stroke: accent,
+          style: { strokeWidth: 2 }
+        }),
+        // Ponto destacado no hover
+        activeCoord && h(
+          "g",
+          null,
+          h("line", {
+            x1: activeCoord.x.toFixed(1),
+            y1: padTop,
+            x2: activeCoord.x.toFixed(1),
+            y2: padTop + innerH,
+            stroke: borderStrong,
+            style: { strokeWidth: 1, strokeDasharray: "2 2" }
+          }),
+          h("circle", {
+            cx: activeCoord.x.toFixed(1),
+            cy: activeCoord.y.toFixed(1),
+            r: "4.5",
+            fill: accent,
+            stroke: panelBg,
+            style: { strokeWidth: 2 }
+          })
+        ),
+        // Colunas interativas de hover/focus por ponto
+        coords.map(
+          (c, idx) => h("rect", {
+            key: c.pt.id || `${c.pt.label}-${idx}`,
+            x: Math.max(0, c.x - hitW / 2).toFixed(1),
+            y: 0,
+            width: Math.max(10, hitW).toFixed(1),
+            height,
+            fill: "transparent",
+            style: { cursor: "crosshair" },
+            onMouseEnter: () => setHoveredIdx(idx),
+            onFocus: () => setHoveredIdx(idx),
+            tabIndex: 0,
+            "aria-label": c.pt.tooltipValue ? `${c.pt.tooltipTitle || c.pt.label}: ${c.pt.tooltipValue}` : c.pt.label
+          })
+        )
+      ),
+      h(
+        "div",
+        {
+          className: "ov-chart-axis",
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            fontSize: "11px",
+            color: mutedColor,
+            marginTop: "4px",
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h("span", null, firstLabel),
+        midLabel ? h("span", null, midLabel) : null,
+        h(
+          "span",
+          {
+            style: (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? { color: "var(--ov-fg-sec, var(--nm-fg, inherit))", fontWeight: 500 } : void 0
+          },
+          lastLabel
+        )
+      )
+    );
+  };
+}
+function renderKpiTile(React, props) {
+  const h = React.createElement;
+  const className = props.status ? "ui-card nm-kpi-tile nm-status-border" : "ui-card nm-kpi-tile";
+  return h(
+    "div",
+    {
+      className,
+      "data-status": props.status
+    },
+    h(
+      "div",
+      { className: "nm-kpi-head" },
+      h("span", { className: "nm-kpi-label" }, props.label),
+      props.delta && h(
+        "span",
+        {
+          className: "nm-kpi-delta",
+          "data-tone": props.deltaTone ?? "neutral"
+        },
+        props.delta
+      )
+    ),
+    h(
+      "div",
+      { className: "nm-kpi-val-row" },
+      h("div", { className: "nm-kpi-val" }, props.value),
+      props.sparkline ? renderSparkline(React, props.sparkline) : null
+    ),
+    props.subtitle ? h("div", { className: "nm-kpi-sub" }, props.subtitle) : null,
+    props.dataAge ? renderDataAge(React, { ...props.dataAge, hostUI: props.hostUI }) : null
+  );
+}
+function renderEmptyState(React, props) {
+  var _a;
+  const h = React.createElement;
+  const HostEmptyState = (_a = props.hostUI) == null ? void 0 : _a.EmptyState;
+  if (typeof HostEmptyState === "function") {
+    return h(HostEmptyState, {
+      icon: props.icon,
+      title: props.title,
+      description: props.description,
+      action: props.action,
+      level: props.level ?? 3
+    });
+  }
+  const HeadingTag = props.level === 4 ? "h4" : "h3";
+  return h(
+    "div",
+    { className: "nm-empty-state", role: "status" },
+    props.icon ? h("div", { className: "nm-empty-icon", "aria-hidden": "true" }, props.icon) : null,
+    h(HeadingTag, { className: "nm-empty-title" }, props.title),
+    props.description ? h("p", { className: "nm-empty-desc" }, props.description) : null,
+    props.action ? h("div", null, props.action) : null
+  );
+}
+function renderSkeleton(React, props = {}) {
+  const h = React.createElement;
+  const count = Math.max(1, Math.floor(props.count ?? 1));
+  const width = props.width ?? "100%";
+  const height = props.height ?? 14;
+  const borderRadius = props.radius ?? 8;
+  const makeLine = (idx) => h("span", {
+    key: idx,
+    className: "nm-skeleton",
+    "aria-hidden": "true",
+    style: {
+      width: typeof width === "number" ? `${width}px` : width,
+      height: typeof height === "number" ? `${height}px` : height,
+      borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
+    }
+  });
+  if (count === 1) {
+    return h(
+      "span",
+      {
+        className: "nm-skeleton",
+        role: "status",
+        "aria-label": props.ariaLabel ?? "Carregando",
+        style: {
+          width: typeof width === "number" ? `${width}px` : width,
+          height: typeof height === "number" ? `${height}px` : height,
+          borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
+        }
+      }
+    );
+  }
+  return h(
+    "div",
+    {
+      role: "status",
+      "aria-label": props.ariaLabel ?? "Carregando",
+      style: {
+        display: "flex",
+        flexDirection: "column",
+        gap: `${props.gap ?? 8}px`,
+        width: "100%"
+      }
+    },
+    Array.from({ length: count }, (_, idx) => makeLine(idx))
+  );
+}
+const DEV_SHOWCASE_STORAGE_KEY = "nexusmind_dev_showcase";
+function isDevShowcaseEnabled(win) {
+  var _a, _b, _c, _d;
+  const target = win ?? (typeof window !== "undefined" ? window : null);
+  if (!target) return false;
+  try {
+    const search = String(((_a = target.location) == null ? void 0 : _a.search) || "");
+    const hash = String(((_b = target.location) == null ? void 0 : _b.hash) || "");
+    if (/(?:^|[?&])dev(?:=1|=true|&|$)/i.test(search)) return true;
+    if (/(?:[?&]|#.*(?:[?&]|\/))dev(?:=1|=true|&|$)/i.test(hash)) return true;
+  } catch {
+  }
+  try {
+    if (((_d = (_c = target.localStorage) == null ? void 0 : _c.getItem) == null ? void 0 : _d.call(_c, DEV_SHOWCASE_STORAGE_KEY)) === "1") return true;
+  } catch {
+  }
+  return false;
+}
+const EXAMPLE_SPARKLINE_SERIES = Object.freeze([180, 210, 195, 160, 172, 154, 148]);
+const EXAMPLE_AREA_POINTS = Object.freeze([
+  { label: "Ex. T-5", value: 42 },
+  { label: "Ex. T-4", value: 58 },
+  { label: "Ex. T-3", value: 51 },
+  { label: "Ex. T-2", value: 74 },
+  { label: "Ex. T-1", value: 68 },
+  { label: "Ex. T0", value: 82 }
+]);
+const EXAMPLE_BAR_ITEMS = Object.freeze([
+  { id: "ex-1", label: "Modelo Exemplo A (ilustrativo)", value: 86, valueLabel: "86% (exemplo)", tone: "ok" },
+  { id: "ex-2", label: "Modelo Exemplo B (ilustrativo)", value: 64, valueLabel: "64% (exemplo)", tone: "accent" },
+  { id: "ex-3", label: "Modelo Exemplo C (ilustrativo)", value: 38, valueLabel: "38% (exemplo)", tone: "warn" }
+]);
+function createDevShowcaseTabComponent(React) {
+  const h = React.createElement;
+  return function DevShowcaseTab(props) {
+    const [demoAgeState, setDemoAgeState] = React.useState("live");
+    const [demoStatus, setDemoStatus] = React.useState("ok");
+    const [showSkeleton, setShowSkeleton] = React.useState(false);
+    const nowMs = props.nowMs ?? Date.now();
+    const ageOffsetMs = demoAgeState === "live" ? 12e3 : demoAgeState === "stale" ? 9 * 6e4 : 45 * 6e4;
+    const sampleTimestamp = nowMs - ageOffsetMs;
+    const hostNames = getAvailableHostUINames(props.hostUI ?? null);
+    return h(
+      "div",
+      { className: "nm-shell-body", "data-dev-showcase": "true" },
+      // Banner explícito de dados de exemplo
+      h(
+        "div",
+        { className: "nm-showcase-banner", role: "note" },
+        h(
+          "div",
+          null,
+          h("strong", null, "Vitrine Dev (Design System Nativo Buzz 1.0.14) — "),
+          h(
+            "span",
+            null,
+            "Todos os valores abaixo são dados de exemplo ilustrativos para validação visual; nenhuma métrica real de conta ou gateway é exibida aqui."
+          )
+        ),
+        h(
+          "div",
+          { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
+          ["live", "stale", "error"].map(
+            (st) => h(
+              "button",
+              {
+                key: st,
+                type: "button",
+                className: "nm-btn",
+                "data-variant": demoAgeState === st ? "primary" : void 0,
+                onClick: () => setDemoAgeState(st)
+              },
+              `DataAge: ${st}`
+            )
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              "data-variant": showSkeleton ? "soft" : void 0,
+              onClick: () => setShowSkeleton((v) => !v)
+            },
+            showSkeleton ? "Mostrar conteúdo" : "Simular Skeleton"
+          )
+        )
+      ),
+      // 1. KpiTiles + Sparkline + DataAge (Exemplo)
+      showSkeleton ? h(
+        "div",
+        { className: "nm-kpi-grid" },
+        [0, 1, 2].map(
+          (idx) => h(
+            "div",
+            { key: idx, className: "ui-card-pad" },
+            renderSkeleton(React, { count: 3, height: 14, gap: 10 })
+          )
+        )
+      ) : h(
+        "div",
+        { className: "nm-kpi-grid" },
+        renderKpiTile(React, {
+          label: "EXEMPLO · LATÊNCIA P50",
+          value: "148 ms",
+          delta: "-12% (ex.)",
+          deltaTone: "ok",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: EXAMPLE_SPARKLINE_SERIES, tone: "ok", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "ok",
+          hostUI: props.hostUI
+        }),
+        renderKpiTile(React, {
+          label: "EXEMPLO · TAXA DE SUCESSO",
+          value: "98.4%",
+          delta: "estável (ex.)",
+          deltaTone: "info",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: [96, 97, 98, 97.5, 98.4], tone: "info", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "degraded",
+          hostUI: props.hostUI
+        }),
+        renderKpiTile(React, {
+          label: "EXEMPLO · CUSTO ESTIMADO",
+          value: "$0.0042",
+          delta: "amostra",
+          deltaTone: "warn",
+          subtitle: "Dado ilustrativo de demonstração",
+          sparkline: { values: [50, 48, 45, 44, 42], tone: "accent", ariaLabel: "Sparkline de exemplo" },
+          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
+          status: "failover",
+          hostUI: props.hostUI
+        })
+      ),
+      // 2. MetricChips + StatusBorder (Hermes LED)
+      h(
+        "div",
+        { className: "nm-showcase-grid" },
+        renderStatusBorder(React, {
+          status: demoStatus,
+          pulse: demoStatus === "failover",
+          padding: "14px 16px",
+          ariaLabel: "Exemplo StatusBorder",
+          children: h(
+            "div",
+            { style: { display: "flex", flexDirection: "column", gap: "10px" } },
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } },
+              h("span", { className: "nm-kpi-label" }, `EXEMPLO · STATUSBORDER (${demoStatus})`),
+              h(
+                "div",
+                { style: { display: "flex", gap: "4px", flexWrap: "wrap" } },
+                ["ok", "degraded", "failover", "idle"].map(
+                  (st) => h(
+                    "button",
+                    {
+                      key: st,
+                      type: "button",
+                      className: "nm-seg-btn",
+                      "data-active": demoStatus === st ? "true" : "false",
+                      onClick: () => setDemoStatus(st)
+                    },
+                    st
+                  )
+                )
+              )
+            ),
+            h(
+              "div",
+              { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+              renderMetricChip(React, { kind: "latency", label: "Latência (ex.)", value: "148ms", tone: "ok" }),
+              renderMetricChip(React, { kind: "success", label: "Sucesso (ex.)", value: "98.4%", tone: "info" }),
+              renderMetricChip(React, { kind: "cost", label: "Custo (ex.)", value: "$0.004", tone: "warn" }),
+              renderMetricChip(React, { kind: "custom", label: "Fallback (ex.)", value: "1 hop", tone: "danger" })
+            ),
+            renderDataAge(React, {
+              source: "vitrine-exemplo",
+              updatedAt: sampleTimestamp,
+              state: demoAgeState,
+              nowMs,
+              hostUI: props.hostUI
+            })
+          )
+        }),
+        // 3. AreaChart SVG puro
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+          h("span", { className: "nm-kpi-label" }, "EXEMPLO · AREACHART (SVG PURO)"),
+          renderAreaChart(React, {
+            points: EXAMPLE_AREA_POINTS,
+            tone: "accent",
+            formatValue: (v) => `${v} (ex.)`,
+            ariaLabel: "Gráfico de área de exemplo"
+          })
+        ),
+        // 4. BarList SVG puro
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+          h("span", { className: "nm-kpi-label" }, "EXEMPLO · BARLIST (SVG PURO)"),
+          renderBarList(React, {
+            items: EXAMPLE_BAR_ITEMS,
+            maxValue: 100,
+            ariaLabel: "Lista de barras de exemplo"
+          })
+        )
+      ),
+      // 5. EmptyState + Inventário real de ctx.ui
+      h(
+        "div",
+        { className: "nm-showcase-grid" },
+        renderEmptyState(React, {
+          title: "Exemplo de EmptyState",
+          description: "Quando ctx.ui.EmptyState existir no host, delega automaticamente; senão usa este fallback nativo.",
+          action: h(
+            "button",
+            { type: "button", className: "nm-btn", "data-variant": "soft", onClick: () => setDemoStatus("ok") },
+            "Ação de exemplo"
+          ),
+          hostUI: props.hostUI
+        }),
+        h(
+          "div",
+          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" } },
+          h("span", { className: "nm-kpi-label" }, "AUDITORIA RUNTIME · CTX.UI"),
+          h(
+            "div",
+            { className: "nm-kpi-sub" },
+            `Pacote @buzz/author: ${HOST_UI_AUDIT.packageVersion} · ctx.ui em runtime: ${hostNames.length > 0 ? hostNames.join(", ") : "ausente (usando fallback nativo)"}`
+          ),
+          h(
+            "div",
+            { className: "nm-kpi-sub" },
+            `Design System no pacote (${HOST_UI_AUDIT.existsInBuzzAuthorDesignSystem.length}): PanelHeader, Tabs, EmptyState, Button, InlineChip, Tooltip...`
+          )
+        )
+      )
+    );
+  };
+}
+const AUTOPILOT_CSS = `
+.nm-ap-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.nm-ap-root *, .nm-ap-root *::before, .nm-ap-root *::after {
+  box-sizing: border-box;
+}
+.nm-ap-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.nm-ap-table th {
+  padding: 7px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--nm-muted);
+  border-bottom: 1px solid var(--nm-border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nm-ap-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--nm-border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.nm-ap-table th.nm-ap-num,
+.nm-ap-table td.nm-ap-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.nm-ap-cards {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.nm-ap-card {
+  border: 1px solid var(--nm-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface-inset, var(--nm-inset));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.nm-ap-ladder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.nm-ap-ladder-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 720px) {
+  .nm-ap-table-wrap { display: none; }
+  .nm-ap-cards { display: flex; }
+}
+`;
 function fmtRemaining(expiresAt) {
   const diff = Date.parse(expiresAt) - Date.now();
   if (!Number.isFinite(diff) || diff <= 0) return "expirando";
@@ -7491,7 +10280,8 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
     failoverLog,
     onRefreshFailoverLog,
     rankingSnapshot,
-    onNotify
+    onNotify,
+    hostUI
   }) {
     const [benchRunning, setBenchRunning] = React.useState(false);
     const [benchScopeActive, setBenchScopeActive] = React.useState(null);
@@ -7781,7 +10571,8 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
     };
     return h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "14px" } },
+      { className: "nm-ap-root" },
+      h("style", { "data-autopilot-style": "true" }, AUTOPILOT_CSS),
       // 1. KPI Strip do Autopiloto
       h(
         "div",
@@ -7791,7 +10582,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           { className: "nm-kpi-card" },
           h(
             "div",
-            { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" } },
             h("span", { className: "nm-kpi-label" }, "Autopiloto failover"),
             h(
               "span",
@@ -7844,7 +10635,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           )
         )
       ),
-      // 2. Controles do Autopiloto + Ações Rápidas (com escopos claros e contagens reais)
+      // 2. Controles do Autopiloto + Ações Rápidas
       h(
         "div",
         {
@@ -7916,7 +10707,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
               "data-bench-vip-all": "true",
               disabled: benchRunning || allVipTargetModels.length === 0,
               onClick: () => handleRunQualityBench("vip_all"),
-              title: `Testa todos os ${allVipTargetModels.length} modelos VIP: modelos atuais dos agentes VIP + marcados como VIP + cadeia de fallback`
+              title: `Testa todos os ${allVipTargetModels.length} modelos VIP`
             },
             benchRunning && benchScopeActive === "vip_all" ? "Testando VIPs..." : `Testar VIPs (${allVipTargetModels.length})`
           ),
@@ -7946,7 +10737,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           )
         )
       ),
-      // 3. Quarentena / Circuit Breaker (se houver modelos isolados)
+      // 3. Quarentena / Circuit Breaker
       quarantineList.length > 0 && h(
         "div",
         { className: "nm-card" },
@@ -7958,7 +10749,9 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
               alignItems: "center",
               justifyContent: "space-between",
               padding: "10px 14px",
-              borderBottom: "1px solid var(--nm-border)"
+              borderBottom: "1px solid var(--nm-border)",
+              flexWrap: "wrap",
+              gap: "8px"
             }
           },
           h("span", { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-danger)" } }, `Circuit Breaker — ${quarantineList.length} modelo(s) em quarentena`),
@@ -7974,24 +10767,25 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
               },
               style: { padding: "4px 9px", fontSize: "11px" }
             },
-            "Liberar Todos"
+            "Liberar todos"
           )
         ),
         quarantineList.map(
           (q) => h(
             "div",
-            { key: q.model, className: "nm-list-row" },
+            { key: q.model, className: "nm-list-row", style: { flexWrap: "wrap", gap: "8px" } },
             h(
               "div",
-              { style: { display: "flex", flexDirection: "column", gap: "2px" } },
+              { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: "1 1 200px" } },
               h(
                 "div",
-                { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                h("span", { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600 } }, q.model),
+                { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                renderBrandIcon(React, { model: q.model, size: 14, hostUI }),
+                h("span", { style: { fontSize: "12px", fontWeight: 600 }, title: q.model }, sanitizeDisplayModelName(q.model)),
                 h("span", { className: "nm-pill", "data-tone": "danger" }, q.errorKind),
                 h("span", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `expira em ${fmtRemaining(q.expiresAt)}`)
               ),
-              h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${q.reason}${q.lastAgent ? ` (${q.lastAgent})` : ""}`)
+              h("div", { style: { fontSize: "11px", color: "var(--nm-muted)", wordBreak: "break-word" } }, `${q.reason}${q.lastAgent ? ` (${q.lastAgent})` : ""}`)
             ),
             h(
               "button",
@@ -8009,14 +10803,14 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           )
         )
       ),
-      // 4. Escudo VIP: Cadeia VIP + Agentes VIP vs Pool Automático (com status ao vivo do bench por agente)
+      // 4. Escudo VIP
       h(
         "div",
-        { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+        { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px", minWidth: 0 } },
         h(
           "div",
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (fonte única: model-control-plane.json)"),
+          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no roteador local"),
           h(
             "span",
             { style: { fontSize: "11px", color: "var(--nm-muted)" } },
@@ -8025,18 +10819,17 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         ),
         h(
           "div",
-          { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+          { style: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 } },
           h(
             "div",
-            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            h("span", { className: "nm-pill", "data-tone": "warn", style: { minWidth: "108px", justifyContent: "center" } }, "tier/vip-iris"),
+            { className: "nm-ap-ladder-row" },
+            h("span", { className: "nm-pill", "data-tone": "warn", style: { minWidth: "100px", justifyContent: "center" } }, "tier/vip-iris"),
             h("input", {
               type: "text",
-              className: "nm-input nm-mono",
+              className: "nm-input nm-mono nm-ap-ladder-input",
               value: irisLadderInput,
               onChange: (e) => setIrisLadderInput(e.target.value),
-              placeholder: "gemini-4-hydrogen-sonar, gemini-4-hydrogen-high, claude-sonnet-4-6",
-              style: { flex: "1", minWidth: "260px" }
+              placeholder: "gemini-4-hydrogen-sonar, gemini-4-hydrogen-high, claude-sonnet-4-6"
             }),
             h(
               "button",
@@ -8052,15 +10845,14 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           ),
           h(
             "div",
-            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            h("span", { className: "nm-pill", "data-tone": "info", style: { minWidth: "108px", justifyContent: "center" } }, "tier/diretoria"),
+            { className: "nm-ap-ladder-row" },
+            h("span", { className: "nm-pill", "data-tone": "info", style: { minWidth: "100px", justifyContent: "center" } }, "tier/diretoria"),
             h("input", {
               type: "text",
-              className: "nm-input nm-mono",
+              className: "nm-input nm-mono nm-ap-ladder-input",
               value: diretoriaLadderInput,
               onChange: (e) => setDiretoriaLadderInput(e.target.value),
-              placeholder: "gemini-4-hydrogen-high, claude-sonnet-4-6, gemini-4-hydrogen-sonar",
-              style: { flex: "1", minWidth: "260px" }
+              placeholder: "gemini-4-hydrogen-high, claude-sonnet-4-6, gemini-4-hydrogen-sonar"
             }),
             h(
               "button",
@@ -8077,7 +10869,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         ),
         allVipTargetModels.length > 0 && h(
           "div",
-          { style: { fontSize: "11px", color: "var(--nm-muted)", lineHeight: "1.45" } },
+          { style: { fontSize: "11px", color: "var(--nm-muted)", lineHeight: "1.45", wordBreak: "break-word" } },
           h("strong", { style: { color: "var(--nm-fg-secondary)", fontWeight: 600 } }, `Modelos incluídos em "Testar VIPs (${allVipTargetModels.length})": `),
           h("span", { className: "nm-mono" }, allVipTargetModels.join(", "))
         ),
@@ -8088,7 +10880,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
             var _a;
             const vip = isVipAgent(a.name || a.key, vipPolicy);
             const rawModel = String(((_a = a.config) == null ? void 0 : _a.model) || "padrão");
-            const shortModel = rawModel.split("/").pop() || rawModel;
+            const shortModel = sanitizeDisplayModelName(rawModel);
             const bench = findBenchForModel(rawModel);
             const healthDotColor = !bench ? null : !bench.online ? "var(--nm-danger)" : bench.toolCallOk ? "var(--nm-ok)" : "var(--nm-warn)";
             const healthTitle = !bench ? "Modelo ainda não testado no Bench" : !bench.online ? `Falha no Bench: ${bench.errorMsg || bench.errorKind}` : bench.toolCallOk ? `Bench OK, Tool-Calling válido (${bench.latencyMs ?? "?"} ms, ${bench.qualityScore}/100)` : `Respondeu mas falhou em Tool-Calling (${bench.qualityScore}/100)`;
@@ -8104,6 +10896,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                   gap: "7px",
                   padding: "4px 8px",
                   fontSize: "11px",
+                  maxWidth: "100%",
                   borderColor: bench && (!bench.online || !bench.toolCallOk) ? "var(--nm-danger)" : vip ? "var(--nm-warn-border)" : "var(--nm-border)"
                 }
               },
@@ -8117,7 +10910,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                 }
               }),
               h("span", { style: { fontWeight: 600 } }, a.name || a.key),
-              h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, shortModel),
+              h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, shortModel),
               h(
                 "button",
                 {
@@ -8147,10 +10940,10 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           })
         )
       ),
-      // 5. Resultados do Benchmark de Qualidade (Tool-Calling + Stream + Filtros + Re-testar)
+      // 5. Resultados do Benchmark de Qualidade (sem rolagem lateral)
       benchList.length > 0 && h(
         "div",
-        { className: "nm-card", style: { overflowX: "auto" } },
+        { className: "nm-card", style: { minWidth: 0 } },
         h(
           "div",
           {
@@ -8167,10 +10960,10 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           h(
             "div",
             { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
-            h("span", { style: { fontSize: "12px", fontWeight: 600 } }, `Benchmark de Qualidade Real (${filteredBenchList.length}/${benchList.length})`),
+            h("span", { style: { fontSize: "12px", fontWeight: 600 } }, `Benchmark de qualidade real (${filteredBenchList.length}/${benchList.length})`),
             h(
               "div",
-              { className: "nm-segmented" },
+              { className: "nm-segmented", style: { flexWrap: "wrap" } },
               [
                 { id: "all", label: `Todos (${benchList.length})` },
                 { id: "vip", label: `VIPs (${benchVipCount})` },
@@ -8206,158 +10999,245 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           )
         ),
         h(
-          "table",
-          { className: "nm-table" },
+          "div",
+          { className: "nm-ap-table-wrap" },
           h(
-            "thead",
-            null,
+            "table",
+            { className: "nm-ap-table" },
             h(
-              "tr",
+              "colgroup",
               null,
-              ["Modelo", "Escopo", "Qualidade", "Tool-call", "Stream", "Latência", "Estado / erro", "Ação"].map(
-                (col) => h("th", { key: col }, col)
-              )
-            )
-          ),
-          h(
-            "tbody",
-            null,
-            filteredBenchList.length === 0 ? h(
-              "tr",
+              h("col", { style: { width: "31%" } }),
+              h("col", { style: { width: "11%" } }),
+              h("col", { style: { width: "10%" } }),
+              h("col", { style: { width: "10%" } }),
+              h("col", { style: { width: "10%" } }),
+              h("col", { style: { width: "18%" } }),
+              h("col", { style: { width: "10%" } })
+            ),
+            h(
+              "thead",
               null,
-              h("td", { colSpan: 8, style: { padding: "18px", textAlign: "center", color: "var(--nm-muted)", fontSize: "11.5px" } }, "Nenhum modelo testado neste filtro.")
-            ) : filteredBenchList.slice(0, 30).map((b) => {
-              const isVipM = vipModelSet.has(normalizeModelId(b.model));
-              const isInUseM = inUseModelSet.has(normalizeModelId(b.model));
-              const isTestingThis = singleTestingModel === b.model;
-              return h(
+              h(
                 "tr",
-                { key: b.model },
+                null,
+                h("th", null, "Modelo"),
+                h("th", null, "Escopo"),
+                h("th", { className: "nm-ap-num" }, "Nota"),
+                h("th", null, "TC / Stream"),
+                h("th", { className: "nm-ap-num" }, "Latência"),
+                h("th", null, "Estado / erro"),
+                h("th", { className: "nm-ap-num" }, "Ação")
+              )
+            ),
+            h(
+              "tbody",
+              null,
+              filteredBenchList.length === 0 ? h(
+                "tr",
+                null,
+                h("td", { colSpan: 7, style: { padding: "18px", textAlign: "center", color: "var(--nm-muted)", fontSize: "11.5px" } }, "Nenhum modelo testado neste filtro.")
+              ) : filteredBenchList.slice(0, 30).map((b) => {
+                const isVipM = vipModelSet.has(normalizeModelId(b.model));
+                const isInUseM = inUseModelSet.has(normalizeModelId(b.model));
+                const isTestingThis = singleTestingModel === b.model;
+                return h(
+                  "tr",
+                  { key: b.model },
+                  h(
+                    "td",
+                    { title: b.model },
+                    h(
+                      "div",
+                      { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                      renderBrandIcon(React, { model: b.model, groupId: b.group, size: 14, hostUI }),
+                      h(
+                        "span",
+                        { style: { fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis" } },
+                        sanitizeDisplayModelName(b.model)
+                      )
+                    )
+                  ),
+                  h(
+                    "td",
+                    null,
+                    isVipM ? h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "9.5px" } }, "VIP") : isInUseM ? h("span", { className: "nm-pill", "data-tone": "info", style: { fontSize: "9.5px" } }, "Em uso") : h("span", { style: { fontSize: "10px", color: "var(--nm-muted)" } }, "Pool")
+                  ),
+                  h(
+                    "td",
+                    {
+                      className: "nm-ap-num",
+                      style: {
+                        fontWeight: 700,
+                        color: b.qualityScore >= 75 ? "var(--nm-ok)" : b.qualityScore >= 40 ? "var(--nm-warn)" : "var(--nm-danger)"
+                      }
+                    },
+                    `${b.qualityScore}/100`
+                  ),
+                  h(
+                    "td",
+                    null,
+                    h("span", { className: "nm-pill", "data-tone": b.toolCallOk ? "ok" : "danger" }, b.toolCallOk ? "TC OK" : "Sem TC")
+                  ),
+                  h("td", { className: "nm-ap-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
+                  h("td", { style: { fontSize: "11px", color: b.online ? "var(--nm-muted)" : "var(--nm-danger)" }, title: b.errorMsg || "Saudável" }, b.errorMsg || "Saudável"),
+                  h(
+                    "td",
+                    { className: "nm-ap-num" },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "nm-btn",
+                        disabled: isTestingThis || benchRunning,
+                        onClick: () => handleTestSingleBenchModel(b.model),
+                        style: { padding: "3px 7px", fontSize: "10px" }
+                      },
+                      isTestingThis ? "..." : "Testar"
+                    )
+                  )
+                );
+              })
+            )
+          )
+        ),
+        h(
+          "div",
+          { className: "nm-ap-cards" },
+          filteredBenchList.slice(0, 30).map((b) => {
+            const isTestingThis = singleTestingModel === b.model;
+            return h(
+              "div",
+              { key: `bcard-${b.model}`, className: "nm-ap-card" },
+              h(
+                "div",
+                { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" } },
                 h(
-                  "td",
-                  { className: "nm-mono", style: { fontWeight: 500 } },
-                  h("span", null, b.model),
+                  "div",
+                  { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                  renderBrandIcon(React, { model: b.model, groupId: b.group, size: 14, hostUI }),
                   h(
                     "span",
-                    { style: { marginLeft: "6px", fontSize: "10px", color: "var(--nm-muted)" } },
-                    b.resolvedModel ? `→ ${b.resolvedModel}` : String(b.group || "").replace("nexusmind_", "")
+                    { style: { fontSize: "12px", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: b.model },
+                    sanitizeDisplayModelName(b.model)
                   )
                 ),
+                h("span", { className: "nm-num", style: { fontWeight: 700, fontSize: "12px" } }, `${b.qualityScore}/100`)
+              ),
+              h(
+                "div",
+                { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11px", color: "var(--nm-muted)" } },
+                h("span", null, `${b.toolCallOk ? "TC OK" : "Sem TC"} / ${b.latencyMs !== null ? `${b.latencyMs}ms` : "—"} / ${b.errorMsg || "Saudável"}`),
                 h(
-                  "td",
-                  null,
-                  h(
-                    "div",
-                    { style: { display: "flex", gap: "4px", flexWrap: "wrap" } },
-                    isVipM && h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "9.5px" } }, "VIP"),
-                    isInUseM && h("span", { className: "nm-pill", "data-tone": "info", style: { fontSize: "9.5px" } }, "Em uso"),
-                    !isVipM && !isInUseM && h("span", { style: { fontSize: "10px", color: "var(--nm-muted)" } }, "Pool")
-                  )
-                ),
-                h(
-                  "td",
+                  "button",
                   {
-                    className: "nm-num",
-                    style: {
-                      fontWeight: 700,
-                      color: b.qualityScore >= 75 ? "var(--nm-ok)" : b.qualityScore >= 40 ? "var(--nm-warn)" : "var(--nm-danger)"
-                    }
+                    type: "button",
+                    className: "nm-btn",
+                    disabled: isTestingThis || benchRunning,
+                    onClick: () => handleTestSingleBenchModel(b.model),
+                    style: { padding: "2px 7px", fontSize: "10px" }
                   },
-                  `${b.qualityScore}/100`
-                ),
-                h(
-                  "td",
-                  null,
-                  h("span", { className: "nm-pill", "data-tone": b.toolCallOk ? "ok" : "danger" }, b.toolCallOk ? "OK" : "Falhou")
-                ),
-                h(
-                  "td",
-                  null,
-                  h("span", { className: "nm-pill", "data-tone": b.streamOk ? "ok" : "danger" }, b.streamOk ? "Íntegro" : "Corte")
-                ),
-                h("td", { className: "nm-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
-                h("td", { style: { fontSize: "11px", color: b.online ? "var(--nm-muted)" : "var(--nm-danger)" } }, b.errorMsg || "Saudável"),
-                h(
-                  "td",
-                  null,
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "nm-btn",
-                      disabled: isTestingThis || benchRunning,
-                      onClick: () => handleTestSingleBenchModel(b.model),
-                      style: { padding: "3px 7px", fontSize: "10px" }
-                    },
-                    isTestingThis ? "..." : "Re-testar"
-                  )
+                  isTestingThis ? "..." : "Re-testar"
                 )
-              );
-            })
-          )
+              )
+            );
+          })
         )
       ),
-      // 6. Histórico de Failovers
+      // 6. Histórico de Failovers (sem rolagem lateral)
       h(
         "div",
-        { className: "nm-card", style: { overflowX: "auto" } },
+        { className: "nm-card", style: { minWidth: 0 } },
         h(
           "div",
           { style: { padding: "10px 14px", borderBottom: "1px solid var(--nm-border)", fontSize: "12px", fontWeight: 600 } },
-          `Telemetria de Failovers (${failoverLog.length})`
+          `Telemetria de failovers (${failoverLog.length})`
         ),
         failoverLog.length === 0 ? h(
           "div",
           { style: { padding: "20px", textAlign: "center", fontSize: "12px", color: "var(--nm-muted)" } },
           "Nenhum failover disparado ainda. O watchdog monitora erros reais (404, weekly limit, stream ended, malformed_function_call) e troca automaticamente."
         ) : h(
-          "table",
-          { className: "nm-table" },
+          React.Fragment,
+          null,
           h(
-            "thead",
-            null,
-            h("tr", null, ["Hora", "Agente", "Troca", "Erro", "Origem", "Resultado"].map((c) => h("th", { key: c }, c)))
+            "div",
+            { className: "nm-ap-table-wrap" },
+            h(
+              "table",
+              { className: "nm-ap-table" },
+              h(
+                "colgroup",
+                null,
+                h("col", { style: { width: "11%" } }),
+                h("col", { style: { width: "16%" } }),
+                h("col", { style: { width: "28%" } }),
+                h("col", { style: { width: "22%" } }),
+                h("col", { style: { width: "10%" } }),
+                h("col", { style: { width: "13%" } })
+              ),
+              h(
+                "thead",
+                null,
+                h("tr", null, ["Hora", "Agente", "Troca", "Erro", "Origem", "Resultado"].map((c) => h("th", { key: c }, c)))
+              ),
+              h(
+                "tbody",
+                null,
+                failoverLog.slice(0, 15).map((ev) => {
+                  const errDisp = formatFailoverErrorDisplay(ev);
+                  const swapLabel = `${ev.fromModel ? sanitizeDisplayModelName(ev.fromModel) : "—"} → ${ev.toModel ? sanitizeDisplayModelName(ev.toModel) : "bloqueado"}`;
+                  return h(
+                    "tr",
+                    { key: ev.id },
+                    h("td", { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
+                    h(
+                      "td",
+                      null,
+                      h("span", { style: { fontWeight: 600 } }, ev.agentName),
+                      ev.isVip && h("span", { className: "nm-pill", "data-tone": "warn", style: { marginLeft: "6px", fontSize: "9.5px" } }, "VIP")
+                    ),
+                    h(
+                      "td",
+                      { style: { fontSize: "11px" }, title: `${ev.fromModel || "—"} → ${ev.toModel || "bloqueado"}` },
+                      swapLabel
+                    ),
+                    h(
+                      "td",
+                      { title: errDisp.detail },
+                      h("span", { className: "nm-pill", "data-tone": errDisp.badge === "manual" ? "info" : "danger" }, errDisp.badge)
+                    ),
+                    h("td", { style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, ev.trigger),
+                    h(
+                      "td",
+                      null,
+                      h(
+                        "span",
+                        { className: "nm-pill", "data-tone": ev.applied ? "ok" : "warn" },
+                        ev.applied ? ev.wokeAgent ? "Aplicado + Wake" : "Aplicado" : "Protegido"
+                      )
+                    )
+                  );
+                })
+              )
+            )
           ),
           h(
-            "tbody",
-            null,
+            "div",
+            { className: "nm-ap-cards" },
             failoverLog.slice(0, 15).map((ev) => {
               const errDisp = formatFailoverErrorDisplay(ev);
               return h(
-                "tr",
-                { key: ev.id },
-                h("td", { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
+                "div",
+                { key: `fcard-${ev.id}`, className: "nm-ap-card" },
                 h(
-                  "td",
-                  null,
-                  h("span", { style: { fontWeight: 600 } }, ev.agentName),
-                  ev.isVip && h("span", { className: "nm-pill", "data-tone": "warn", style: { marginLeft: "6px", fontSize: "9.5px" } }, "VIP")
+                  "div",
+                  { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+                  h("span", { style: { fontWeight: 600, fontSize: "12px" } }, ev.agentName),
+                  h("span", { className: "nm-pill", "data-tone": ev.applied ? "ok" : "warn", style: { fontSize: "10px" } }, ev.applied ? "Aplicado" : "Protegido")
                 ),
-                h(
-                  "td",
-                  { className: "nm-mono", style: { fontSize: "11px" } },
-                  `${ev.fromModel || "—"} → ${ev.toModel || "bloqueado"}`
-                ),
-                h(
-                  "td",
-                  { title: errDisp.detail },
-                  h(
-                    "div",
-                    { style: { display: "flex", flexDirection: "column", gap: "3px" } },
-                    h("span", { className: "nm-pill", "data-tone": errDisp.badge === "manual" ? "info" : "danger", style: { alignSelf: "flex-start" } }, errDisp.badge),
-                    h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", maxWidth: "280px", whiteSpace: "normal" } }, errDisp.detail)
-                  )
-                ),
-                h("td", { style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, ev.trigger),
-                h(
-                  "td",
-                  null,
-                  h(
-                    "span",
-                    { className: "nm-pill", "data-tone": ev.applied ? "ok" : "warn" },
-                    ev.applied ? ev.wokeAgent ? "Aplicado + Wake" : "Aplicado" : "Protegido"
-                  )
-                )
+                h("div", { style: { fontSize: "11px", color: "var(--nm-fg-secondary)", wordBreak: "break-word" } }, `${ev.fromModel ? sanitizeDisplayModelName(ev.fromModel) : "—"} → ${ev.toModel ? sanitizeDisplayModelName(ev.toModel) : "bloqueado"}`),
+                h("div", { style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, `${fmtTime(ev.timestamp)} / ${errDisp.badge} / ${ev.trigger}`)
               );
             })
           )
@@ -8366,9 +11246,83 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
     );
   };
 }
+const LOCAL_ROUTER_CSS = `
+.nm-lr-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.nm-lr-root *, .nm-lr-root *::before, .nm-lr-root *::after {
+  box-sizing: border-box;
+}
+.nm-lr-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.nm-lr-table th {
+  padding: 6px 8px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--nm-muted);
+  border-bottom: 1px solid var(--border-primary, var(--nm-border));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nm-lr-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-primary, var(--nm-border));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.nm-lr-table th.nm-lr-num,
+.nm-lr-table td.nm-lr-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.nm-lr-cards {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+.nm-lr-card {
+  border: 1px solid var(--border-primary, var(--nm-border));
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface-inset, var(--nm-inset));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.nm-lr-pill-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+.nm-lr-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .nm-lr-table-wrap { display: none; }
+  .nm-lr-cards { display: flex; }
+}
+`;
 const TIER_DISPLAY = [
   { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP (Sticky Retry 2×5s)" },
-  { alias: "tier/diretoria", groupKey: "group/vip-leadership", label: "Diretoria & Conselho", badge: "VIP" },
+  { alias: "tier/diretoria", groupKey: "group/vip-leadership", label: "Diretoria e Conselho", badge: "VIP" },
   { alias: "tier/frontier", groupKey: "group/frontier", label: "Frontier / Arquitetura (Pool Auto)" },
   { alias: "tier/reasoning", groupKey: "group/reasoning", label: "Raciocínio / QA (Pool Auto)" },
   { alias: "tier/code", groupKey: "group/code", label: "Código / Dev (Pool Auto)" },
@@ -8560,9 +11514,11 @@ function createLocalRouterTabComponent(ctx) {
     const totalOpenCircuits = Object.keys(openModelCircuits).length + Object.keys(openProviderCircuits).length;
     const absorbedEntries = Object.entries((metrics == null ? void 0 : metrics.absorbed_errors) || {});
     const totalAbsorbed = absorbedEntries.reduce((acc, [, n]) => acc + Number(n || 0), 0);
+    const recentEvents = ((metrics == null ? void 0 : metrics.recent_events) || []).slice(0, 15);
     return h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "14px" } },
+      { className: "nm-lr-root" },
+      h("style", { "data-local-router-style": "true" }, LOCAL_ROUTER_CSS),
       // 1. Barra de Controle do Daemon Local
       h(
         "div",
@@ -8574,12 +11530,13 @@ function createLocalRouterTabComponent(ctx) {
             alignItems: "center",
             justifyContent: "space-between",
             flexWrap: "wrap",
-            gap: "10px"
+            gap: "10px",
+            minWidth: 0
           }
         },
         h(
           "div",
-          { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
+          { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", minWidth: 0 } },
           h(
             "span",
             {
@@ -8591,7 +11548,7 @@ function createLocalRouterTabComponent(ctx) {
           ),
           h(
             "span",
-            { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)" } },
+            { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)", wordBreak: "break-all" } },
             LOCAL_ROUTER_BASE_URL$1
           ),
           isOnline && h(
@@ -8642,7 +11599,7 @@ function createLocalRouterTabComponent(ctx) {
               disabled: busyAction !== null,
               onClick: () => runAction("register", () => registerRouterProviderViaPlugin(ctx))
             },
-            busyAction === "register" ? "Registrando..." : "Registrar Goose & Pi"
+            busyAction === "register" ? "Registrando..." : "Registrar Goose e Pi"
           ),
           h(
             "button",
@@ -8652,7 +11609,7 @@ function createLocalRouterTabComponent(ctx) {
               disabled: busyAction !== null,
               onClick: () => runAction("discover", () => runRouterDiscoveryEval(ctx, { maxModels: 80 }))
             },
-            busyAction === "discover" ? "Testando 4 APIs..." : "Descobrir & Testar (4 APIs)"
+            busyAction === "discover" ? "Testando 4 APIs..." : "Descobrir e Testar (4 APIs)"
           ),
           h(
             "button",
@@ -8761,7 +11718,7 @@ function createLocalRouterTabComponent(ctx) {
             ([mod, info]) => h(
               "span",
               { key: `mod-${mod}`, className: "nm-pill nm-num", "data-tone": "warn", title: info.reason },
-              `${mod} (${Math.round(info.remaining_sec)}s)`
+              `${sanitizeDisplayModelName(mod)} (${Math.round(info.remaining_sec)}s)`
             )
           )
         )
@@ -8792,8 +11749,9 @@ function createLocalRouterTabComponent(ctx) {
                 key: a.provider,
                 className: "nm-pill nm-num",
                 "data-tone": (a.approvedCount || 0) > 0 ? "ok" : a.online ? void 0 : "err",
-                style: { fontSize: "10.5px" }
+                style: { fontSize: "10.5px", display: "inline-flex", alignItems: "center", gap: "5px" }
               },
+              renderBrandIcon(React, { platform: a.platform, groupId: a.provider, size: 12, hostUI: props.hostUI }),
               `${a.platform}: ${a.approvedCount ?? 0} aprov. / ${a.rawCount} cat.`
             )
           )
@@ -8810,7 +11768,7 @@ function createLocalRouterTabComponent(ctx) {
         {
           className: "nm-surface",
           "data-tier-ladder-editor": "true",
-          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }
+          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px", minWidth: 0 }
         },
         h(
           "div",
@@ -8818,7 +11776,7 @@ function createLocalRouterTabComponent(ctx) {
           h(
             "span",
             { style: { fontSize: "13px", fontWeight: 600, color: "var(--nm-fg)" } },
-            "Escadas de Failover por Tier (model-control-plane.json)"
+            "Escadas de failover por tier"
           ),
           h(
             "span",
@@ -8828,7 +11786,7 @@ function createLocalRouterTabComponent(ctx) {
         ),
         h(
           "div",
-          { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+          { style: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 } },
           TIER_DISPLAY.map((tier) => {
             var _a;
             const ladder = ((_a = health == null ? void 0 : health.tierFallbackGroups) == null ? void 0 : _a[tier.groupKey]) || [];
@@ -8848,10 +11806,10 @@ function createLocalRouterTabComponent(ctx) {
                   padding: "10px 12px",
                   borderRadius: "8px",
                   backgroundColor: "var(--surface-inset, var(--nm-inset))",
-                  border: `1px solid ${isEditing ? "var(--nm-primary)" : "var(--border-primary, var(--nm-border))"}`
+                  border: `1px solid ${isEditing ? "var(--nm-primary)" : "var(--border-primary, var(--nm-border))"}`,
+                  minWidth: 0
                 }
               },
-              // Linha principal do Tier
               h(
                 "div",
                 {
@@ -8860,12 +11818,13 @@ function createLocalRouterTabComponent(ctx) {
                     alignItems: "center",
                     justifyContent: "space-between",
                     flexWrap: "wrap",
-                    gap: "10px"
+                    gap: "10px",
+                    minWidth: 0
                   }
                 },
                 h(
                   "div",
-                  { style: { display: "flex", flexDirection: "column", gap: "6px", minWidth: "240px", flex: 1 } },
+                  { style: { display: "flex", flexDirection: "column", gap: "6px", minWidth: 0, flex: "1 1 220px" } },
                   h(
                     "div",
                     { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
@@ -8883,40 +11842,44 @@ function createLocalRouterTabComponent(ctx) {
                     isManual && h(
                       "span",
                       { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px" } },
-                      "Ordem Manual"
+                      "Ordem manual"
                     )
                   ),
                   h(
                     "div",
-                    { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+                    { style: { display: "flex", gap: "6px", flexWrap: "wrap", minWidth: 0 } },
                     ladder.length === 0 ? h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, "Aguardando Control Plane...") : ladder.slice(0, 8).map((item, idx) => {
                       const modOpen = Boolean(openModelCircuits[item.model.toLowerCase()]);
                       const provOpen = Boolean(openProviderCircuits[item.provider.toLowerCase()]);
                       const tone = modOpen || provOpen ? "warn" : idx === 0 ? "ok" : void 0;
+                      const displayName = sanitizeDisplayModelName(item.model);
                       return h(
                         "span",
                         {
                           key: `${tier.alias}-${item.provider}-${item.model}-${idx}`,
-                          className: "nm-pill nm-mono",
+                          className: "nm-pill nm-lr-pill-model",
                           "data-tone": tone,
                           style: {
                             fontSize: "10.5px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "5px",
                             padding: isEditing ? "2px 6px" : void 0
                           },
-                          title: `API: ${item.provider}${modOpen ? " (circuito modelo aberto)" : provOpen ? " (circuito provedor aberto)" : ""}`
+                          title: `${item.model} (${item.provider})${modOpen ? " — circuito modelo aberto" : provOpen ? " — circuito provedor aberto" : ""}`
                         },
-                        h("span", null, `#${idx + 1} ${item.model}`),
+                        renderBrandIcon(React, {
+                          model: item.model,
+                          groupId: item.provider,
+                          size: 12,
+                          hostUI: props.hostUI
+                        }),
+                        h("span", { className: "nm-lr-pill-text" }, `#${idx + 1} ${displayName}`),
                         h(
                           "span",
-                          { style: { opacity: 0.72, fontSize: "9.5px" } },
+                          { style: { opacity: 0.72, fontSize: "9.5px", flexShrink: 0 } },
                           `(${providerShortLabel(item.provider)})`
                         ),
                         isEditing && h(
                           "span",
-                          { style: { display: "inline-flex", alignItems: "center", gap: "2px", marginLeft: "3px" } },
+                          { style: { display: "inline-flex", alignItems: "center", gap: "2px", marginLeft: "3px", flexShrink: 0 } },
                           h(
                             "button",
                             {
@@ -8989,7 +11952,7 @@ function createLocalRouterTabComponent(ctx) {
                       "data-tone": probe.ok ? "ok" : "err",
                       style: { fontSize: "10.5px" }
                     },
-                    probe.ok ? `${probe.actualModel || "OK"} (hop ${probe.hop}, ${probe.latencyMs}ms)` : `HTTP ${probe.status || "erro"}`
+                    probe.ok ? `${sanitizeDisplayModelName(probe.actualModel || "OK")} (hop ${probe.hop}, ${probe.latencyMs}ms)` : `HTTP ${probe.status || "erro"}`
                   ),
                   isManual && h(
                     "button",
@@ -9027,7 +11990,6 @@ function createLocalRouterTabComponent(ctx) {
                   )
                 )
               ),
-              // Painel Inline de Adição (API + Modelo + Posição) quando o Tier está em edição
               isEditing && h(
                 "div",
                 {
@@ -9037,7 +11999,8 @@ function createLocalRouterTabComponent(ctx) {
                     alignItems: "center",
                     gap: "8px",
                     paddingTop: "8px",
-                    borderTop: "1px dashed var(--border-primary, var(--nm-border))"
+                    borderTop: "1px dashed var(--border-primary, var(--nm-border))",
+                    minWidth: 0
                   }
                 },
                 h(
@@ -9053,7 +12016,8 @@ function createLocalRouterTabComponent(ctx) {
                       color: "var(--text-primary, var(--nm-fg))",
                       borderRadius: "6px",
                       padding: "5px 8px",
-                      fontSize: "11.5px"
+                      fontSize: "11.5px",
+                      maxWidth: "100%"
                     }
                   },
                   API_PROVIDERS.map((ap) => h("option", { key: ap.id, value: ap.id }, ap.label))
@@ -9072,8 +12036,9 @@ function createLocalRouterTabComponent(ctx) {
                       borderRadius: "6px",
                       padding: "5px 8px",
                       fontSize: "11.5px",
-                      minWidth: "220px",
-                      maxWidth: "320px"
+                      flex: "1 1 180px",
+                      minWidth: 0,
+                      maxWidth: "100%"
                     }
                   },
                   modelsForDraftApi.map((mid) => h("option", { key: mid, value: mid }, mid))
@@ -9091,7 +12056,9 @@ function createLocalRouterTabComponent(ctx) {
                     borderRadius: "6px",
                     padding: "5px 8px",
                     fontSize: "11.5px",
-                    width: "190px"
+                    flex: "1 1 160px",
+                    minWidth: 0,
+                    maxWidth: "100%"
                   }
                 }),
                 h(
@@ -9136,20 +12103,20 @@ function createLocalRouterTabComponent(ctx) {
           })
         )
       ),
-      // 5. Telemetria Recente (Últimas Requisições)
+      // 5. Telemetria Recente (Últimas Requisições — sem rolagem lateral)
       h(
         "div",
         {
           className: "nm-surface",
-          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }
+          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 }
         },
         h(
           "div",
-          { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+          { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
           h(
             "span",
             { style: { fontSize: "13px", fontWeight: 600, color: "var(--nm-fg)" } },
-            "Últimas Requisições no Roteador"
+            "Últimas requisições no roteador"
           ),
           absorbedEntries.length > 0 && h(
             "span",
@@ -9157,72 +12124,139 @@ function createLocalRouterTabComponent(ctx) {
             `Erros absorvidos: ${absorbedEntries.slice(0, 3).map(([k, v]) => `${k} (${v}×)`).join(", ")}`
           )
         ),
-        ((metrics == null ? void 0 : metrics.recent_events) || []).length === 0 ? h(
+        recentEvents.length === 0 ? h(
           "div",
           { style: { fontSize: "12px", color: "var(--nm-muted)", padding: "12px 0" } },
           "Nenhuma requisição registrada ainda em router-telemetry.jsonl."
         ) : h(
-          "div",
-          { style: { overflowX: "auto" } },
+          React.Fragment,
+          null,
           h(
-            "table",
-            { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } },
+            "div",
+            { className: "nm-lr-table-wrap" },
             h(
-              "thead",
-              null,
+              "table",
+              { className: "nm-lr-table" },
               h(
-                "tr",
-                { style: { textAlign: "left", color: "var(--nm-muted)", borderBottom: "1px solid var(--border-primary, var(--nm-border))" } },
-                ["Hora", "Tier", "Modelo real", "Provedor", "Hop", "Estado", "Latência"].map(
-                  (col) => h("th", { key: col, style: { padding: "6px 8px", fontWeight: 500 } }, col)
+                "colgroup",
+                null,
+                h("col", { style: { width: "11%" } }),
+                h("col", { style: { width: "17%" } }),
+                h("col", { style: { width: "30%" } }),
+                h("col", { style: { width: "14%" } }),
+                h("col", { style: { width: "10%" } }),
+                h("col", { style: { width: "8%" } }),
+                h("col", { style: { width: "10%" } })
+              ),
+              h(
+                "thead",
+                null,
+                h(
+                  "tr",
+                  null,
+                  h("th", null, "Hora"),
+                  h("th", null, "Tier"),
+                  h("th", null, "Modelo real"),
+                  h("th", null, "Provedor"),
+                  h("th", null, "Hop"),
+                  h("th", null, "Estado"),
+                  h("th", { className: "nm-lr-num" }, "Latência")
+                )
+              ),
+              h(
+                "tbody",
+                null,
+                recentEvents.map(
+                  (ev, idx) => h(
+                    "tr",
+                    { key: `${ev.ts}-${idx}` },
+                    h("td", { className: "nm-num", style: { color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
+                    h("td", { className: "nm-mono", style: { color: "var(--nm-fg)" }, title: ev.requested_model }, ev.requested_model),
+                    h(
+                      "td",
+                      { title: ev.actual_model || "—" },
+                      h(
+                        "div",
+                        { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                        ev.actual_model && renderBrandIcon(React, { model: ev.actual_model, groupId: ev.provider || void 0, size: 13, hostUI: props.hostUI }),
+                        h(
+                          "span",
+                          { style: { overflow: "hidden", textOverflow: "ellipsis", color: "var(--nm-fg-secondary)" } },
+                          ev.actual_model ? sanitizeDisplayModelName(ev.actual_model) : "—"
+                        )
+                      )
+                    ),
+                    h("td", { style: { color: "var(--nm-muted)" } }, providerShortLabel(ev.provider)),
+                    h(
+                      "td",
+                      null,
+                      h(
+                        "span",
+                        {
+                          className: "nm-pill nm-num",
+                          "data-tone": ev.hop > 0 ? "warn" : "ok",
+                          style: { fontSize: "10.5px" }
+                        },
+                        ev.sticky_attempt && ev.sticky_attempt > 0 ? `sticky #${ev.sticky_attempt}` : `hop ${ev.hop}`
+                      )
+                    ),
+                    h(
+                      "td",
+                      null,
+                      h(
+                        "span",
+                        {
+                          className: "nm-pill nm-num",
+                          "data-tone": ev.status === 200 ? "ok" : "err",
+                          style: { fontSize: "10.5px" }
+                        },
+                        String(ev.status)
+                      )
+                    ),
+                    h(
+                      "td",
+                      { className: "nm-lr-num", style: { color: "var(--nm-muted)" } },
+                      `${ev.latency_ms}ms`
+                    )
+                  )
                 )
               )
-            ),
-            h(
-              "tbody",
-              null,
-              ((metrics == null ? void 0 : metrics.recent_events) || []).slice(0, 15).map(
-                (ev, idx) => h(
-                  "tr",
-                  {
-                    key: `${ev.ts}-${idx}`,
-                    style: { borderBottom: "1px solid var(--border-primary, var(--nm-border))" }
-                  },
-                  h("td", { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
-                  h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg)" } }, ev.requested_model),
-                  h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg-secondary)" } }, ev.actual_model || "—"),
-                  h("td", { style: { padding: "6px 8px", color: "var(--nm-muted)" } }, ev.provider || "—"),
+            )
+          ),
+          h(
+            "div",
+            { className: "nm-lr-cards" },
+            recentEvents.map(
+              (ev, idx) => h(
+                "div",
+                { key: `card-${ev.ts}-${idx}`, className: "nm-lr-card" },
+                h(
+                  "div",
+                  { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" } },
                   h(
-                    "td",
-                    { style: { padding: "6px 8px" } },
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                    ev.actual_model && renderBrandIcon(React, { model: ev.actual_model, groupId: ev.provider || void 0, size: 14, hostUI: props.hostUI }),
                     h(
                       "span",
                       {
-                        className: "nm-pill nm-num",
-                        "data-tone": ev.hop > 0 ? "warn" : "ok",
-                        style: { fontSize: "10.5px" }
+                        style: { fontSize: "12px", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+                        title: ev.actual_model || ev.requested_model
                       },
-                      ev.sticky_attempt && ev.sticky_attempt > 0 ? `sticky #${ev.sticky_attempt}` : `hop ${ev.hop}`
+                      ev.actual_model ? sanitizeDisplayModelName(ev.actual_model) : ev.requested_model
                     )
                   ),
                   h(
-                    "td",
-                    { style: { padding: "6px 8px" } },
-                    h(
-                      "span",
-                      {
-                        className: "nm-pill nm-num",
-                        "data-tone": ev.status === 200 ? "ok" : "err",
-                        style: { fontSize: "10.5px" }
-                      },
-                      String(ev.status)
-                    )
-                  ),
-                  h(
-                    "td",
-                    { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } },
-                    `${ev.latency_ms}ms`
+                    "span",
+                    { className: "nm-pill nm-num", "data-tone": ev.status === 200 ? "ok" : "err", style: { fontSize: "10px" } },
+                    String(ev.status)
                   )
+                ),
+                h(
+                  "div",
+                  { style: { display: "flex", justifyContent: "space-between", gap: "8px", fontSize: "11px", color: "var(--nm-muted)", flexWrap: "wrap" } },
+                  h("span", { className: "nm-mono" }, ev.requested_model),
+                  h("span", { className: "nm-num" }, `${providerShortLabel(ev.provider)} / hop ${ev.hop} / ${ev.latency_ms}ms / ${formatShortTime(ev.ts)}`)
                 )
               )
             )
@@ -9497,7 +12531,7 @@ function formatLatencyMs(ms) {
   if (ms >= 1e3) return `${(ms / 1e3).toFixed(2)}s`;
   return `${Math.round(ms)}ms`;
 }
-function formatRelativeAge$1(isoTimestamp, nowMs = Date.now()) {
+function formatRelativeAge(isoTimestamp, nowMs = Date.now()) {
   if (!isoTimestamp) return "—";
   const parsed = Date.parse(isoTimestamp);
   if (!Number.isFinite(parsed)) return "—";
@@ -9759,7 +12793,7 @@ function createQualityTabComponent(ctx) {
                 ...TABULAR_STYLE
               }
             },
-            `${props.measuredCount} ${props.measuredCount === 1 ? "modelo medido" : "modelos medidos"}, última medição ${props.lastMeasuredIso ? formatRelativeAge$1(props.lastMeasuredIso) : "nunca"}, ${props.approvedCount} aprovados e ${props.rejectedCount} reprovados`
+            `${props.measuredCount} ${props.measuredCount === 1 ? "modelo medido" : "modelos medidos"}, última medição ${props.lastMeasuredIso ? formatRelativeAge(props.lastMeasuredIso) : "nunca"}, ${props.approvedCount} aprovados e ${props.rejectedCount} reprovados`
           )
         ),
         h(
@@ -9888,7 +12922,7 @@ function createQualityTabComponent(ctx) {
             padding: "7px 10px"
           }
         },
-        aggStatus.status === "stale" ? `Exibindo último snapshot em cache (${formatRelativeAge$1(aggStatus.fetched_at)}) — falha ao atualizar: ${aggStatus.error}` : `Não foi possível carregar channel-monitor-v2: ${aggStatus.error}`
+        aggStatus.status === "stale" ? `Exibindo último snapshot em cache (${formatRelativeAge(aggStatus.fetched_at)}) — falha ao atualizar: ${aggStatus.error}` : `Não foi possível carregar channel-monitor-v2: ${aggStatus.error}`
       )
     );
   }
@@ -10246,7 +13280,7 @@ function createQualityTabComponent(ctx) {
                   h(SemanticBadge, {
                     tone: benchTone,
                     label: benchLabel,
-                    title: bench ? `${bench.errorMsg || "Tool-calling verificado"} (${formatRelativeAge$1(bench.testedAt)})` : "Execute o benchmark local na aba Ranking ou Autopiloto"
+                    title: bench ? `${bench.errorMsg || "Tool-calling verificado"} (${formatRelativeAge(bench.testedAt)})` : "Execute o benchmark local na aba Ranking ou Autopiloto"
                   })
                 )
               );
@@ -10703,14 +13737,14 @@ const ROUTING_SUBSECTIONS = [
   },
   {
     id: "router",
-    label: "Roteador Local",
-    title: "Roteador Local",
+    label: "Roteador local",
+    title: "Roteador local",
     description: "Gerencia os tiers locais, cobertura das APIs, circuit breakers e registros recentes de failover."
   },
   {
     id: "autopilot",
-    label: "Autopiloto & VIP",
-    title: "Autopiloto & VIP",
+    label: "Autopiloto e VIP",
+    title: "Autopiloto e VIP",
     description: "Controla a troca automática em caso de falha, proteção prioritária dos agentes VIP e quarentenas ativas."
   }
 ];
@@ -10803,7 +13837,7 @@ function createRoutingTabComponent(ctx) {
         className: "nm-routing-tab",
         "data-testid": "routing-tab",
         "data-active-subsection": sub,
-        style: { display: "flex", flexDirection: "column", gap: "14px" }
+        style: { display: "flex", flexDirection: "column", gap: "14px", minWidth: 0, maxWidth: "100%" }
       },
       renderRoutingSubnav(React, {
         active: sub,
@@ -10847,427 +13881,6 @@ function createRoutingTabComponent(ctx) {
         )
       ),
       body
-    );
-  };
-}
-const HOST_UI_AUDIT = Object.freeze({
-  packageVersion: "0.0.0-preview.1-89e2d15",
-  contextUiServiceDeclared: false,
-  existsInBuzzAuthorDesignSystem: [
-    "AlertDialog",
-    "Avatar",
-    "AvatarStack",
-    "Button",
-    "Checkbox",
-    "Dialog",
-    "EmptyState",
-    "Field",
-    "Header",
-    "IconButton",
-    "InlineChip",
-    "Input",
-    "Menu",
-    "ModalWindowDrag",
-    "NavigationItem",
-    "PanelHeader",
-    "PanelHeaderLabel",
-    "Popover",
-    "PreferenceRow",
-    "PreviewCard",
-    "RadioGroup",
-    "ScrollEdgeMaterial",
-    "Select",
-    "ShimmerText",
-    "TabDragFeedback",
-    "Tabs",
-    "Textarea",
-    "Toast",
-    "Tooltip",
-    "TypingDots",
-    "ThinkingBadge"
-  ],
-  missingFromBuzzAuthorTypes: [
-    "ctx.ui (Cordis Context service)",
-    "Accordion",
-    "SearchField",
-    "Switch",
-    "SwitchPreferenceRow",
-    "SplitButton",
-    "Badge",
-    "CountBadge",
-    "ValueChip",
-    "KeyboardShortcut",
-    "SettingsGroup",
-    "SettingsGroupExpand",
-    "LoadingRegion",
-    "MessageListRow",
-    "IdentityRow",
-    "RelativeTime (React component; only relativeTimestamp helper exists)"
-  ]
-});
-function resolveHostUI(ctx) {
-  var _a;
-  if (!ctx || typeof ctx !== "object") return null;
-  try {
-    const reflected = typeof ((_a = ctx.reflect) == null ? void 0 : _a.get) === "function" ? ctx.reflect.get("ui") : null;
-    if (reflected && typeof reflected === "object") {
-      return reflected;
-    }
-  } catch {
-  }
-  if (ctx.ui && typeof ctx.ui === "object") {
-    return ctx.ui;
-  }
-  return null;
-}
-function getAvailableHostUINames(hostUI) {
-  if (!hostUI) return [];
-  return Object.keys(hostUI).filter((k) => typeof hostUI[k] === "function");
-}
-const STATE_LABELS = {
-  live: "ao vivo",
-  stale: "desatualizado",
-  error: "erro"
-};
-function toEpochMs(value) {
-  if (value === null || value === void 0) return null;
-  if (value instanceof Date) {
-    const t = value.getTime();
-    return Number.isFinite(t) ? t : null;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) return null;
-    return value < 1e12 ? value * 1e3 : value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-function formatRelativeAge(updatedAt, nowMs = Date.now()) {
-  const ts = toEpochMs(updatedAt);
-  if (ts === null) return "sem leitura";
-  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1e3));
-  if (diffSec < 5) return "agora";
-  if (diffSec < 60) return `há ${diffSec}s`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `há ${diffMin}m`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `há ${diffHour}h`;
-  const diffDay = Math.floor(diffHour / 24);
-  return `há ${diffDay}d`;
-}
-function renderDataAge(React, props) {
-  var _a;
-  const h = React.createElement;
-  const state = props.state ?? "live";
-  const tsMs = toEpochMs(props.updatedAt);
-  const HostRelativeTime = (_a = props.hostUI) == null ? void 0 : _a.RelativeTime;
-  let ageNode;
-  if (typeof HostRelativeTime === "function" && tsMs !== null) {
-    ageNode = h(HostRelativeTime, { timestamp: tsMs });
-  } else {
-    ageNode = props.label ?? formatRelativeAge(props.updatedAt, props.nowMs);
-  }
-  return h(
-    "span",
-    {
-      className: "nm-data-age",
-      "data-state": state,
-      "data-source": props.source,
-      title: `${props.source} · ${STATE_LABELS[state]}`
-    },
-    h("span", { className: "nm-data-age-dot", "aria-hidden": "true" }),
-    h("span", { className: "nm-data-age-state" }, STATE_LABELS[state]),
-    h("span", { "aria-hidden": "true" }, "·"),
-    h("span", null, props.source),
-    h("span", { "aria-hidden": "true" }, "·"),
-    h("span", { className: "nm-num" }, ageNode)
-  );
-}
-let trendAreaGradSeq = 0;
-function nextTrendGradientId(reactId) {
-  trendAreaGradSeq += 1;
-  const clean = String(reactId || "").replace(/[^a-zA-Z0-9_-]/g, "");
-  return clean ? `nm-trend-grad-${clean}-${trendAreaGradSeq}` : `nm-trend-grad-${trendAreaGradSeq}`;
-}
-function resolveToneAccent(tone) {
-  if (tone === "ok") return "var(--nm-ok)";
-  if (tone === "warn") return "var(--nm-warn)";
-  if (tone === "danger") return "var(--nm-danger)";
-  if (tone === "info") return "var(--nm-info)";
-  return "var(--ov-accent, var(--affordance-accent-prominent, var(--nm-primary, AccentColor)))";
-}
-function createTrendAreaChartComponent(React) {
-  const h = React.createElement;
-  return function TrendAreaChart(props) {
-    var _a, _b;
-    const rawReactId = typeof React.useId === "function" ? React.useId() : "";
-    const gradientId = typeof React.useMemo === "function" ? React.useMemo(() => nextTrendGradientId(rawReactId), []) : nextTrendGradientId(rawReactId);
-    const [hoveredIdx, setHoveredIdx] = React.useState(null);
-    const clean = (props.points || []).filter(
-      (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
-    );
-    if (clean.length === 0) {
-      return h(
-        "div",
-        {
-          className: "ov-chart-empty",
-          ...props.wrapperAttr || {}
-        },
-        props.emptyLabel || "Sem série temporal disponível para o período."
-      );
-    }
-    const width = Math.max(160, props.width ?? 680);
-    const height = Math.max(80, props.height ?? 160);
-    const padLeft = 6;
-    const padRight = 6;
-    const padTop = 18;
-    const padBottom = 18;
-    const innerW = width - padLeft - padRight;
-    const innerH = height - padTop - padBottom;
-    const accent = props.accentColor || resolveToneAccent(props.tone);
-    const panelBg = props.panelBgColor || "var(--ov-bg-panel, var(--nm-card-bg, var(--bg-panel, Canvas)))";
-    const gridColor = props.gridColor || "var(--ov-border, var(--nm-border, var(--border-primary)))";
-    const mutedColor = props.mutedColor || "var(--ov-fg-ter, var(--nm-muted, var(--text-tertiary)))";
-    const borderStrong = props.borderStrongColor || "var(--ov-border-strong, var(--nm-border-strong, var(--border-prominent)))";
-    const surfaceInset = props.surfaceInsetColor || "var(--ov-surface-inset, var(--nm-surface-inset, var(--surface-inset, Canvas)))";
-    const values = clean.map((p) => p.value);
-    const avgVal = typeof props.avgValue === "number" && Number.isFinite(props.avgValue) && props.avgValue > 0 ? props.avgValue : null;
-    const maxVal = Math.max(...values, avgVal ?? 0, 0.01);
-    const coords = clean.map((pt, idx) => {
-      const x = clean.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (clean.length - 1) * innerW;
-      const y = padTop + innerH - pt.value / maxVal * innerH;
-      return { x, y, pt };
-    });
-    const lastPt = coords[coords.length - 1];
-    const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
-    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
-    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
-    const tailTo = hasPartialTail ? lastPt : null;
-    const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
-    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
-    const baseY = (padTop + innerH).toFixed(1);
-    const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
-    const avgY = avgVal !== null ? padTop + innerH - avgVal / maxVal * innerH : null;
-    const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
-    const firstLabel = ((_a = clean[0]) == null ? void 0 : _a.label) || "";
-    const midLabel = clean.length >= 3 ? ((_b = clean[Math.floor(clean.length / 2)]) == null ? void 0 : _b.label) || "" : "";
-    const lastLabel = (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? "hoje, parcial" : (lastPt == null ? void 0 : lastPt.pt.label) || "";
-    const hitW = clean.length > 1 ? innerW / (clean.length - 1) : innerW;
-    return h(
-      "div",
-      {
-        className: "ov-chart-wrap",
-        style: { position: "relative", width: "100%", minWidth: 0 },
-        onMouseLeave: () => setHoveredIdx(null),
-        ...props.wrapperAttr || {}
-      },
-      activeCoord && h(
-        "div",
-        {
-          className: "ov-chart-tooltip",
-          "data-chart-tooltip": "true",
-          style: {
-            position: "absolute",
-            top: "6px",
-            right: "8px",
-            background: surfaceInset,
-            border: `1px solid ${borderStrong}`,
-            borderRadius: "10px",
-            padding: "6px 10px",
-            fontSize: "12px",
-            pointerEvents: "none",
-            zIndex: 2,
-            fontVariantNumeric: "tabular-nums"
-          }
-        },
-        h(
-          "div",
-          { style: { fontWeight: 600 } },
-          activeCoord.pt.tooltipTitle || (activeCoord.pt.isPartialToday ? `${activeCoord.pt.label} (hoje, parcial)` : activeCoord.pt.label)
-        ),
-        activeCoord.pt.tooltipValue && h("div", null, activeCoord.pt.tooltipValue),
-        activeCoord.pt.tooltipSub && h(
-          "div",
-          { style: { color: mutedColor, fontSize: "11px" } },
-          activeCoord.pt.tooltipSub
-        )
-      ),
-      h(
-        "svg",
-        {
-          className: "ov-chart-svg",
-          style: { width: "100%", height: "auto", display: "block", overflow: "visible" },
-          viewBox: `0 0 ${width} ${height}`,
-          role: "img",
-          "aria-label": props.ariaLabel || "Gráfico de tendência"
-        },
-        h(
-          "defs",
-          null,
-          h(
-            "linearGradient",
-            { id: gradientId, x1: "0", y1: "0", x2: "0", y2: "1" },
-            h("stop", {
-              offset: "0%",
-              style: { stopColor: accent, stopOpacity: 0.28 }
-            }),
-            h("stop", {
-              offset: "100%",
-              style: { stopColor: accent, stopOpacity: 0 }
-            })
-          )
-        ),
-        // Linha de base
-        h("line", {
-          x1: padLeft,
-          y1: padTop + innerH,
-          x2: width - padRight,
-          y2: padTop + innerH,
-          stroke: gridColor,
-          style: { strokeWidth: 1 }
-        }),
-        // Área com degradê do acento
-        areaPath && h("path", {
-          d: areaPath,
-          fill: `url(#${gradientId})`
-        }),
-        // Linha média tracejada opcional
-        avgY !== null && h(
-          "g",
-          { "data-avg-line": "true" },
-          h("line", {
-            x1: padLeft,
-            y1: avgY.toFixed(1),
-            x2: width - padRight,
-            y2: avgY.toFixed(1),
-            stroke: mutedColor,
-            style: { strokeWidth: 1, strokeDasharray: "4 4", opacity: 0.75 }
-          }),
-          props.avgLabel && h(
-            "text",
-            {
-              x: (width - padRight - 6).toFixed(1),
-              y: Math.max(12, avgY - 5).toFixed(1),
-              textAnchor: "end",
-              style: {
-                textAnchor: "end",
-                fontSize: "10.5px",
-                fill: mutedColor
-              }
-            },
-            props.avgLabel
-          )
-        ),
-        // Curva sólida (2 px)
-        solidLinePath && h("path", {
-          d: solidLinePath,
-          fill: "none",
-          stroke: accent,
-          style: {
-            strokeWidth: 2,
-            strokeLinecap: "round",
-            strokeLinejoin: "round"
-          }
-        }),
-        // Segmento tracejado para "hoje, parcial" + ponto final vazado
-        tailFrom && tailTo && h(
-          "g",
-          { "data-partial-today-segment": "true" },
-          h("line", {
-            x1: tailFrom.x.toFixed(1),
-            y1: tailFrom.y.toFixed(1),
-            x2: tailTo.x.toFixed(1),
-            y2: tailTo.y.toFixed(1),
-            stroke: accent,
-            style: {
-              strokeWidth: 2,
-              strokeDasharray: "4 4",
-              strokeLinecap: "round"
-            }
-          }),
-          h("circle", {
-            cx: tailTo.x.toFixed(1),
-            cy: tailTo.y.toFixed(1),
-            r: "4",
-            fill: panelBg,
-            stroke: accent,
-            style: { strokeWidth: 2 }
-          })
-        ),
-        // Ponto final vazado quando série não tem segmento parcial tracejado
-        !hasPartialTail && lastPt && h("circle", {
-          cx: lastPt.x.toFixed(1),
-          cy: lastPt.y.toFixed(1),
-          r: "4",
-          fill: panelBg,
-          stroke: accent,
-          style: { strokeWidth: 2 }
-        }),
-        // Ponto destacado no hover
-        activeCoord && h(
-          "g",
-          null,
-          h("line", {
-            x1: activeCoord.x.toFixed(1),
-            y1: padTop,
-            x2: activeCoord.x.toFixed(1),
-            y2: padTop + innerH,
-            stroke: borderStrong,
-            style: { strokeWidth: 1, strokeDasharray: "2 2" }
-          }),
-          h("circle", {
-            cx: activeCoord.x.toFixed(1),
-            cy: activeCoord.y.toFixed(1),
-            r: "4.5",
-            fill: accent,
-            stroke: panelBg,
-            style: { strokeWidth: 2 }
-          })
-        ),
-        // Colunas interativas de hover/focus por ponto
-        coords.map(
-          (c, idx) => h("rect", {
-            key: c.pt.id || `${c.pt.label}-${idx}`,
-            x: Math.max(0, c.x - hitW / 2).toFixed(1),
-            y: 0,
-            width: Math.max(10, hitW).toFixed(1),
-            height,
-            fill: "transparent",
-            style: { cursor: "crosshair" },
-            onMouseEnter: () => setHoveredIdx(idx),
-            onFocus: () => setHoveredIdx(idx),
-            tabIndex: 0,
-            "aria-label": c.pt.tooltipValue ? `${c.pt.tooltipTitle || c.pt.label}: ${c.pt.tooltipValue}` : c.pt.label
-          })
-        )
-      ),
-      h(
-        "div",
-        {
-          className: "ov-chart-axis",
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            fontSize: "11px",
-            color: mutedColor,
-            marginTop: "4px",
-            fontVariantNumeric: "tabular-nums"
-          }
-        },
-        h("span", null, firstLabel),
-        midLabel ? h("span", null, midLabel) : null,
-        h(
-          "span",
-          {
-            style: (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? { color: "var(--ov-fg-sec, var(--nm-fg, inherit))", fontWeight: 500 } : void 0
-          },
-          lastLabel
-        )
-      )
     );
   };
 }
@@ -12856,7 +15469,7 @@ function renderRelativeAgeNode(React, hostUI, fetchedAt, nowMs) {
   if (typeof HostRel === "function" && ts !== null) {
     return h(HostRel, { timestamp: ts });
   }
-  return formatRelativeAge(fetchedAt, nowMs);
+  return formatRelativeAge$1(fetchedAt, nowMs);
 }
 function getMetricValue(point, metric) {
   if (metric === "tokens") return point.tokens;
@@ -13418,31 +16031,6 @@ function createOverviewTabComponent(ctx) {
       agentsCard
     );
   };
-}
-const NEXUSMIND_PORTAL_ORIGIN = "https://nexusmind.digital";
-const NEXUSMIND_RECHARGE_URL = `${NEXUSMIND_PORTAL_ORIGIN}/redeem`;
-const DEFAULT_WORKSPACE_SECTION = "overview";
-function formatUsdPtBr(value) {
-  const safe = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  }).format(safe).replace(/\u00a0/g, " ");
-}
-function buildV3ShellTabs(opts = {}) {
-  const activeModelsCount = Number(opts.activeModelsCount || 0);
-  const agentsCount = Number(opts.agentsCount || 0);
-  return [
-    { id: "overview", label: "Visão geral" },
-    { id: "usage", label: "Uso" },
-    { id: "models", label: "Modelos", count: activeModelsCount > 0 ? activeModelsCount : void 0 },
-    { id: "routing", label: "Roteamento" },
-    { id: "quality", label: "Qualidade" },
-    { id: "agents", label: "Agentes", count: agentsCount > 0 ? agentsCount : void 0 },
-    ...opts.devShowcaseEnabled ? [{ id: "showcase", label: "Vitrine (dev)" }] : []
-  ];
 }
 const MODELS_TAB_BULK_ACTIONS = Object.freeze([
   { id: "enable_filtered", label: "Ativar filtrados", destructive: false },
@@ -14784,760 +17372,6 @@ function createModelsTabComponent(ctx) {
     );
   };
 }
-function deriveGatewayHealth(input = {}) {
-  const monitor = String(input.monitorHealth || "").trim().toLowerCase();
-  const router = input.routerHealth;
-  const prof = input.profileStatus;
-  const dash = input.dashboardStatus;
-  const modelsCount = Number(input.modelsCount || 0);
-  if (monitor === "critical" || monitor === "down" || monitor === "outage") {
-    return { state: "down", label: "Fora do ar", tone: "danger", title: "Monitor de canais em estado crítico" };
-  }
-  if (router && router.ok === false && prof !== "live" && dash !== "live") {
-    return { state: "down", label: "Fora do ar", tone: "danger", title: "Roteador local indisponível" };
-  }
-  if (prof === "error" && dash === "error" || input.hasError && prof !== "live" && dash !== "live" && modelsCount === 0) {
-    return { state: "down", label: "Fora do ar", tone: "danger", title: "Gateway sem resposta" };
-  }
-  if (monitor === "warning" || monitor === "degraded" || router && typeof router.openCircuits === "number" && router.openCircuits > 0 || prof === "stale" || dash === "stale" || prof === "error" || dash === "error" || input.hasError) {
-    return { state: "degraded", label: "Instável", tone: "warn", title: "Alguns canais ou dados estão degradados" };
-  }
-  if (monitor === "healthy" || monitor === "ok" || (router == null ? void 0 : router.ok) === true || prof === "live" || dash === "live" || modelsCount > 0) {
-    return { state: "ok", label: "Gateway no ar", tone: "ok", title: "Gateway operacional" };
-  }
-  return { state: "checking", label: "Verificando", tone: "neutral", title: "Consultando estado do gateway" };
-}
-function renderGatewayHealthPill(React, health) {
-  const h = React.createElement;
-  return h(
-    "span",
-    {
-      className: "nm-health-pill",
-      "data-health": health.state,
-      "data-tone": health.tone,
-      title: health.title || health.label
-    },
-    h("i", { className: "nm-led", "data-tone": health.tone, "aria-hidden": "true" }),
-    h("span", null, health.label)
-  );
-}
-function renderAppShell(React, props) {
-  var _a, _b;
-  const h = React.createElement;
-  const HostPanelHeader = (_a = props.hostUI) == null ? void 0 : _a.PanelHeader;
-  const HostTabs = (_b = props.hostUI) == null ? void 0 : _b.Tabs;
-  const tabVariant = props.tabVariant ?? "segmented";
-  const useHostTabs = typeof HostTabs === "function" && props.tabsStyle !== "v3";
-  const tabsItems = props.tabs.map((t) => ({
-    value: t.id,
-    label: t.count !== void 0 && t.count !== null && t.count !== "" ? `${t.label} (${t.count})` : t.label,
-    disabled: t.disabled
-  }));
-  const navigationNode = useHostTabs ? h(HostTabs, {
-    value: props.activeTab,
-    items: tabsItems,
-    label: props.navLabel ?? props.title,
-    onValueChange: props.onTabChange,
-    variant: tabVariant
-  }) : h(
-    "nav",
-    {
-      className: "nm-tabs",
-      role: "tablist",
-      "aria-label": props.navLabel ?? props.title,
-      "data-variant": tabVariant
-    },
-    props.tabs.map((tab) => {
-      const active = props.activeTab === tab.id;
-      const hasCount = tab.count !== void 0 && tab.count !== null && tab.count !== "";
-      return h(
-        "button",
-        {
-          key: tab.id,
-          type: "button",
-          role: "tab",
-          "aria-selected": active ? "true" : "false",
-          className: "nm-tab",
-          "data-active": active ? "true" : "false",
-          disabled: Boolean(tab.disabled),
-          onClick: () => props.onTabChange(tab.id)
-        },
-        tab.label,
-        hasCount ? h("span", { className: "nm-tab-count nm-num" }, String(tab.count)) : null
-      );
-    })
-  );
-  const titleNode = h(
-    "span",
-    { className: "nm-brand" },
-    props.icon ? h("span", { className: "nm-brand-mark", "aria-hidden": "true" }, props.icon) : null,
-    h("span", { className: "nm-shell-title" }, props.title),
-    props.statusBadge ?? null
-  );
-  const headerNode = typeof HostPanelHeader === "function" ? h(HostPanelHeader, {
-    title: titleNode,
-    actions: props.actions,
-    variant: props.headerVariant ?? "default"
-  }) : h(
-    "header",
-    { className: "nm-shell-header nm-top", "data-shell-mode": "fallback" },
-    h(
-      "div",
-      { className: "nm-brand" },
-      props.icon ? h("span", { className: "nm-brand-mark", "aria-hidden": "true" }, props.icon) : null,
-      h("h1", { className: "nm-shell-title" }, props.title),
-      props.statusBadge ?? null
-    ),
-    props.actions ? h("div", { className: "nm-shell-actions" }, props.actions) : null
-  );
-  const navWrapNode = useHostTabs ? h("div", { className: "nm-shell-nav-wrap" }, navigationNode) : navigationNode;
-  return h(
-    "div",
-    {
-      className: "nm-shell",
-      "data-host-ui-header": typeof HostPanelHeader === "function" ? "true" : "false",
-      "data-host-ui-tabs": useHostTabs ? "true" : "false"
-    },
-    headerNode,
-    navWrapNode,
-    props.banner ?? null,
-    h("div", { className: "nm-shell-body" }, props.children)
-  );
-}
-function renderStatusBorder(React, props) {
-  const h = React.createElement;
-  return h(
-    "div",
-    {
-      className: "nm-status-border",
-      "data-status": props.status,
-      "data-pulse": props.pulse ? "true" : "false",
-      role: props.ariaLabel ? "region" : void 0,
-      "aria-label": props.ariaLabel,
-      style: props.padding ? { padding: props.padding } : void 0
-    },
-    props.children
-  );
-}
-function renderMetricChip(React, props) {
-  const h = React.createElement;
-  const kind = props.kind ?? "custom";
-  const tone = props.tone ?? "neutral";
-  return h(
-    "span",
-    {
-      className: "nm-metric-chip",
-      "data-kind": kind,
-      "data-tone": tone,
-      title: props.title ?? `${props.label}: ${props.value}`
-    },
-    h("span", { className: "nm-metric-chip-label" }, props.label),
-    h("span", { className: "nm-metric-chip-val" }, props.value)
-  );
-}
-function toneToStrokeVar(tone = "accent") {
-  switch (tone) {
-    case "ok":
-      return "var(--nm-ok)";
-    case "warn":
-      return "var(--nm-warn)";
-    case "danger":
-      return "var(--nm-danger)";
-    case "info":
-      return "var(--nm-info)";
-    default:
-      return "var(--nm-primary)";
-  }
-}
-function renderSparkline(React, props) {
-  const h = React.createElement;
-  const width = Math.max(40, props.width ?? 112);
-  const height = Math.max(16, props.height ?? 28);
-  const pad = 2;
-  const clean = (props.values || []).filter((v) => typeof v === "number" && Number.isFinite(v));
-  const stroke = toneToStrokeVar(props.tone);
-  if (clean.length === 0) {
-    return h(
-      "svg",
-      {
-        className: "nm-sparkline",
-        viewBox: `0 0 ${width} ${height}`,
-        width,
-        height,
-        role: "img",
-        "aria-label": props.ariaLabel ?? "Sem dados"
-      },
-      h("line", {
-        x1: pad,
-        y1: height / 2,
-        x2: width - pad,
-        y2: height / 2,
-        stroke: "var(--nm-border-strong)",
-        strokeWidth: 1.25,
-        strokeDasharray: "3 3"
-      })
-    );
-  }
-  const min = Math.min(...clean);
-  const max = Math.max(...clean);
-  const span = max - min || 1;
-  const innerW = width - pad * 2;
-  const innerH = height - pad * 2;
-  const coords = clean.map((v, i) => {
-    const x = clean.length === 1 ? width / 2 : pad + i / (clean.length - 1) * innerW;
-    const y = pad + (1 - (v - min) / span) * innerH;
-    return [Number(x.toFixed(2)), Number(y.toFixed(2))];
-  });
-  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
-  const last = coords[coords.length - 1];
-  const first = coords[0];
-  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - pad} L${first[0]} ${height - pad} Z` : "";
-  return h(
-    "svg",
-    {
-      className: "nm-sparkline",
-      viewBox: `0 0 ${width} ${height}`,
-      width,
-      height,
-      role: "img",
-      "aria-label": props.ariaLabel ?? "Tendência"
-    },
-    areaPath && h("path", {
-      d: areaPath,
-      fill: stroke,
-      fillOpacity: 0.14
-    }),
-    coords.length > 1 && h("path", {
-      d: linePath,
-      fill: "none",
-      stroke,
-      strokeWidth: 1.75,
-      strokeLinecap: "round",
-      strokeLinejoin: "round"
-    }),
-    h("circle", {
-      cx: last[0],
-      cy: last[1],
-      r: 2.3,
-      fill: stroke
-    })
-  );
-}
-let areaChartSeq = 0;
-function renderAreaChart(React, props) {
-  const h = React.createElement;
-  const width = Math.max(120, props.width ?? 360);
-  const height = Math.max(64, props.height ?? 110);
-  const padX = 6;
-  const padY = 8;
-  const clean = (props.points || []).filter(
-    (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
-  );
-  const stroke = toneToStrokeVar(props.tone);
-  const fmt = props.formatValue ?? ((v) => String(v));
-  if (clean.length === 0) {
-    return h(
-      "div",
-      { className: "nm-area-chart", "data-empty": "true" },
-      h("div", { className: "nm-kpi-sub" }, "Sem pontos para exibir.")
-    );
-  }
-  const values = clean.map((p) => p.value);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const innerW = width - padX * 2;
-  const innerH = height - padY * 2;
-  const coords = clean.map((p, i) => {
-    const x = clean.length === 1 ? width / 2 : padX + i / (clean.length - 1) * innerW;
-    const y = padY + (1 - (p.value - min) / span) * innerH;
-    return [Number(x.toFixed(2)), Number(y.toFixed(2)), p];
-  });
-  const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
-  const first = coords[0];
-  const last = coords[coords.length - 1];
-  const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z` : "";
-  const areaGradId = `nm-area-grad-${++areaChartSeq}`;
-  return h(
-    "div",
-    { className: "nm-area-chart" },
-    h(
-      "svg",
-      {
-        className: "nm-area-chart-svg",
-        viewBox: `0 0 ${width} ${height}`,
-        role: "img",
-        "aria-label": props.ariaLabel ?? "Gráfico de área"
-      },
-      h(
-        "defs",
-        null,
-        h(
-          "linearGradient",
-          { id: areaGradId, x1: "0", y1: "0", x2: "0", y2: "1" },
-          h("stop", { offset: "0%", style: { stopColor: stroke, stopOpacity: 0.24 } }),
-          h("stop", { offset: "100%", style: { stopColor: stroke, stopOpacity: 0 } })
-        )
-      ),
-      // Linhas de grade sutis (topo, meio, base)
-      [0, 0.5, 1].map(
-        (ratio, idx) => h("line", {
-          key: idx,
-          x1: padX,
-          y1: Number((padY + ratio * innerH).toFixed(2)),
-          x2: width - padX,
-          y2: Number((padY + ratio * innerH).toFixed(2)),
-          stroke: "var(--nm-border)",
-          style: { strokeWidth: 1 }
-        })
-      ),
-      areaPath && h("path", {
-        d: areaPath,
-        fill: `url(#${areaGradId})`
-      }),
-      coords.length > 1 && h("path", {
-        d: linePath,
-        fill: "none",
-        stroke,
-        style: {
-          strokeWidth: 2,
-          strokeLinecap: "round",
-          strokeLinejoin: "round"
-        }
-      }),
-      coords.map(
-        ([x, y, pt], idx) => h("circle", {
-          key: `${pt.label}-${idx}`,
-          cx: x,
-          cy: y,
-          r: idx === coords.length - 1 ? 3.5 : 2,
-          fill: idx === coords.length - 1 ? "var(--nm-card-bg, var(--bg-panel, Canvas))" : stroke,
-          stroke: idx === coords.length - 1 ? stroke : void 0,
-          style: idx === coords.length - 1 ? { strokeWidth: 2 } : void 0
-        })
-      )
-    ),
-    h(
-      "div",
-      { className: "nm-area-chart-axis" },
-      h("span", null, clean[0].label),
-      h("span", null, `mín ${fmt(min)} · máx ${fmt(max)}`),
-      h("span", null, clean[clean.length - 1].label)
-    )
-  );
-}
-function renderBarList(React, props) {
-  const h = React.createElement;
-  const items = props.items || [];
-  if (items.length === 0) {
-    return h(
-      "div",
-      { className: "nm-bar-list", "data-empty": "true" },
-      h("div", { className: "nm-kpi-sub" }, "Sem itens para listar.")
-    );
-  }
-  const computedMax = Math.max(
-    props.maxValue ?? 0,
-    ...items.map((it) => Number.isFinite(it.value) ? it.value : 0),
-    1
-  );
-  return h(
-    "div",
-    {
-      className: "nm-bar-list",
-      role: "list",
-      "aria-label": props.ariaLabel ?? "Lista de barras"
-    },
-    items.map((item, idx) => {
-      const pct = Math.max(0, Math.min(100, Math.max(0, item.value) / computedMax * 100));
-      const fill = toneToStrokeVar(item.tone);
-      return h(
-        "div",
-        {
-          key: item.id ?? `${item.label}-${idx}`,
-          className: "nm-bar-list-item",
-          role: "listitem"
-        },
-        h(
-          "div",
-          { className: "nm-bar-list-head" },
-          h("span", { className: "nm-bar-list-label" }, item.label),
-          h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
-        ),
-        h(
-          "svg",
-          {
-            viewBox: "0 0 100 6",
-            width: "100%",
-            height: 6,
-            preserveAspectRatio: "none",
-            "aria-hidden": "true"
-          },
-          h("rect", {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 6,
-            rx: 3,
-            fill: "var(--nm-surface)"
-          }),
-          h("rect", {
-            x: 0,
-            y: 0,
-            width: Number(pct.toFixed(2)),
-            height: 6,
-            rx: 3,
-            fill
-          })
-        )
-      );
-    })
-  );
-}
-function renderKpiTile(React, props) {
-  const h = React.createElement;
-  const className = props.status ? "ui-card nm-kpi-tile nm-status-border" : "ui-card nm-kpi-tile";
-  return h(
-    "div",
-    {
-      className,
-      "data-status": props.status
-    },
-    h(
-      "div",
-      { className: "nm-kpi-head" },
-      h("span", { className: "nm-kpi-label" }, props.label),
-      props.delta && h(
-        "span",
-        {
-          className: "nm-kpi-delta",
-          "data-tone": props.deltaTone ?? "neutral"
-        },
-        props.delta
-      )
-    ),
-    h(
-      "div",
-      { className: "nm-kpi-val-row" },
-      h("div", { className: "nm-kpi-val" }, props.value),
-      props.sparkline ? renderSparkline(React, props.sparkline) : null
-    ),
-    props.subtitle ? h("div", { className: "nm-kpi-sub" }, props.subtitle) : null,
-    props.dataAge ? renderDataAge(React, { ...props.dataAge, hostUI: props.hostUI }) : null
-  );
-}
-function renderEmptyState(React, props) {
-  var _a;
-  const h = React.createElement;
-  const HostEmptyState = (_a = props.hostUI) == null ? void 0 : _a.EmptyState;
-  if (typeof HostEmptyState === "function") {
-    return h(HostEmptyState, {
-      icon: props.icon,
-      title: props.title,
-      description: props.description,
-      action: props.action,
-      level: props.level ?? 3
-    });
-  }
-  const HeadingTag = props.level === 4 ? "h4" : "h3";
-  return h(
-    "div",
-    { className: "nm-empty-state", role: "status" },
-    props.icon ? h("div", { className: "nm-empty-icon", "aria-hidden": "true" }, props.icon) : null,
-    h(HeadingTag, { className: "nm-empty-title" }, props.title),
-    props.description ? h("p", { className: "nm-empty-desc" }, props.description) : null,
-    props.action ? h("div", null, props.action) : null
-  );
-}
-function renderSkeleton(React, props = {}) {
-  const h = React.createElement;
-  const count = Math.max(1, Math.floor(props.count ?? 1));
-  const width = props.width ?? "100%";
-  const height = props.height ?? 14;
-  const borderRadius = props.radius ?? 8;
-  const makeLine = (idx) => h("span", {
-    key: idx,
-    className: "nm-skeleton",
-    "aria-hidden": "true",
-    style: {
-      width: typeof width === "number" ? `${width}px` : width,
-      height: typeof height === "number" ? `${height}px` : height,
-      borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
-    }
-  });
-  if (count === 1) {
-    return h(
-      "span",
-      {
-        className: "nm-skeleton",
-        role: "status",
-        "aria-label": props.ariaLabel ?? "Carregando",
-        style: {
-          width: typeof width === "number" ? `${width}px` : width,
-          height: typeof height === "number" ? `${height}px` : height,
-          borderRadius: typeof borderRadius === "number" ? `${borderRadius}px` : borderRadius
-        }
-      }
-    );
-  }
-  return h(
-    "div",
-    {
-      role: "status",
-      "aria-label": props.ariaLabel ?? "Carregando",
-      style: {
-        display: "flex",
-        flexDirection: "column",
-        gap: `${props.gap ?? 8}px`,
-        width: "100%"
-      }
-    },
-    Array.from({ length: count }, (_, idx) => makeLine(idx))
-  );
-}
-const DEV_SHOWCASE_STORAGE_KEY = "nexusmind_dev_showcase";
-function isDevShowcaseEnabled(win) {
-  var _a, _b, _c, _d;
-  const target = win ?? (typeof window !== "undefined" ? window : null);
-  if (!target) return false;
-  try {
-    const search = String(((_a = target.location) == null ? void 0 : _a.search) || "");
-    const hash = String(((_b = target.location) == null ? void 0 : _b.hash) || "");
-    if (/(?:^|[?&])dev(?:=1|=true|&|$)/i.test(search)) return true;
-    if (/(?:[?&]|#.*(?:[?&]|\/))dev(?:=1|=true|&|$)/i.test(hash)) return true;
-  } catch {
-  }
-  try {
-    if (((_d = (_c = target.localStorage) == null ? void 0 : _c.getItem) == null ? void 0 : _d.call(_c, DEV_SHOWCASE_STORAGE_KEY)) === "1") return true;
-  } catch {
-  }
-  return false;
-}
-const EXAMPLE_SPARKLINE_SERIES = Object.freeze([180, 210, 195, 160, 172, 154, 148]);
-const EXAMPLE_AREA_POINTS = Object.freeze([
-  { label: "Ex. T-5", value: 42 },
-  { label: "Ex. T-4", value: 58 },
-  { label: "Ex. T-3", value: 51 },
-  { label: "Ex. T-2", value: 74 },
-  { label: "Ex. T-1", value: 68 },
-  { label: "Ex. T0", value: 82 }
-]);
-const EXAMPLE_BAR_ITEMS = Object.freeze([
-  { id: "ex-1", label: "Modelo Exemplo A (ilustrativo)", value: 86, valueLabel: "86% (exemplo)", tone: "ok" },
-  { id: "ex-2", label: "Modelo Exemplo B (ilustrativo)", value: 64, valueLabel: "64% (exemplo)", tone: "accent" },
-  { id: "ex-3", label: "Modelo Exemplo C (ilustrativo)", value: 38, valueLabel: "38% (exemplo)", tone: "warn" }
-]);
-function createDevShowcaseTabComponent(React) {
-  const h = React.createElement;
-  return function DevShowcaseTab(props) {
-    const [demoAgeState, setDemoAgeState] = React.useState("live");
-    const [demoStatus, setDemoStatus] = React.useState("ok");
-    const [showSkeleton, setShowSkeleton] = React.useState(false);
-    const nowMs = props.nowMs ?? Date.now();
-    const ageOffsetMs = demoAgeState === "live" ? 12e3 : demoAgeState === "stale" ? 9 * 6e4 : 45 * 6e4;
-    const sampleTimestamp = nowMs - ageOffsetMs;
-    const hostNames = getAvailableHostUINames(props.hostUI ?? null);
-    return h(
-      "div",
-      { className: "nm-shell-body", "data-dev-showcase": "true" },
-      // Banner explícito de dados de exemplo
-      h(
-        "div",
-        { className: "nm-showcase-banner", role: "note" },
-        h(
-          "div",
-          null,
-          h("strong", null, "Vitrine Dev (Design System Nativo Buzz 1.0.14) — "),
-          h(
-            "span",
-            null,
-            "Todos os valores abaixo são dados de exemplo ilustrativos para validação visual; nenhuma métrica real de conta ou gateway é exibida aqui."
-          )
-        ),
-        h(
-          "div",
-          { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-          ["live", "stale", "error"].map(
-            (st) => h(
-              "button",
-              {
-                key: st,
-                type: "button",
-                className: "nm-btn",
-                "data-variant": demoAgeState === st ? "primary" : void 0,
-                onClick: () => setDemoAgeState(st)
-              },
-              `DataAge: ${st}`
-            )
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              className: "nm-btn",
-              "data-variant": showSkeleton ? "soft" : void 0,
-              onClick: () => setShowSkeleton((v) => !v)
-            },
-            showSkeleton ? "Mostrar conteúdo" : "Simular Skeleton"
-          )
-        )
-      ),
-      // 1. KpiTiles + Sparkline + DataAge (Exemplo)
-      showSkeleton ? h(
-        "div",
-        { className: "nm-kpi-grid" },
-        [0, 1, 2].map(
-          (idx) => h(
-            "div",
-            { key: idx, className: "ui-card-pad" },
-            renderSkeleton(React, { count: 3, height: 14, gap: 10 })
-          )
-        )
-      ) : h(
-        "div",
-        { className: "nm-kpi-grid" },
-        renderKpiTile(React, {
-          label: "EXEMPLO · LATÊNCIA P50",
-          value: "148 ms",
-          delta: "-12% (ex.)",
-          deltaTone: "ok",
-          subtitle: "Dado ilustrativo de demonstração",
-          sparkline: { values: EXAMPLE_SPARKLINE_SERIES, tone: "ok", ariaLabel: "Sparkline de exemplo" },
-          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
-          status: "ok",
-          hostUI: props.hostUI
-        }),
-        renderKpiTile(React, {
-          label: "EXEMPLO · TAXA DE SUCESSO",
-          value: "98.4%",
-          delta: "estável (ex.)",
-          deltaTone: "info",
-          subtitle: "Dado ilustrativo de demonstração",
-          sparkline: { values: [96, 97, 98, 97.5, 98.4], tone: "info", ariaLabel: "Sparkline de exemplo" },
-          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
-          status: "degraded",
-          hostUI: props.hostUI
-        }),
-        renderKpiTile(React, {
-          label: "EXEMPLO · CUSTO ESTIMADO",
-          value: "$0.0042",
-          delta: "amostra",
-          deltaTone: "warn",
-          subtitle: "Dado ilustrativo de demonstração",
-          sparkline: { values: [50, 48, 45, 44, 42], tone: "accent", ariaLabel: "Sparkline de exemplo" },
-          dataAge: { source: "exemplo", updatedAt: sampleTimestamp, state: demoAgeState, nowMs },
-          status: "failover",
-          hostUI: props.hostUI
-        })
-      ),
-      // 2. MetricChips + StatusBorder (Hermes LED)
-      h(
-        "div",
-        { className: "nm-showcase-grid" },
-        renderStatusBorder(React, {
-          status: demoStatus,
-          pulse: demoStatus === "failover",
-          padding: "14px 16px",
-          ariaLabel: "Exemplo StatusBorder",
-          children: h(
-            "div",
-            { style: { display: "flex", flexDirection: "column", gap: "10px" } },
-            h(
-              "div",
-              { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" } },
-              h("span", { className: "nm-kpi-label" }, `EXEMPLO · STATUSBORDER (${demoStatus})`),
-              h(
-                "div",
-                { style: { display: "flex", gap: "4px", flexWrap: "wrap" } },
-                ["ok", "degraded", "failover", "idle"].map(
-                  (st) => h(
-                    "button",
-                    {
-                      key: st,
-                      type: "button",
-                      className: "nm-seg-btn",
-                      "data-active": demoStatus === st ? "true" : "false",
-                      onClick: () => setDemoStatus(st)
-                    },
-                    st
-                  )
-                )
-              )
-            ),
-            h(
-              "div",
-              { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-              renderMetricChip(React, { kind: "latency", label: "Latência (ex.)", value: "148ms", tone: "ok" }),
-              renderMetricChip(React, { kind: "success", label: "Sucesso (ex.)", value: "98.4%", tone: "info" }),
-              renderMetricChip(React, { kind: "cost", label: "Custo (ex.)", value: "$0.004", tone: "warn" }),
-              renderMetricChip(React, { kind: "custom", label: "Fallback (ex.)", value: "1 hop", tone: "danger" })
-            ),
-            renderDataAge(React, {
-              source: "vitrine-exemplo",
-              updatedAt: sampleTimestamp,
-              state: demoAgeState,
-              nowMs,
-              hostUI: props.hostUI
-            })
-          )
-        }),
-        // 3. AreaChart SVG puro
-        h(
-          "div",
-          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
-          h("span", { className: "nm-kpi-label" }, "EXEMPLO · AREACHART (SVG PURO)"),
-          renderAreaChart(React, {
-            points: EXAMPLE_AREA_POINTS,
-            tone: "accent",
-            formatValue: (v) => `${v} (ex.)`,
-            ariaLabel: "Gráfico de área de exemplo"
-          })
-        ),
-        // 4. BarList SVG puro
-        h(
-          "div",
-          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
-          h("span", { className: "nm-kpi-label" }, "EXEMPLO · BARLIST (SVG PURO)"),
-          renderBarList(React, {
-            items: EXAMPLE_BAR_ITEMS,
-            maxValue: 100,
-            ariaLabel: "Lista de barras de exemplo"
-          })
-        )
-      ),
-      // 5. EmptyState + Inventário real de ctx.ui
-      h(
-        "div",
-        { className: "nm-showcase-grid" },
-        renderEmptyState(React, {
-          title: "Exemplo de EmptyState",
-          description: "Quando ctx.ui.EmptyState existir no host, delega automaticamente; senão usa este fallback nativo.",
-          action: h(
-            "button",
-            { type: "button", className: "nm-btn", "data-variant": "soft", onClick: () => setDemoStatus("ok") },
-            "Ação de exemplo"
-          ),
-          hostUI: props.hostUI
-        }),
-        h(
-          "div",
-          { className: "ui-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px" } },
-          h("span", { className: "nm-kpi-label" }, "AUDITORIA RUNTIME · CTX.UI"),
-          h(
-            "div",
-            { className: "nm-kpi-sub" },
-            `Pacote @buzz/author: ${HOST_UI_AUDIT.packageVersion} · ctx.ui em runtime: ${hostNames.length > 0 ? hostNames.join(", ") : "ausente (usando fallback nativo)"}`
-          ),
-          h(
-            "div",
-            { className: "nm-kpi-sub" },
-            `Design System no pacote (${HOST_UI_AUDIT.existsInBuzzAuthorDesignSystem.length}): PanelHeader, Tabs, EmptyState, Button, InlineChip, Tooltip...`
-          )
-        )
-      )
-    );
-  };
-}
 const USAGE_TAB_CSS = `
 [data-usage-tab="true"] {
   display: flex;
@@ -15951,7 +17785,7 @@ function renderUsageMeta(React, opts) {
   const stateLabel = opts.label || (opts.state === "live" ? "Ao vivo" : opts.state === "stale" ? "Em cache" : "Erro");
   const ts = toEpochMs(opts.updatedAt);
   const HostRel = (_a = opts.hostUI) == null ? void 0 : _a.RelativeTime;
-  const ageNode = opts.updatedAt && typeof HostRel === "function" && ts !== null ? React.createElement(HostRel, { timestamp: ts }) : opts.updatedAt ? formatRelativeAge(opts.updatedAt) : null;
+  const ageNode = opts.updatedAt && typeof HostRel === "function" && ts !== null ? React.createElement(HostRel, { timestamp: ts }) : opts.updatedAt ? formatRelativeAge$1(opts.updatedAt) : null;
   return React.createElement(
     "span",
     { className: "ut-meta", "data-state": opts.state, title: opts.source },
@@ -20387,11 +22221,13 @@ print("SYNC_SUCCESS", json.dumps(res))
               onQuickProtectVips: handleQuickProtectVips,
               qualityBench,
               onUpdateQualityBench: setQualityBench,
-              quarantines
+              quarantines,
+              hostUI
             }),
             routerElement: h(LocalRouterTab, {
               models,
-              onNotify: setStatusMessage
+              onNotify: setStatusMessage,
+              hostUI
             }),
             autopilotElement: h(AutopilotFailoverTab, {
               models,
@@ -20410,7 +22246,8 @@ print("SYNC_SUCCESS", json.dumps(res))
               failoverLog,
               onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
               rankingSnapshot: liveRankingSnapshot,
-              onNotify: setStatusMessage
+              onNotify: setStatusMessage,
+              hostUI
             })
           }) : activeSection === "usage" ? h(UsageTab, {
             token: mcpToken !== "connected" ? mcpToken : "",
@@ -21416,7 +23253,7 @@ export {
   formatModelUsageSubtext,
   formatPercentPtBr,
   formatRateMultiplier,
-  formatRelativeAge$1 as formatRelativeAge,
+  formatRelativeAge,
   formatResourceStatusLabel,
   formatTelemetryErrorCause,
   formatTruncationNotice,

@@ -19,14 +19,14 @@ export const ROUTING_SUBSECTIONS: readonly RoutingSubsectionDef[] = [
   },
   {
     id: "router",
-    label: "Roteador Local",
-    title: "Roteador Local",
+    label: "Roteador local",
+    title: "Roteador local",
     description: "Gerencia os tiers locais, cobertura das APIs, circuit breakers e registros recentes de failover.",
   },
   {
     id: "autopilot",
-    label: "Autopiloto & VIP",
-    title: "Autopiloto & VIP",
+    label: "Autopiloto e VIP",
+    title: "Autopiloto e VIP",
     description: "Controla a troca automática em caso de falha, proteção prioritária dos agentes VIP e quarentenas ativas.",
   },
 ];
@@ -150,7 +150,7 @@ export function createRoutingTabComponent(ctx: Context) {
         className: "nm-routing-tab",
         "data-testid": "routing-tab",
         "data-active-subsection": sub,
-        style: { display: "flex", flexDirection: "column", gap: "14px" },
+        style: { display: "flex", flexDirection: "column", gap: "14px", minWidth: 0, maxWidth: "100%" },
       },
       renderRoutingSubnav(React, {
         active: sub,

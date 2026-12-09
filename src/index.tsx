@@ -15,7 +15,11 @@ import {
   persistModelRankingSnapshot,
   type RankingTier,
 } from "./services/model-ranking";
-import { createModelRankingTabComponent } from "./components/ModelRankingTab";
+import {
+  createModelRankingTabComponent,
+  sanitizeDisplayModelName,
+  ROUTING_RANKING_CSS,
+} from "./components/ModelRankingTab";
 import {
   createNexusMindAgentsTabComponent,
   loadAgentUsage30dFromMcp,
@@ -2928,10 +2932,12 @@ print("SYNC_SUCCESS", json.dumps(res))
                         qualityBench,
                         onUpdateQualityBench: setQualityBench,
                         quarantines,
+                        hostUI,
                       }),
                       routerElement: h(LocalRouterTab, {
                         models,
                         onNotify: setStatusMessage,
+                        hostUI,
                       }),
                       autopilotElement: h(AutopilotFailoverTab, {
                         models,
@@ -2951,6 +2957,7 @@ print("SYNC_SUCCESS", json.dumps(res))
                         onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
                         rankingSnapshot: liveRankingSnapshot,
                         onNotify: setStatusMessage,
+                        hostUI,
                       }),
                     })
                   : activeSection === "usage"

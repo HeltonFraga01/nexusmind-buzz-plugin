@@ -279,7 +279,7 @@ test("T160: deriveGatewayHealth cobre os 4 estados honestos (ok, instavel, fora 
   assert.equal(deriveGatewayHealth({ routerHealth: { ok: false } }).label, "Fora do ar");
 });
 
-test("T160: Roteamento agrupa Ranking, Roteador Local e Autopiloto & VIP em Tabs segmentado", () => {
+test("T160: Roteamento agrupa Ranking, Roteador local e Autopiloto e VIP em Tabs segmentado", () => {
   const React = createMockReact();
   assert.deepEqual(
     ROUTING_SUBSECTIONS.map((s) => s.id),
@@ -287,7 +287,7 @@ test("T160: Roteamento agrupa Ranking, Roteador Local e Autopiloto & VIP em Tabs
   );
   assert.deepEqual(
     ROUTING_SUBSECTIONS.map((s) => s.label),
-    ["Ranking", "Roteador Local", "Autopiloto & VIP"]
+    ["Ranking", "Roteador local", "Autopiloto e VIP"]
   );
 
   // 1) Com HostUI.Tabs -> delega com variant="segmented"
@@ -304,7 +304,7 @@ test("T160: Roteamento agrupa Ranking, Roteador Local e Autopiloto & VIP em Tabs
   assert.equal(hostTabsNodes.length, 1);
   assert.equal(hostTabsNodes[0].props.variant, "segmented");
   assert.equal(hostTabsNodes[0].props.items.length, 3);
-  assert.equal(hostTabsNodes[0].props.items[2].label, "Autopiloto & VIP (2)");
+  assert.equal(hostTabsNodes[0].props.items[2].label, "Autopiloto e VIP (2)");
 
   // 2) Fallback nativo e troca de subsecao no RoutingTab
   React._reset();

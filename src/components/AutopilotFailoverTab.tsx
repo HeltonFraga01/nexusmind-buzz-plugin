@@ -1,14 +1,6 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NEXUSMIND AUTOPILOT, VIP SHIELD & QUALITY BENCH TAB (v3.1 — Buzz Native)
-// Painel agêntico de operação contínua do Gateway NexusMind:
-//   1. Autopiloto & Watchdog ao vivo (detecção rápida + failover + wake)
-//   2. Escudo VIP (Iris & Conselho protegidos; workers isolados no pool Auto)
-//      + indicador ao vivo de saúde/Tool-Calling em cada chip de agente
-//   3. Quarentena / Circuit Breaker (TTL automático + liberação em 1 clique)
-//   4. Benchmark de Qualidade (Tool-Calling + Integridade + Latência) sem corte
-//      oculto: Testar VIPs (reais + marcados + cadeia), Testar em Uso (todos os
-//      agentes), Bench Pool Auto (Top 8) e Re-testar por linha + sync com OrgFy
-//   5. Log em tempo real de failovers executados
+// NEXUSMIND AUTOPILOT, VIP SHIELD & QUALITY BENCH TAB (v3.2 — Buzz Native)
+// Sem rolagem lateral em 420 / 760 / 1100 px, com BrandIcon e tokens do host.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { Context } from "@buzz/author";
@@ -44,6 +36,83 @@ import {
   formatFailoverErrorDisplay,
   releaseQuarantine,
 } from "../services/agentic-failover";
+import { renderBrandIcon } from "../ui";
+import { sanitizeDisplayModelName } from "./ModelRankingTab";
+
+const AUTOPILOT_CSS = `
+.nm-ap-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.nm-ap-root *, .nm-ap-root *::before, .nm-ap-root *::after {
+  box-sizing: border-box;
+}
+.nm-ap-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.nm-ap-table th {
+  padding: 7px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--nm-muted);
+  border-bottom: 1px solid var(--nm-border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nm-ap-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--nm-border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.nm-ap-table th.nm-ap-num,
+.nm-ap-table td.nm-ap-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.nm-ap-cards {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.nm-ap-card {
+  border: 1px solid var(--nm-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface-inset, var(--nm-inset));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.nm-ap-ladder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.nm-ap-ladder-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 720px) {
+  .nm-ap-table-wrap { display: none; }
+  .nm-ap-cards { display: flex; }
+}
+`;
 
 function fmtRemaining(expiresAt: string): string {
   const diff = Date.parse(expiresAt) - Date.now();
@@ -112,6 +181,7 @@ export function createAutopilotFailoverTabComponent(
     onRefreshFailoverLog,
     rankingSnapshot,
     onNotify,
+    hostUI,
   }: {
     models: any[];
     disabledModels: string[];
@@ -127,6 +197,7 @@ export function createAutopilotFailoverTabComponent(
     onRefreshFailoverLog: () => void;
     rankingSnapshot: ModelRankingSnapshot | null;
     onNotify: (msg: { type: "success" | "error" | "info"; text: string }) => void;
+    hostUI?: any;
   }) {
     const [benchRunning, setBenchRunning] = React.useState(false);
     const [benchScopeActive, setBenchScopeActive] = React.useState<string | null>(null);
@@ -179,7 +250,6 @@ export function createAutopilotFailoverTabComponent(
     const vipAgents = buzzAgents.filter((a) => isVipAgent(a.name || a.key, vipPolicy));
     const workerAgents = buzzAgents.filter((a) => !isVipAgent(a.name || a.key, vipPolicy));
 
-    // Mapa real de provedores a partir do catálogo e dos agentes ativos (evita erro de roteamento em modelos :free-high/-low)
     const providerHintByModel = React.useMemo(() => {
       const map = new Map<string, string>();
       for (const m of models || []) {
@@ -214,14 +284,12 @@ export function createAutopilotFailoverTabComponent(
       }
       const hinted = providerHintByModel.get(modelId.toLowerCase());
       if (hinted && groups[hinted]) return groups[hinted];
-      // Evita jogar modelos OpenAI/OpenRouter (ex.: nous/...:free-high) para Antigravity por sufixo -high/-low
       if (modelId.includes("/") || modelId.toLowerCase().includes(":free")) {
         if (groups.nexusmind_openai) return groups.nexusmind_openai;
       }
       return inferCanonicalGroupForModel(modelId, groups);
     };
 
-    // Conjuntos reais de modelos (VIPs ativos + marcados + cadeia, e todos os modelos em uso)
     const vipAgentActiveModels = React.useMemo(
       () => uniqueModels(vipAgents.map((a) => String(a?.config?.model || ""))),
       [vipAgents]
@@ -449,7 +517,8 @@ export function createAutopilotFailoverTabComponent(
 
     return h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "14px" } },
+      { className: "nm-ap-root" },
+      h("style", { "data-autopilot-style": "true" }, AUTOPILOT_CSS),
 
       // 1. KPI Strip do Autopiloto
       h(
@@ -460,7 +529,7 @@ export function createAutopilotFailoverTabComponent(
           { className: "nm-kpi-card" },
           h(
             "div",
-            { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" } },
             h("span", { className: "nm-kpi-label" }, "Autopiloto failover"),
             h(
               "span",
@@ -514,7 +583,7 @@ export function createAutopilotFailoverTabComponent(
         )
       ),
 
-      // 2. Controles do Autopiloto + Ações Rápidas (com escopos claros e contagens reais)
+      // 2. Controles do Autopiloto + Ações Rápidas
       h(
         "div",
         {
@@ -586,7 +655,7 @@ export function createAutopilotFailoverTabComponent(
               "data-bench-vip-all": "true",
               disabled: benchRunning || allVipTargetModels.length === 0,
               onClick: () => handleRunQualityBench("vip_all"),
-              title: `Testa todos os ${allVipTargetModels.length} modelos VIP: modelos atuais dos agentes VIP + marcados como VIP + cadeia de fallback`,
+              title: `Testa todos os ${allVipTargetModels.length} modelos VIP`,
             },
             benchRunning && benchScopeActive === "vip_all"
               ? "Testando VIPs..."
@@ -623,7 +692,7 @@ export function createAutopilotFailoverTabComponent(
         )
       ),
 
-      // 3. Quarentena / Circuit Breaker (se houver modelos isolados)
+      // 3. Quarentena / Circuit Breaker
       quarantineList.length > 0 &&
         h(
           "div",
@@ -637,6 +706,8 @@ export function createAutopilotFailoverTabComponent(
                 justifyContent: "space-between",
                 padding: "10px 14px",
                 borderBottom: "1px solid var(--nm-border)",
+                flexWrap: "wrap",
+                gap: "8px",
               },
             },
             h("span", { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-danger)" } }, `Circuit Breaker — ${quarantineList.length} modelo(s) em quarentena`),
@@ -652,24 +723,25 @@ export function createAutopilotFailoverTabComponent(
                 },
                 style: { padding: "4px 9px", fontSize: "11px" },
               },
-              "Liberar Todos"
+              "Liberar todos"
             )
           ),
           quarantineList.map((q) =>
             h(
               "div",
-              { key: q.model, className: "nm-list-row" },
+              { key: q.model, className: "nm-list-row", style: { flexWrap: "wrap", gap: "8px" } },
               h(
                 "div",
-                { style: { display: "flex", flexDirection: "column", gap: "2px" } },
+                { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: "1 1 200px" } },
                 h(
                   "div",
-                  { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                  h("span", { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600 } }, q.model),
+                  { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                  renderBrandIcon(React, { model: q.model, size: 14, hostUI }),
+                  h("span", { style: { fontSize: "12px", fontWeight: 600 }, title: q.model }, sanitizeDisplayModelName(q.model)),
                   h("span", { className: "nm-pill", "data-tone": "danger" }, q.errorKind),
                   h("span", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `expira em ${fmtRemaining(q.expiresAt)}`)
                 ),
-                h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${q.reason}${q.lastAgent ? ` (${q.lastAgent})` : ""}`)
+                h("div", { style: { fontSize: "11px", color: "var(--nm-muted)", wordBreak: "break-word" } }, `${q.reason}${q.lastAgent ? ` (${q.lastAgent})` : ""}`)
               ),
               h(
                 "button",
@@ -688,14 +760,14 @@ export function createAutopilotFailoverTabComponent(
           )
         ),
 
-      // 4. Escudo VIP: Cadeia VIP + Agentes VIP vs Pool Automático (com status ao vivo do bench por agente)
+      // 4. Escudo VIP
       h(
         "div",
-        { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px" } },
+        { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "10px", minWidth: 0 } },
         h(
           "div",
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (fonte única: model-control-plane.json)"),
+          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no roteador local"),
           h(
             "span",
             { style: { fontSize: "11px", color: "var(--nm-muted)" } },
@@ -704,18 +776,17 @@ export function createAutopilotFailoverTabComponent(
         ),
         h(
           "div",
-          { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+          { style: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 } },
           h(
             "div",
-            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            h("span", { className: "nm-pill", "data-tone": "warn", style: { minWidth: "108px", justifyContent: "center" } }, "tier/vip-iris"),
+            { className: "nm-ap-ladder-row" },
+            h("span", { className: "nm-pill", "data-tone": "warn", style: { minWidth: "100px", justifyContent: "center" } }, "tier/vip-iris"),
             h("input", {
               type: "text",
-              className: "nm-input nm-mono",
+              className: "nm-input nm-mono nm-ap-ladder-input",
               value: irisLadderInput,
               onChange: (e: any) => setIrisLadderInput(e.target.value),
               placeholder: "gemini-4-hydrogen-sonar, gemini-4-hydrogen-high, claude-sonnet-4-6",
-              style: { flex: "1", minWidth: "260px" },
             }),
             h(
               "button",
@@ -731,15 +802,14 @@ export function createAutopilotFailoverTabComponent(
           ),
           h(
             "div",
-            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-            h("span", { className: "nm-pill", "data-tone": "info", style: { minWidth: "108px", justifyContent: "center" } }, "tier/diretoria"),
+            { className: "nm-ap-ladder-row" },
+            h("span", { className: "nm-pill", "data-tone": "info", style: { minWidth: "100px", justifyContent: "center" } }, "tier/diretoria"),
             h("input", {
               type: "text",
-              className: "nm-input nm-mono",
+              className: "nm-input nm-mono nm-ap-ladder-input",
               value: diretoriaLadderInput,
               onChange: (e: any) => setDiretoriaLadderInput(e.target.value),
               placeholder: "gemini-4-hydrogen-high, claude-sonnet-4-6, gemini-4-hydrogen-sonar",
-              style: { flex: "1", minWidth: "260px" },
             }),
             h(
               "button",
@@ -757,7 +827,7 @@ export function createAutopilotFailoverTabComponent(
         allVipTargetModels.length > 0 &&
           h(
             "div",
-            { style: { fontSize: "11px", color: "var(--nm-muted)", lineHeight: "1.45" } },
+            { style: { fontSize: "11px", color: "var(--nm-muted)", lineHeight: "1.45", wordBreak: "break-word" } },
             h("strong", { style: { color: "var(--nm-fg-secondary)", fontWeight: 600 } }, `Modelos incluídos em "Testar VIPs (${allVipTargetModels.length})": `),
             h("span", { className: "nm-mono" }, allVipTargetModels.join(", "))
           ),
@@ -768,7 +838,7 @@ export function createAutopilotFailoverTabComponent(
             buzzAgents.map((a) => {
               const vip = isVipAgent(a.name || a.key, vipPolicy);
               const rawModel = String(a.config?.model || "padrão");
-              const shortModel = rawModel.split("/").pop() || rawModel;
+              const shortModel = sanitizeDisplayModelName(rawModel);
               const bench = findBenchForModel(rawModel);
               const healthDotColor = !bench
                 ? null
@@ -797,6 +867,7 @@ export function createAutopilotFailoverTabComponent(
                     gap: "7px",
                     padding: "4px 8px",
                     fontSize: "11px",
+                    maxWidth: "100%",
                     borderColor:
                       bench && (!bench.online || !bench.toolCallOk)
                         ? "var(--nm-danger)"
@@ -816,7 +887,7 @@ export function createAutopilotFailoverTabComponent(
                     },
                   }),
                 h("span", { style: { fontWeight: 600 } }, a.name || a.key),
-                h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, shortModel),
+                h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, shortModel),
                 h(
                   "button",
                   {
@@ -847,11 +918,11 @@ export function createAutopilotFailoverTabComponent(
           )
       ),
 
-      // 5. Resultados do Benchmark de Qualidade (Tool-Calling + Stream + Filtros + Re-testar)
+      // 5. Resultados do Benchmark de Qualidade (sem rolagem lateral)
       benchList.length > 0 &&
         h(
           "div",
-          { className: "nm-card", style: { overflowX: "auto" } },
+          { className: "nm-card", style: { minWidth: 0 } },
           h(
             "div",
             {
@@ -868,10 +939,10 @@ export function createAutopilotFailoverTabComponent(
             h(
               "div",
               { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
-              h("span", { style: { fontSize: "12px", fontWeight: 600 } }, `Benchmark de Qualidade Real (${filteredBenchList.length}/${benchList.length})`),
+              h("span", { style: { fontSize: "12px", fontWeight: 600 } }, `Benchmark de qualidade real (${filteredBenchList.length}/${benchList.length})`),
               h(
                 "div",
-                { className: "nm-segmented" },
+                { className: "nm-segmented", style: { flexWrap: "wrap" } },
                 ([
                   { id: "all", label: `Todos (${benchList.length})` },
                   { id: "vip", label: `VIPs (${benchVipCount})` },
@@ -907,110 +978,166 @@ export function createAutopilotFailoverTabComponent(
             )
           ),
           h(
-            "table",
-            { className: "nm-table" },
+            "div",
+            { className: "nm-ap-table-wrap" },
             h(
-              "thead",
-              null,
+              "table",
+              { className: "nm-ap-table" },
               h(
-                "tr",
+                "colgroup",
                 null,
-                ["Modelo", "Escopo", "Qualidade", "Tool-call", "Stream", "Latência", "Estado / erro", "Ação"].map((col) =>
-                  h("th", { key: col }, col)
+                h("col", { style: { width: "31%" } }),
+                h("col", { style: { width: "11%" } }),
+                h("col", { style: { width: "10%" } }),
+                h("col", { style: { width: "10%" } }),
+                h("col", { style: { width: "10%" } }),
+                h("col", { style: { width: "18%" } }),
+                h("col", { style: { width: "10%" } })
+              ),
+              h(
+                "thead",
+                null,
+                h(
+                  "tr",
+                  null,
+                  h("th", null, "Modelo"),
+                  h("th", null, "Escopo"),
+                  h("th", { className: "nm-ap-num" }, "Nota"),
+                  h("th", null, "TC / Stream"),
+                  h("th", { className: "nm-ap-num" }, "Latência"),
+                  h("th", null, "Estado / erro"),
+                  h("th", { className: "nm-ap-num" }, "Ação")
                 )
-              )
-            ),
-            h(
-              "tbody",
-              null,
-              filteredBenchList.length === 0
-                ? h(
-                    "tr",
-                    null,
-                    h("td", { colSpan: 8, style: { padding: "18px", textAlign: "center", color: "var(--nm-muted)", fontSize: "11.5px" } }, "Nenhum modelo testado neste filtro.")
-                  )
-                : filteredBenchList.slice(0, 30).map((b) => {
-                    const isVipM = vipModelSet.has(normalizeModelId(b.model));
-                    const isInUseM = inUseModelSet.has(normalizeModelId(b.model));
-                    const isTestingThis = singleTestingModel === b.model;
-                    return h(
+              ),
+              h(
+                "tbody",
+                null,
+                filteredBenchList.length === 0
+                  ? h(
                       "tr",
-                      { key: b.model },
-                      h(
-                        "td",
-                        { className: "nm-mono", style: { fontWeight: 500 } },
-                        h("span", null, b.model),
+                      null,
+                      h("td", { colSpan: 7, style: { padding: "18px", textAlign: "center", color: "var(--nm-muted)", fontSize: "11.5px" } }, "Nenhum modelo testado neste filtro.")
+                    )
+                  : filteredBenchList.slice(0, 30).map((b) => {
+                      const isVipM = vipModelSet.has(normalizeModelId(b.model));
+                      const isInUseM = inUseModelSet.has(normalizeModelId(b.model));
+                      const isTestingThis = singleTestingModel === b.model;
+                      return h(
+                        "tr",
+                        { key: b.model },
                         h(
-                          "span",
-                          { style: { marginLeft: "6px", fontSize: "10px", color: "var(--nm-muted)" } },
-                          b.resolvedModel
-                            ? `→ ${b.resolvedModel}`
-                            : String(b.group || "").replace("nexusmind_", "")
-                        )
-                      ),
-                      h(
-                        "td",
-                        null,
+                          "td",
+                          { title: b.model },
+                          h(
+                            "div",
+                            { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                            renderBrandIcon(React, { model: b.model, groupId: b.group, size: 14, hostUI }),
+                            h(
+                              "span",
+                              { style: { fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis" } },
+                              sanitizeDisplayModelName(b.model)
+                            )
+                          )
+                        ),
                         h(
-                          "div",
-                          { style: { display: "flex", gap: "4px", flexWrap: "wrap" } },
-                          isVipM && h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "9.5px" } }, "VIP"),
-                          isInUseM && h("span", { className: "nm-pill", "data-tone": "info", style: { fontSize: "9.5px" } }, "Em uso"),
-                          !isVipM && !isInUseM && h("span", { style: { fontSize: "10px", color: "var(--nm-muted)" } }, "Pool")
-                        )
-                      ),
-                      h(
-                        "td",
-                        {
-                          className: "nm-num",
-                          style: {
-                            fontWeight: 700,
-                            color: b.qualityScore >= 75 ? "var(--nm-ok)" : b.qualityScore >= 40 ? "var(--nm-warn)" : "var(--nm-danger)",
-                          },
-                        },
-                        `${b.qualityScore}/100`
-                      ),
-                      h(
-                        "td",
-                        null,
-                        h("span", { className: "nm-pill", "data-tone": b.toolCallOk ? "ok" : "danger" }, b.toolCallOk ? "OK" : "Falhou")
-                      ),
-                      h(
-                        "td",
-                        null,
-                        h("span", { className: "nm-pill", "data-tone": b.streamOk ? "ok" : "danger" }, b.streamOk ? "Íntegro" : "Corte")
-                      ),
-                      h("td", { className: "nm-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
-                      h("td", { style: { fontSize: "11px", color: b.online ? "var(--nm-muted)" : "var(--nm-danger)" } }, b.errorMsg || "Saudável"),
-                      h(
-                        "td",
-                        null,
+                          "td",
+                          null,
+                          isVipM
+                            ? h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "9.5px" } }, "VIP")
+                            : isInUseM
+                            ? h("span", { className: "nm-pill", "data-tone": "info", style: { fontSize: "9.5px" } }, "Em uso")
+                            : h("span", { style: { fontSize: "10px", color: "var(--nm-muted)" } }, "Pool")
+                        ),
                         h(
-                          "button",
+                          "td",
                           {
-                            type: "button",
-                            className: "nm-btn",
-                            disabled: isTestingThis || benchRunning,
-                            onClick: () => handleTestSingleBenchModel(b.model),
-                            style: { padding: "3px 7px", fontSize: "10px" },
+                            className: "nm-ap-num",
+                            style: {
+                              fontWeight: 700,
+                              color: b.qualityScore >= 75 ? "var(--nm-ok)" : b.qualityScore >= 40 ? "var(--nm-warn)" : "var(--nm-danger)",
+                            },
                           },
-                          isTestingThis ? "..." : "Re-testar"
+                          `${b.qualityScore}/100`
+                        ),
+                        h(
+                          "td",
+                          null,
+                          h("span", { className: "nm-pill", "data-tone": b.toolCallOk ? "ok" : "danger" }, b.toolCallOk ? "TC OK" : "Sem TC")
+                        ),
+                        h("td", { className: "nm-ap-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
+                        h("td", { style: { fontSize: "11px", color: b.online ? "var(--nm-muted)" : "var(--nm-danger)" }, title: b.errorMsg || "Saudável" }, b.errorMsg || "Saudável"),
+                        h(
+                          "td",
+                          { className: "nm-ap-num" },
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              className: "nm-btn",
+                              disabled: isTestingThis || benchRunning,
+                              onClick: () => handleTestSingleBenchModel(b.model),
+                              style: { padding: "3px 7px", fontSize: "10px" },
+                            },
+                            isTestingThis ? "..." : "Testar"
+                          )
                         )
-                      )
-                    );
-                  })
+                      );
+                    })
+              )
             )
+          ),
+          h(
+            "div",
+            { className: "nm-ap-cards" },
+            filteredBenchList.slice(0, 30).map((b) => {
+              const isTestingThis = singleTestingModel === b.model;
+              return h(
+                "div",
+                { key: `bcard-${b.model}`, className: "nm-ap-card" },
+                h(
+                  "div",
+                  { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+                  h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                    renderBrandIcon(React, { model: b.model, groupId: b.group, size: 14, hostUI }),
+                    h(
+                      "span",
+                      { style: { fontSize: "12px", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: b.model },
+                      sanitizeDisplayModelName(b.model)
+                    )
+                  ),
+                  h("span", { className: "nm-num", style: { fontWeight: 700, fontSize: "12px" } }, `${b.qualityScore}/100`)
+                ),
+                h(
+                  "div",
+                  { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11px", color: "var(--nm-muted)" } },
+                  h("span", null, `${b.toolCallOk ? "TC OK" : "Sem TC"} / ${b.latencyMs !== null ? `${b.latencyMs}ms` : "—"} / ${b.errorMsg || "Saudável"}`),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "nm-btn",
+                      disabled: isTestingThis || benchRunning,
+                      onClick: () => handleTestSingleBenchModel(b.model),
+                      style: { padding: "2px 7px", fontSize: "10px" },
+                    },
+                    isTestingThis ? "..." : "Re-testar"
+                  )
+                )
+              );
+            })
           )
         ),
 
-      // 6. Histórico de Failovers
+      // 6. Histórico de Failovers (sem rolagem lateral)
       h(
         "div",
-        { className: "nm-card", style: { overflowX: "auto" } },
+        { className: "nm-card", style: { minWidth: 0 } },
         h(
           "div",
           { style: { padding: "10px 14px", borderBottom: "1px solid var(--nm-border)", fontSize: "12px", fontWeight: 600 } },
-          `Telemetria de Failovers (${failoverLog.length})`
+          `Telemetria de failovers (${failoverLog.length})`
         ),
         failoverLog.length === 0
           ? h(
@@ -1019,53 +1146,86 @@ export function createAutopilotFailoverTabComponent(
               "Nenhum failover disparado ainda. O watchdog monitora erros reais (404, weekly limit, stream ended, malformed_function_call) e troca automaticamente."
             )
           : h(
-              "table",
-              { className: "nm-table" },
+              React.Fragment,
+              null,
               h(
-                "thead",
-                null,
-                h("tr", null, ["Hora", "Agente", "Troca", "Erro", "Origem", "Resultado"].map((c) => h("th", { key: c }, c)))
+                "div",
+                { className: "nm-ap-table-wrap" },
+                h(
+                  "table",
+                  { className: "nm-ap-table" },
+                  h(
+                    "colgroup",
+                    null,
+                    h("col", { style: { width: "11%" } }),
+                    h("col", { style: { width: "16%" } }),
+                    h("col", { style: { width: "28%" } }),
+                    h("col", { style: { width: "22%" } }),
+                    h("col", { style: { width: "10%" } }),
+                    h("col", { style: { width: "13%" } })
+                  ),
+                  h(
+                    "thead",
+                    null,
+                    h("tr", null, ["Hora", "Agente", "Troca", "Erro", "Origem", "Resultado"].map((c) => h("th", { key: c }, c)))
+                  ),
+                  h(
+                    "tbody",
+                    null,
+                    failoverLog.slice(0, 15).map((ev) => {
+                      const errDisp = formatFailoverErrorDisplay(ev);
+                      const swapLabel = `${ev.fromModel ? sanitizeDisplayModelName(ev.fromModel) : "—"} → ${ev.toModel ? sanitizeDisplayModelName(ev.toModel) : "bloqueado"}`;
+                      return h(
+                        "tr",
+                        { key: ev.id },
+                        h("td", { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
+                        h(
+                          "td",
+                          null,
+                          h("span", { style: { fontWeight: 600 } }, ev.agentName),
+                          ev.isVip && h("span", { className: "nm-pill", "data-tone": "warn", style: { marginLeft: "6px", fontSize: "9.5px" } }, "VIP")
+                        ),
+                        h(
+                          "td",
+                          { style: { fontSize: "11px" }, title: `${ev.fromModel || "—"} → ${ev.toModel || "bloqueado"}` },
+                          swapLabel
+                        ),
+                        h(
+                          "td",
+                          { title: errDisp.detail },
+                          h("span", { className: "nm-pill", "data-tone": errDisp.badge === "manual" ? "info" : "danger" }, errDisp.badge)
+                        ),
+                        h("td", { style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, ev.trigger),
+                        h(
+                          "td",
+                          null,
+                          h(
+                            "span",
+                            { className: "nm-pill", "data-tone": ev.applied ? "ok" : "warn" },
+                            ev.applied ? (ev.wokeAgent ? "Aplicado + Wake" : "Aplicado") : "Protegido"
+                          )
+                        )
+                      );
+                    })
+                  )
+                )
               ),
               h(
-                "tbody",
-                null,
+                "div",
+                { className: "nm-ap-cards" },
                 failoverLog.slice(0, 15).map((ev) => {
                   const errDisp = formatFailoverErrorDisplay(ev);
                   return h(
-                    "tr",
-                    { key: ev.id },
-                    h("td", { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
+                    "div",
+                    { key: `fcard-${ev.id}`, className: "nm-ap-card" },
                     h(
-                      "td",
-                      null,
-                      h("span", { style: { fontWeight: 600 } }, ev.agentName),
-                      ev.isVip && h("span", { className: "nm-pill", "data-tone": "warn", style: { marginLeft: "6px", fontSize: "9.5px" } }, "VIP")
+                      "div",
+                      { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+                      h("span", { style: { fontWeight: 600, fontSize: "12px" } }, ev.agentName),
+                      h("span", { className: "nm-pill", "data-tone": ev.applied ? "ok" : "warn", style: { fontSize: "10px" } }, ev.applied ? "Aplicado" : "Protegido")
                     ),
-                    h(
-                      "td",
-                      { className: "nm-mono", style: { fontSize: "11px" } },
-                      `${ev.fromModel || "—"} → ${ev.toModel || "bloqueado"}`
-                    ),
-                    h(
-                      "td",
-                      { title: errDisp.detail },
-                      h(
-                        "div",
-                        { style: { display: "flex", flexDirection: "column", gap: "3px" } },
-                        h("span", { className: "nm-pill", "data-tone": errDisp.badge === "manual" ? "info" : "danger", style: { alignSelf: "flex-start" } }, errDisp.badge),
-                        h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", maxWidth: "280px", whiteSpace: "normal" } }, errDisp.detail)
-                      )
-                    ),
-                    h("td", { style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, ev.trigger),
-                    h(
-                      "td",
-                      null,
-                      h(
-                        "span",
-                        { className: "nm-pill", "data-tone": ev.applied ? "ok" : "warn" },
-                        ev.applied ? (ev.wokeAgent ? "Aplicado + Wake" : "Aplicado") : "Protegido"
-                      )
-                    )
+                    h("div", { style: { fontSize: "11px", color: "var(--nm-fg-secondary)", wordBreak: "break-word" } }, `${ev.fromModel ? sanitizeDisplayModelName(ev.fromModel) : "—"} → ${ev.toModel ? sanitizeDisplayModelName(ev.toModel) : "bloqueado"}`),
+                    h("div", { style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, `${fmtTime(ev.timestamp)} / ${errDisp.badge} / ${ev.trigger}`)
                   );
                 })
               )
