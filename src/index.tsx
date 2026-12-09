@@ -23,6 +23,19 @@ import { createQualityTabComponent } from "./views/QualityTab";
 import { createRoutingTabComponent, renderRoutingSubnav, ROUTING_SUBSECTIONS, type RoutingSubsection } from "./views/RoutingTab";
 import { createOverviewTabComponent, OVERVIEW_TAB_CSS, OVERVIEW_SEMANTIC_COLORS } from "./views/OverviewTab";
 import {
+  createModelsTabComponent,
+  MODELS_TAB_CSS,
+  MODELS_TAB_BULK_ACTIONS,
+  prepareModelsList,
+  formatModelUsageSubtext,
+  formatModelSpend30dPtBr,
+  formatModelLatencyP50PtBr,
+  formatHiddenDisabledNotice,
+  resolveModelRowStatus,
+  resolveShortGroupLabel,
+  countAgentsByModelFromSnapshot,
+} from "./views/ModelsTab";
+import {
   loadOverviewData,
   normalizeTrendPoints,
   computeAverageDailySpend,
@@ -296,6 +309,17 @@ export {
   createOverviewTabComponent,
   OVERVIEW_TAB_CSS,
   OVERVIEW_SEMANTIC_COLORS,
+  createModelsTabComponent,
+  MODELS_TAB_CSS,
+  MODELS_TAB_BULK_ACTIONS,
+  prepareModelsList,
+  formatModelUsageSubtext,
+  formatModelSpend30dPtBr,
+  formatModelLatencyP50PtBr,
+  formatHiddenDisabledNotice,
+  resolveModelRowStatus,
+  resolveShortGroupLabel,
+  countAgentsByModelFromSnapshot,
   loadOverviewData,
   normalizeTrendPoints,
   computeAverageDailySpend,
@@ -1287,6 +1311,11 @@ export function apply(ctx: Context) {
       []
     );
 
+    const ModelsTab = React.useMemo(
+      () => createModelsTabComponent(ctx),
+      []
+    );
+
     React.useEffect(() => {
       if (!isConnected) return;
       getRouterHealth(ctx)
@@ -1988,36 +2017,40 @@ subprocess.run([sys.executable, script_path])
       }
     };
 
-    const handleBatchQualifyVisible = async () => {
-      const visible = paginatedModels.filter((m) => !disabledModels.includes(m.id));
-      if (visible.length === 0) return;
+    const handleBatchQualifyVisible = async (targetIds?: string[]) => {
+      const ids = Array.isArray(targetIds)
+        ? targetIds.filter((id) => id && !disabledModels.includes(id))
+        : paginatedModels.filter((m) => !disabledModels.includes(m.id)).map((m) => m.id);
+      if (ids.length === 0) return;
 
       setStatusMessage({
         type: "info",
-        text: `Rodando teste de qualificação de Tier (Tool-Calling + Schema) em ${visible.length} modelo(s) visíveis...`,
+        text: `Rodando teste de qualificação de Tier (Tool-Calling + Schema) em ${ids.length} modelo(s) visíveis...`,
       });
 
-      for (const m of visible) {
-        await handleQualifySingleModel(m.id);
+      for (const mid of ids) {
+        await handleQualifySingleModel(mid);
       }
 
       setStatusMessage({
         type: "success",
-        text: `Qualificação concluída para os ${visible.length} modelos visíveis. Escadas de Tier atualizadas.`,
+        text: `Qualificação concluída para os ${ids.length} modelos visíveis. Escadas de Tier atualizadas.`,
       });
     };
 
-    const handleBatchTestVisible = async () => {
-      const visible = paginatedModels.filter((m) => !disabledModels.includes(m.id));
-      if (visible.length === 0) return;
+    const handleBatchTestVisible = async (targetIds?: string[]) => {
+      const ids = Array.isArray(targetIds)
+        ? targetIds.filter((id) => id && !disabledModels.includes(id))
+        : paginatedModels.filter((m) => !disabledModels.includes(m.id)).map((m) => m.id);
+      if (ids.length === 0) return;
 
       setStatusMessage({
         type: "info",
-        text: `Executando healthcheck em lote para ${visible.length} modelos visíveis...`,
+        text: `Executando healthcheck em lote para ${ids.length} modelos visíveis...`,
       });
 
-      for (const m of visible) {
-        await handleTestSingleModel(m.id);
+      for (const mid of ids) {
+        await handleTestSingleModel(mid);
       }
 
       setStatusMessage({
@@ -2059,8 +2092,10 @@ subprocess.run([sys.executable, script_path])
       localStorage.setItem("nexusmind_disabled_models", JSON.stringify(next));
     };
 
-    const handleEnableFilteredBulk = () => {
-      const idsToEnable = new Set(filteredModels.map((m: any) => m.id));
+    const handleEnableFilteredBulk = (targetIds?: string[]) => {
+      const idsToEnable = new Set(
+        Array.isArray(targetIds) ? targetIds.filter(Boolean) : filteredModels.map((m: any) => m.id)
+      );
       if (idsToEnable.size === 0) return;
       const next = disabledModels.filter((id: string) => !idsToEnable.has(id));
       setDisabledModels(next);
@@ -2068,8 +2103,10 @@ subprocess.run([sys.executable, script_path])
       setStatusMessage({ type: "success", text: `${idsToEnable.size} modelo(s) filtrado(s) ativados em massa.` });
     };
 
-    const handleDisableFilteredBulk = () => {
-      const idsToDisable = filteredModels.map((m: any) => m.id).filter(Boolean);
+    const handleDisableFilteredBulk = (targetIds?: string[]) => {
+      const idsToDisable = (
+        Array.isArray(targetIds) ? targetIds : filteredModels.map((m: any) => m.id)
+      ).filter(Boolean);
       if (idsToDisable.length === 0) return;
       const next = Array.from(new Set([...disabledModels, ...idsToDisable]));
       setDisabledModels(next);
@@ -2838,1045 +2875,38 @@ print("SYNC_SUCCESS", json.dumps(res))
                       onFailoverAgent: (agentKey: string) =>
                         handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual"),
                     })
-                  : h(
-                      React.Fragment,
-                      null,
-            // 3. KPI STRIP 4 CARDS (aba Modelos — sem ALL-CAPS e valores em pt-BR)
-            (() => {
-              const activeCount = models.filter((m: any) => !disabledModels.includes(m.id)).length;
-              const activePct = models.length > 0 ? Math.round((activeCount / models.length) * 100) : 0;
-              return h(
-                "div",
-                { className: "nm-kpi-grid", "data-nexusmind-kpi-grid": "true" },
-                h(
-                  "div",
-                  { className: "nm-kpi-card" },
-                  h("span", { className: "nm-kpi-label" }, "Saldo disponível"),
-                  h(
-                    "div",
-                    { className: "nm-kpi-val nm-num" },
-                    profileData && typeof profileData.balance === "number"
-                      ? formatUsdPtBr(profileData.balance)
-                      : "—"
-                  ),
-                  h(
-                    "div",
-                    { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                    profileData
-                      ? `${profileData.username || profileData.email || "Conta"}${
-                          typeof profileData.active_api_keys === "number"
-                            ? ` · ${profileData.active_api_keys} chaves ativas`
-                            : ""
-                        } · ${formatResourceStatusLabel(profileState)}`
-                      : formatResourceStatusLabel(profileState)
-                  )
-                ),
-                h(
-                  "div",
-                  { className: "nm-kpi-card" },
-                  h(
-                    "div",
-                    { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline" } },
-                    h("span", { className: "nm-kpi-label" }, "Catálogo ativo"),
-                    h("span", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-primary-text)" } }, `${activePct}%`)
-                  ),
-                  h(
-                    "div",
-                    { className: "nm-kpi-val nm-num" },
-                    `${activeCount}`,
-                    h("span", { style: { fontSize: "12px", fontWeight: 500, color: "var(--nm-muted)" } }, ` / ${models.length}`)
-                  ),
-                  h("div", { className: "nm-bar-track" }, h("div", { className: "nm-bar-fill", style: { width: `${activePct}%` } }))
-                ),
-                h(
-                  "div",
-                  { className: "nm-kpi-card" },
-                  h("span", { className: "nm-kpi-label" }, "Consumo hoje"),
-                  h(
-                    "div",
-                    { className: "nm-kpi-val nm-num" },
-                    dashboardMetrics && typeof dashboardMetrics.today_tokens === "number"
-                      ? formatTokens(dashboardMetrics.today_tokens)
-                      : "—"
-                  ),
-                  h(
-                    "div",
-                    { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                    dashboardMetrics
-                      ? `${formatNumber(dashboardMetrics.today_requests)} reqs · ${formatUsdPtBr(
-                          typeof dashboardMetrics.today_actual_cost === "number"
-                            ? dashboardMetrics.today_actual_cost
-                            : dashboardMetrics.today_cost
-                        )} · ${formatResourceStatusLabel(dashboardState)}`
-                      : formatResourceStatusLabel(dashboardState)
-                  )
-                ),
-                h(
-                  "div",
-                  { className: "nm-kpi-card", style: { justifyContent: "space-between" } },
-                  h(
-                    "div",
-                    { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                    h("span", { className: "nm-kpi-label" }, "Gateway e endpoints"),
-                    h(
-                      "span",
-                      {
-                        className: "nm-pill",
-                        "data-tone": isOfflineGroups ? "warning" : "accent",
-                        style: { fontSize: "9.5px", padding: "1px 6px" },
-                      },
-                      `${activeGroups.length} ${activeGroups.length === 1 ? "grupo" : "grupos"}${isOfflineGroups ? " (sem conexão)" : ""}`
-                    )
-                  ),
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "4px" } },
-                    h("span", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, lastSyncTime ? `Sync ${lastSyncTime}` : "api.nexusmind.digital"),
-                    h(
-                      "div",
-                      { style: { display: "inline-flex", gap: "4px", alignItems: "center" } },
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "nm-btn",
-                          "data-variant": "ghost",
-                          onClick: handlePullModelsFromNexusMind,
-                          disabled: loadingPull,
-                          style: { padding: "3px 7px", fontSize: "11px" },
-                        },
-                        loadingPull ? "Puxando..." : "Atualizar"
-                      ),
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "nm-btn",
-                          "data-variant": "ghost",
-                          onClick: () => setShowGatewayDetails((v: boolean) => !v),
-                          style: { padding: "3px 7px", fontSize: "11px", color: "var(--nm-primary-text)" },
-                        },
-                        showGatewayDetails ? "Ocultar ▾" : "Endpoints ▸"
-                      )
-                    )
-                  )
-                )
-              );
-            })(),
+                  : h(ModelsTab, {
+                      models,
+                      disabledModels,
+                      activeGroups,
+                      activeGroupsMap,
+                      isOfflineGroups,
+                      getModelGroups,
+                      modelTests,
+                      modelQualifications,
+                      qualityBench,
+                      quarantines,
+                      vipPolicy,
+                      usageByModelCache,
+                      loadingCatalog: loadingPull,
+                      token: mcpToken !== "connected" ? mcpToken : "",
+                      loadToken: () => loadPersistedAccountToken(ctx),
+                      hostUI,
+                      onToggleModel: handleToggleModel,
+                      onTestSingleModel: handleTestSingleModel,
+                      onQualifySingleModel: handleQualifySingleModel,
+                      onSetModelAccessMode: handleSetModelAccessMode,
+                      onEnableFilteredBulk: handleEnableFilteredBulk,
+                      onDisableFilteredBulk: handleDisableFilteredBulk,
+                      onDisableFreeBulk: handleDisableFreeBulk,
+                      onBatchTestVisible: handleBatchTestVisible,
+                      onBatchQualifyVisible: handleBatchQualifyVisible,
+                      onQuickProtectVips: handleQuickProtectVips,
+                      onBatchDisableUnavailable: handleBatchDisableUnavailable,
+                      onPullModels: handlePullModelsFromNexusMind,
+                    });
 
-            showGatewayDetails &&
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "10px",
-                    padding: "12px",
-                    backgroundColor: "var(--bg-panel, #1a1a1a)",
-                    border: "1px solid var(--border-primary, #333333)",
-                    borderRadius: "8px",
-                  },
-                },
-                h(
-                  "div",
-                  { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
-                  OFFICIAL_ENDPOINTS.map((ep) => {
-                    const isCopied = copiedEndpoint === ep.url;
-                    return h(
-                      "button",
-                      {
-                        key: ep.id,
-                        onClick: () => handleCopyEndpoint(ep.url, ep.label),
-                        title: `${ep.desc} — Clique para copiar`,
-                        style: {
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "6px",
-                          backgroundColor: "var(--affordance-subtle, #232323)",
-                          border: `1px solid ${isCopied ? "var(--green-11, #3dd68c)" : "var(--border-primary, #333333)"}`,
-                          borderRadius: "6px",
-                          padding: "4px 10px",
-                          cursor: "pointer",
-                          fontSize: "11px",
-                          color: isCopied ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)",
-                        },
-                      },
-                      h("span", { style: { fontWeight: "600", color: "var(--text-primary, #ffffff)" } }, ep.label),
-                      h("code", { style: { fontFamily: "monospace", fontSize: "11px" } }, ep.url)
-                    );
-                  })
-                ),
-                h(
-                  "div",
-                  {
-                    style: {
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                      gap: "8px",
-                    },
-                  },
-                  activeGroups.map((group) =>
-                    h(
-                      "div",
-                      {
-                        key: group.id,
-                        title: !group.enabled ? (group.disabledReason || "Sem chave ativa na conta") : `${group.groupName} (${group.platformKey})`,
-                        style: {
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          padding: "8px 10px",
-                          backgroundColor: "var(--bg-app)",
-                          border: "1px solid var(--border-primary)",
-                          borderRadius: "6px",
-                          fontSize: "11px",
-                          opacity: group.enabled ? 1 : 0.6,
-                        },
-                      },
-                      h(
-                        "div",
-                        null,
-                        h(
-                          "div",
-                          { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: "600", color: "var(--text-primary)" } },
-                          h("span", null, group.groupName),
-                          h(
-                            "span",
-                            { className: "nm-pill", "data-tone": group.enabled ? "accent" : "muted", style: { fontSize: "9px", padding: "0px 5px" } },
-                            formatRateMultiplier(group.rateMultiplier)
-                          )
-                        ),
-                        h(
-                          "div",
-                          { style: { color: "var(--text-tertiary)" } },
-                          group.enabled
-                            ? `Padrão: ${group.defaultModel.split("/").pop()}`
-                            : `Desativado · ${group.disabledReason || "Sem chave ativa"}`
-                        )
-                      ),
-                      h(
-                        "span",
-                        { style: { color: "var(--text-secondary)", fontFamily: "monospace" } },
-                        `${groupCounts[group.id] ?? 0}`
-                      )
-                    )
-                  )
-                )
-              ),
-
-            // 5. CATALOG WORKSPACE & MODEL MANAGEMENT (FLAT, SEM BONECA RUSSA)
-            h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                },
-              },
-              // Header Controls (Filter Tabs + Search Bar)
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: "14px",
-                  },
-                },
-                // Tabs
-                h(
-                  "div",
-                  { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-                  [
-                    {
-                      id: "all",
-                      label: `Todos os Grupos (${groupCounts.all ?? 0})`,
-                      enabled: true,
-                      disabledReason: undefined as string | undefined,
-                    },
-                    ...activeGroups.map((g) => ({
-                      id: g.id,
-                      label: `${g.groupName} (${groupCounts[g.id] ?? 0})`,
-                      enabled: g.enabled,
-                      disabledReason: g.disabledReason,
-                    })),
-                  ].map((tab) =>
-                    h(
-                      "button",
-                      {
-                        key: tab.id,
-                        type: "button",
-                        disabled: !tab.enabled,
-                        title: !tab.enabled ? (tab.disabledReason || "Sem chave ativa para este grupo") : tab.label,
-                        onClick: () => {
-                          if (!tab.enabled) return;
-                          setSelectedGroupTab(tab.id);
-                          setCurrentPage(1);
-                        },
-                        style: {
-                          borderRadius: "6px",
-                          padding: "5px 10px",
-                          border: "none",
-                          backgroundColor:
-                            selectedGroupTab === tab.id ? "var(--affordance-selected)" : "transparent",
-                          color: !tab.enabled
-                            ? "var(--text-tertiary)"
-                            : selectedGroupTab === tab.id
-                            ? "var(--text-primary)"
-                            : "var(--text-tertiary)",
-                          opacity: tab.enabled ? 1 : 0.5,
-                          cursor: tab.enabled ? "pointer" : "not-allowed",
-                          fontSize: "12px",
-                          fontWeight: selectedGroupTab === tab.id ? "600" : "500",
-                        },
-                      },
-                      tab.enabled ? tab.label : `${tab.label} · sem chave`
-                    )
-                  ),
-                  isOfflineGroups &&
-                    h(
-                      "span",
-                      {
-                        className: "nm-pill",
-                        "data-tone": "warning",
-                        title: "Usando lista mínima offline porque a API da conta está indisponível",
-                        style: { fontSize: "10px", padding: "2px 7px" },
-                      },
-                      "sem conexão"
-                    )
-                ),
-
-                // Search Input & Filter Toggles
-                h(
-                  "div",
-                  { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-                  h(
-                    "div",
-                    {
-                      style: {
-                        position: "relative",
-                        display: "flex",
-                        alignItems: "center",
-                      },
-                    },
-                    h("input", {
-                      type: "text",
-                      placeholder: "Buscar modelo...",
-                      value: searchQuery,
-                      onChange: (e: any) => {
-                        setSearchQuery(e.target.value);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        backgroundColor: "var(--surface-inset, #101010)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        color: "var(--text-primary, #ffffff)",
-                        padding: "5px 10px 5px 28px",
-                        fontSize: "12px",
-                        outline: "none",
-                        width: "180px",
-                      },
-                    }),
-                    h(
-                      "div",
-                      {
-                        style: {
-                          position: "absolute",
-                          left: "9px",
-                          color: "var(--text-tertiary, #a4a4a4)",
-                          pointerEvents: "none",
-                          display: "flex",
-                        },
-                      },
-                      SVG_ICONS.search({ h, width: 13, height: 13 })
-                    )
-                  ),
-                  h(
-                    "button",
-                    {
-                      onClick: () => {
-                        setFilterReasoning((v) => !v);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "5px 10px",
-                        border: `1px solid ${filterReasoning ? "var(--blue-7, #3b6ea5)" : "var(--border-primary, #333333)"}`,
-                        backgroundColor: filterReasoning ? "var(--blue-3, #13253a)" : "transparent",
-                        color: filterReasoning ? "var(--blue-11, #70b8ff)" : "var(--text-tertiary, #a4a4a4)",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        fontWeight: "500",
-                      },
-                    },
-                    "Thinking / Reasoning"
-                  ),
-                  h(
-                    "button",
-                    {
-                      onClick: () => {
-                        setFilterFree((v) => !v);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "5px 10px",
-                        border: `1px solid ${filterFree ? "var(--green-7, #28714f)" : "var(--border-primary, #333333)"}`,
-                        backgroundColor: filterFree ? "var(--green-3, #132d21)" : "transparent",
-                        color: filterFree ? "var(--green-11, #3dd68c)" : "var(--text-tertiary, #a4a4a4)",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        fontWeight: "500",
-                      },
-                    },
-                    "Apenas Free"
-                  ),
-                  (statusFilter !== "all" || selectedGroupTab !== "all" || filterFree || filterReasoning || searchQuery.trim() !== "") &&
-                    h(
-                      "button",
-                      {
-                        onClick: () => {
-                          setSelectedGroupTab("all");
-                          setStatusFilter("all");
-                          setFilterFree(false);
-                          setFilterReasoning(false);
-                          setSearchQuery("");
-                          setCurrentPage(1);
-                        },
-                        style: {
-                          borderRadius: "6px",
-                          padding: "5px 10px",
-                          border: "1px solid var(--border-primary, #333333)",
-                          backgroundColor: "var(--affordance-subtle, #232323)",
-                          color: "var(--text-secondary, #c7c7c7)",
-                          cursor: "pointer",
-                          fontSize: "11px",
-                          fontWeight: "500",
-                        },
-                      },
-                      "Limpar filtros"
-                    )
-                )
-              ),
-
-              // Status & Healthcheck Segmented Filter Bar
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    flexWrap: "wrap",
-                  },
-                },
-                h(
-                  "span",
-                  {
-                    style: {
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      fontSize: "11px",
-                      color: "var(--text-tertiary, #a4a4a4)",
-                      marginRight: "4px",
-                    },
-                  },
-                  SVG_ICONS.filter({ h, width: 12, height: 12 }),
-                  "Status:"
-                ),
-                [
-                  { id: "all", label: `Todos (${statusCounts.all})`, accent: "var(--text-primary, #ffffff)" },
-                  { id: "active", label: `Ativos (${statusCounts.active})`, accent: "var(--green-11, #3dd68c)" },
-                  { id: "disabled", label: `Desativados (${statusCounts.disabled})`, accent: "var(--text-secondary, #c7c7c7)" },
-                  { id: "online", label: `Online (${statusCounts.online})`, accent: "var(--green-11, #3dd68c)" },
-                  { id: "error", label: `Com Erro (${statusCounts.error})`, accent: "var(--red-11, #ff9592)" },
-                ].map((st) => {
-                  const active = statusFilter === st.id;
-                  return h(
-                    "button",
-                    {
-                      key: st.id,
-                      onClick: () => {
-                        setStatusFilter(st.id as any);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "4px 10px",
-                        border: `1px solid ${active ? st.accent : "var(--border-primary, #2e2e2e)"}`,
-                        backgroundColor: active ? "var(--affordance-selected, #2e2e2e)" : "transparent",
-                        color: active ? st.accent : "var(--text-tertiary, #a4a4a4)",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        fontWeight: active ? "600" : "500",
-                      },
-                    },
-                    st.label
-                  );
-                })
-              ),
-
-              // Batch Action Bar (Seleção & Gestão em Massa — Padrão Buzz)
-              (() => {
-                const allFilteredActive =
-                  filteredModels.length > 0 &&
-                  filteredModels.every((m: any) => !disabledModels.includes(m.id));
-                const btnNeutral = {
-                  borderRadius: "6px",
-                  padding: "4px 10px",
-                  backgroundColor: "var(--affordance-subtle, #232323)",
-                  color: "var(--text-secondary, #c7c7c7)",
-                  border: "1px solid var(--border-primary, #333333)",
-                  cursor: "pointer",
-                  fontSize: "11px",
-                  fontWeight: "500",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "5px",
-                };
-                return h(
-                  "div",
-                  {
-                    style: {
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      flexWrap: "wrap",
-                      gap: "10px",
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      borderRadius: "8px",
-                      padding: "8px 12px",
-                    },
-                  },
-                  h(
-                    "label",
-                    {
-                      style: {
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "8px",
-                        fontSize: "12px",
-                        color: "var(--text-secondary, #c7c7c7)",
-                        cursor: "pointer",
-                      },
-                    },
-                    h("input", {
-                      type: "checkbox",
-                      className: "nm-check",
-                      checked: allFilteredActive,
-                      onChange: handleToggleAllFiltered,
-                    }),
-                    h(
-                      "span",
-                      null,
-                      allFilteredActive
-                        ? `Todos os ${filteredModels.length} filtrados ativos`
-                        : `Selecionar todos os ${filteredModels.length} filtrados`
-                    ),
-                    disabledModels.length > 0 &&
-                      h(
-                        "span",
-                        { style: { color: "var(--text-tertiary, #a4a4a4)", fontSize: "11px" } },
-                        `· ${disabledModels.length} desativados`
-                      )
-                  ),
-                  h(
-                    "div",
-                    { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-                    h("button", { onClick: handleEnableFilteredBulk, style: btnNeutral }, "Ativar filtrados"),
-                    h("button", { onClick: handleDisableFilteredBulk, style: btnNeutral }, "Desativar filtrados"),
-                    h("button", { onClick: handleDisableFreeBulk, style: btnNeutral }, "Desativar :free"),
-                    h(
-                      "button",
-                      { onClick: handleBatchTestVisible, style: btnNeutral },
-                      SVG_ICONS.sparkles({ h, width: 12, height: 12 }),
-                      "Testar visíveis"
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: handleBatchQualifyVisible,
-                        title: "Roda teste real de Tool-Calling + Schema nos modelos visíveis para qualificar nos Tiers",
-                        style: {
-                          ...btnNeutral,
-                          color: "var(--nm-primary-text)",
-                          borderColor: "var(--nm-primary-border, var(--border-primary, #333333))",
-                        },
-                      },
-                      SVG_ICONS.shield({ h, width: 12, height: 12 }),
-                      "Qualificar visíveis"
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: handleQuickProtectVips,
-                        style: {
-                          ...btnNeutral,
-                          color: "var(--nm-warn)",
-                          borderColor: "var(--nm-warn-border)",
-                        },
-                      },
-                      "Proteger VIPs"
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: handleBatchDisableUnavailable,
-                        style: {
-                          ...btnNeutral,
-                          color: "var(--red-11, #ff9592)",
-                        },
-                      },
-                      "Desativar c/ erro"
-                    )
-                  )
-                );
-              })(),
-
-              // Ranking Rápido de Healthcheck (apenas quando há modelos testados ao vivo)
-              (() => {
-                const tested = Object.entries(modelTests).filter(([, t]) => t.status === "ok" || t.status === "error");
-                if (tested.length === 0) return null;
-                const onlineSorted = tested
-                  .filter(([, t]) => t.status === "ok" && typeof t.latency === "number")
-                  .sort((a, b) => (a[1].latency ?? 999999) - (b[1].latency ?? 999999));
-                const okCount = onlineSorted.length;
-                const pct = Math.round((okCount / tested.length) * 100);
-                const top3 = onlineSorted.slice(0, 3);
-                return h(
-                  "div",
-                  {
-                    style: {
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      flexWrap: "wrap",
-                      gap: "10px",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #2e2e2e)",
-                      fontSize: "11px",
-                    },
-                  },
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-                    h("span", { style: { fontWeight: "600", color: "var(--green-11, #3dd68c)" } }, "Ping Real:"),
-                    top3.length === 0
-                      ? h("span", { style: { color: "var(--red-11, #ff9592)" } }, "Nenhum modelo online nos testes recentes.")
-                      : top3.map(([mid, t], idx) =>
-                          h(
-                            "span",
-                            {
-                              key: mid,
-                              style: {
-                                padding: "2px 7px",
-                                borderRadius: "5px",
-                                backgroundColor: idx === 0 ? "var(--green-3, #132d21)" : "var(--affordance-subtle, #232323)",
-                                color: idx === 0 ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)",
-                                fontFamily: "monospace",
-                                fontWeight: idx === 0 ? "600" : "500",
-                              },
-                            },
-                            `#${idx + 1} ${mid} (${t.latency}ms)`
-                          )
-                        )
-                  ),
-                  h(
-                    "span",
-                    { style: { color: "var(--text-tertiary, #a4a4a4)", fontFamily: "monospace" } },
-                    `Estabilidade: ${okCount}/${tested.length} online (${pct}%)`
-                  )
-                );
-              })(),
-
-              // Model List Rows (Buzz-native flat container)
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    flexDirection: "column",
-                    backgroundColor: "var(--bg-panel, #1a1a1a)",
-                    border: "1px solid var(--border-primary, #2e2e2e)",
-                    borderRadius: "10px",
-                    overflow: "hidden",
-                  },
-                },
-                paginatedModels.length === 0
-                  ? h(
-                      "div",
-                      {
-                        style: {
-                          padding: "28px 16px",
-                          textAlign: "center",
-                          color: "var(--text-tertiary, #a4a4a4)",
-                          fontSize: "12px",
-                        },
-                      },
-                      statusFilter === "online" || statusFilter === "error"
-                        ? "Nenhum modelo corresponde a este filtro ainda. Clique em 'Testar visíveis' para rodar o healthcheck."
-                        : "Nenhum modelo encontrado com os filtros atuais."
-                    )
-                  : paginatedModels.map((item: any, idx: number) => {
-                  const mid = item.id;
-                  const isDisabled = disabledModels.includes(mid);
-                  const lower = mid.toLowerCase();
-                  const isThinking =
-                    lower.includes("reasoning") ||
-                    lower.includes("think") ||
-                    lower.includes("r1") ||
-                    lower.includes("luna");
-                  const isFree = lower.includes(":free") || lower.includes("free");
-                  const testRes = modelTests[mid];
-                  const qualRes = modelQualifications[mid];
-
-                  return h(
-                    "div",
-                    {
-                      key: mid,
-                      className: "nm-list-row",
-                      style: {
-                        opacity: isDisabled ? 0.5 : 1,
-                      },
-                    },
-                    // Left: Toggle Checkbox + Model Name & Badges
-                    h(
-                      "div",
-                      { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 } },
-                      h("input", {
-                        type: "checkbox",
-                        className: "nm-check",
-                        checked: !isDisabled,
-                        onChange: () => handleToggleModel(mid),
-                      }),
-                      h(
-                        "div",
-                        { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
-                        h(
-                          "div",
-                          { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
-                          h(
-                            "span",
-                            {
-                              style: {
-                                fontWeight: "500",
-                                fontSize: "12px",
-                                fontFamily: "monospace",
-                                color: isDisabled ? "var(--text-tertiary, #808080)" : "var(--text-primary, #ffffff)",
-                                textDecoration: isDisabled ? "line-through" : "none",
-                              },
-                            },
-                            mid
-                          ),
-                          isThinking &&
-                            h(
-                              "span",
-                              {
-                                style: {
-                                  fontSize: "9px",
-                                  padding: "1px 5px",
-                                  borderRadius: "4px",
-                                  backgroundColor: "var(--blue-3, #13253a)",
-                                  color: "var(--blue-11, #70b8ff)",
-                                  fontWeight: "600",
-                                },
-                              },
-                              "THINKING"
-                            ),
-                          isFree &&
-                            h(
-                              "span",
-                              {
-                                style: {
-                                  fontSize: "9px",
-                                  padding: "1px 5px",
-                                  borderRadius: "4px",
-                                  backgroundColor: "var(--affordance-subtle, #282828)",
-                                  color: "var(--text-secondary, #c7c7c7)",
-                                  fontWeight: "600",
-                                },
-                              },
-                              "FREE"
-                            )
-                        ),
-                        h(
-                          "div",
-                          { style: { fontSize: "11px", color: "var(--text-tertiary, #808080)" } },
-                          item.context_window
-                            ? `Ctx: ${formatNumber(item.context_window)} tokens`
-                            : "Ctx: 128k tokens"
-                        )
-                      )
-                    ),
-
-                    // Right: Test Button + Status Badge + Sync Indicator
-                    h(
-                      "div",
-                      { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                      testRes &&
-                        h(
-                          "span",
-                          {
-                            style: {
-                              fontSize: "11px",
-                              padding: "2px 7px",
-                              borderRadius: "5px",
-                              fontFamily: "monospace",
-                              backgroundColor:
-                                testRes.status === "ok"
-                                  ? "var(--green-3, #132d21)"
-                                  : testRes.status === "testing"
-                                  ? "var(--blue-3, #13253a)"
-                                  : "var(--red-3, #3b1219)",
-                              color:
-                                testRes.status === "ok"
-                                  ? "var(--green-11, #3dd68c)"
-                                  : testRes.status === "testing"
-                                  ? "var(--blue-11, #70b8ff)"
-                                  : "var(--red-11, #ff9592)",
-                              fontWeight: "500",
-                            },
-                          },
-                          testRes.status === "testing"
-                            ? "Testando..."
-                            : testRes.status === "ok"
-                            ? `${testRes.latency}ms · OK`
-                            : `Erro · ${testRes.errorMsg || "Falha"}`
-                        ),
-                      qualRes &&
-                        h(
-                          "span",
-                          {
-                            title:
-                              qualRes.status === "approved"
-                                ? qualRes.qualifiedTiers && qualRes.qualifiedTiers.length > 0
-                                  ? `Aprovado nos Tiers: ${qualRes.qualifiedTiers.join(", ")}`
-                                  : "Aprovado no Eval de Tool-Calling (>= 70 pts)"
-                                : qualRes.error || "Reprovado no Eval de Tier",
-                            style: {
-                              fontSize: "11px",
-                              padding: "2px 7px",
-                              borderRadius: "5px",
-                              fontFamily: "monospace",
-                              backgroundColor:
-                                qualRes.status === "approved"
-                                  ? "var(--green-3, #132d21)"
-                                  : qualRes.status === "testing"
-                                  ? "var(--blue-3, #13253a)"
-                                  : "var(--red-3, #3b1219)",
-                              color:
-                                qualRes.status === "approved"
-                                  ? "var(--green-11, #3dd68c)"
-                                  : qualRes.status === "testing"
-                                  ? "var(--blue-11, #70b8ff)"
-                                  : "var(--red-11, #ff9592)",
-                              fontWeight: "600",
-                            },
-                          },
-                          qualRes.status === "testing"
-                            ? "Qualificando..."
-                            : qualRes.status === "approved"
-                            ? `Tier ✓ ${qualRes.score ?? "-"} pts`
-                            : `Reprovado · ${qualRes.error || "Eval"}`
-                        ),
-                      h(
-                        "button",
-                        {
-                          onClick: () => handleTestSingleModel(mid),
-                          disabled: testRes?.status === "testing",
-                          title: "Ping rápido de conectividade e latência",
-                          style: {
-                            borderRadius: "6px",
-                            padding: "4px 9px",
-                            backgroundColor: "var(--affordance-subtle, #232323)",
-                            color: "var(--text-secondary, #c7c7c7)",
-                            border: "1px solid var(--border-primary, #333333)",
-                            fontSize: "11px",
-                            fontWeight: "500",
-                            cursor: testRes?.status === "testing" ? "not-allowed" : "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                          },
-                        },
-                        SVG_ICONS.pulse({ h, width: 11, height: 11 }),
-                        "Testar"
-                      ),
-                      h(
-                        "button",
-                        {
-                          onClick: () => handleQualifySingleModel(mid),
-                          disabled: qualRes?.status === "testing",
-                          title: "Roda teste real de Tool-Calling + Schema JSON para qualificar o modelo a entrar nos Tiers",
-                          style: {
-                            borderRadius: "6px",
-                            padding: "4px 9px",
-                            backgroundColor: "var(--affordance-subtle, #232323)",
-                            color: "var(--nm-primary-text)",
-                            border: "1px solid var(--border-primary, #333333)",
-                            fontSize: "11px",
-                            fontWeight: "600",
-                            cursor: qualRes?.status === "testing" ? "not-allowed" : "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                          },
-                        },
-                        SVG_ICONS.shield({ h, width: 11, height: 11 }),
-                        qualRes?.status === "testing" ? "Qualificando..." : "Qualificar"
-                      ),
-                      (() => {
-                        const rowGroup = item.primaryGroup || getModelGroups(item)[0];
-                        const mode = getModelAccessMode(mid, rowGroup, vipPolicy, disabledModels);
-                        return h(
-                          "div",
-                          { className: "nm-mode-group" },
-                          ([
-                            { id: "auto", label: "Auto" },
-                            { id: "vip", label: "VIP" },
-                            { id: "blocked", label: "Bloq." },
-                          ] as Array<{ id: ModelAccessMode; label: string }>).map((opt) =>
-                            h(
-                              "button",
-                              {
-                                key: opt.id,
-                                type: "button",
-                                className: "nm-mode-btn",
-                                "data-active": mode === opt.id ? opt.id : undefined,
-                                onClick: () => handleSetModelAccessMode(mid, opt.id),
-                                title:
-                                  opt.id === "auto"
-                                    ? "Liberado no pool automático dos agentes"
-                                    : opt.id === "vip"
-                                    ? "Reservado para Iris e Conselho"
-                                    : "Bloqueado para roteamento automático",
-                              },
-                              opt.label
-                            )
-                          )
-                        );
-                      })()
-                    )
-                  );
-                })
-              ),
-
-              // Pagination Footer
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingTop: "12px",
-                    borderTop: "1px solid var(--border-primary, #2e2e2e)",
-                    flexWrap: "wrap",
-                    gap: "10px",
-                  },
-                },
-                h(
-                  "div",
-                  { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
-                  pageSize === 0
-                    ? `Exibindo todos os ${filteredModels.length} modelos`
-                    : `Exibindo ${Math.min((currentPage - 1) * pageSize + 1, filteredModels.length)}–${Math.min(
-                        currentPage * pageSize,
-                        filteredModels.length
-                      )} de ${filteredModels.length} modelos`
-                ),
-                h(
-                  "div",
-                  { style: { display: "flex", alignItems: "center", gap: "6px" } },
-                  h(
-                    "button",
-                    {
-                      onClick: () => setCurrentPage((p: number) => Math.max(1, p - 1)),
-                      disabled: currentPage <= 1,
-                      style: {
-                        borderRadius: "6px",
-                        padding: "4px 10px",
-                        backgroundColor: "var(--affordance-subtle, #232323)",
-                        color: currentPage <= 1 ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        cursor: currentPage <= 1 ? "not-allowed" : "pointer",
-                        fontSize: "11px",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "4px",
-                      },
-                    },
-                    SVG_ICONS.chevronLeft({ h, width: 13, height: 13 }),
-                    "Anterior"
-                  ),
-                  h(
-                    "span",
-                    { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)", padding: "0 6px" } },
-                    `Página ${currentPage} de ${totalPages}`
-                  ),
-                  h(
-                    "button",
-                    {
-                      onClick: () => setCurrentPage((p: number) => Math.min(totalPages, p + 1)),
-                      disabled: currentPage >= totalPages,
-                      style: {
-                        borderRadius: "6px",
-                        padding: "4px 10px",
-                        backgroundColor: "var(--affordance-subtle, #232323)",
-                        color: currentPage >= totalPages ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        cursor: currentPage >= totalPages ? "not-allowed" : "pointer",
-                        fontSize: "11px",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "4px",
-                      },
-                    },
-                    "Próxima",
-                    SVG_ICONS.chevronRight({ h, width: 13, height: 13 })
-                  ),
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", gap: "4px", marginLeft: "10px" } },
-                    h("span", { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } }, "Por página:"),
-                    [15, 30, 50, 0].map((sz) =>
-                      h(
-                        "button",
-                        {
-                          key: sz,
-                          onClick: () => {
-                            setPageSize(sz);
-                            setCurrentPage(1);
-                          },
-                          style: {
-                            borderRadius: "5px",
-                            padding: "2px 7px",
-                            border: "none",
-                            backgroundColor: pageSize === sz ? "var(--affordance-selected, #333333)" : "transparent",
-                            color: pageSize === sz ? "var(--text-primary, #ffffff)" : "var(--text-tertiary, #a4a4a4)",
-                            fontSize: "11px",
-                            cursor: "pointer",
-                          },
-                        },
-                        sz === 0 ? "Todos" : String(sz)
-                      )
-                    )
-                  )
-                )
-              )
-            )
-                    );
-
-              return renderAppShell(React, {
+                            return renderAppShell(React, {
                 title: "NexusMind",
                 icon: "N",
                 statusBadge: renderGatewayHealthPill(React, gatewayHealth),
