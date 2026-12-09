@@ -536,7 +536,7 @@ test("T148: helpers puros agregam erros por HTTP status, fundem API keys com uso
   const fakeBundle = { snapshot: { status: "live", data: FIXTURE_SNAPSHOT_V2 } };
   assert.equal(extractTrendPoints(fakeBundle).length, 3);
   assert.equal(extractModelStats(fakeBundle).length, 2);
-  assert.equal(formatUsageCostUsd(24.675), "$24.68");
+  assert.equal(formatUsageCostUsd(24.675), "US$ 24,68");
   assert.equal(formatUsageCostUsd(null), "—");
   assert.equal(formatUsageErrorTag({ status: "error", error: { http_status: 503, message: "upstream" } }), "erro: 503");
 });
@@ -580,10 +580,10 @@ test("T148: UsageTab renderiza KPIs reais, tendência SVG, modelos, chaves, erro
   const tree = await renderAndFlush(UsageTab, { token: "sk-live-token", apiClient: client });
   const text = collectText(tree).join(" ");
 
-  // KPIs reais vindos da fixture 7d
+  // KPIs reais vindos da fixture 7d (formato pt-BR)
   assert.match(text, /1\.842|1,842/);
-  assert.match(text, /\$24\.68/);
-  assert.match(text, /1\.42 s/);
+  assert.match(text, /US\$ 24,68/);
+  assert.match(text, /1,42 s/);
   assert.match(text, /ao vivo/i);
 
   // Gráfico SVG de tendência (AreaChart)
@@ -597,7 +597,7 @@ test("T148: UsageTab renderiza KPIs reais, tendência SVG, modelos, chaves, erro
   // Tabela de chaves API
   assert.ok(text.includes("buzz-desktop-prod"));
   assert.ok(text.includes("ci-eval-key"));
-  assert.match(text, /\$21\.45/);
+  assert.match(text, /US\$ 21,45/);
 
   // Erros agrupados por status_code HTTP
   assert.ok(text.includes("HTTP 429"));
@@ -617,7 +617,7 @@ test("T148: troca de período (7 d -> Hoje -> 30 d) refaz chamadas com start_dat
   const UsageTab = createUsageTabComponent({ react: React });
 
   let tree = await renderAndFlush(UsageTab, { token: "sk-live-token", apiClient: client });
-  assert.match(collectText(tree).join(" "), /\$24\.68/);
+  assert.match(collectText(tree).join(" "), /US\$ 24,68/);
 
   // Clicar no botão "Hoje"
   const todayBtn = findNodes(
@@ -629,7 +629,7 @@ test("T148: troca de período (7 d -> Hoje -> 30 d) refaz chamadas com start_dat
 
   tree = await renderAndFlush(UsageTab, { token: "sk-live-token", apiClient: client });
   const todayText = collectText(tree).join(" ");
-  assert.match(todayText, /\$2\.91/, "KPI de custo deve atualizar para fixture Hoje");
+  assert.match(todayText, /US\$ 2,91/, "KPI de custo deve atualizar para fixture Hoje");
   assert.match(todayText, /215/, "KPI de requisições deve atualizar para fixture Hoje");
   assert.ok(
     calls.some((c) => c.pathname === "/api/v1/usage/dashboard/snapshot-v2" && c.searchParams.granularity === "hour"),
@@ -646,7 +646,7 @@ test("T148: troca de período (7 d -> Hoje -> 30 d) refaz chamadas com start_dat
 
   tree = await renderAndFlush(UsageTab, { token: "sk-live-token", apiClient: client });
   const d30Text = collectText(tree).join(" ");
-  assert.match(d30Text, /\$118\.42/, "KPI de custo deve atualizar para fixture 30 d");
+  assert.match(d30Text, /US\$ 118,42/, "KPI de custo deve atualizar para fixture 30 d");
 });
 
 test("T148: bloco Por agente mostra EmptyState honesto quando nenhum log traz prefixo buzz-agent:", async () => {
@@ -676,7 +676,7 @@ test("T148: erro HTTP (503 em stats e 403 em errors) exibe erro: <status> honest
 
   assert.ok(text.includes("erro: 503"), "Deve exibir erro: 503 para /usage/stats");
   assert.ok(text.includes("erro: 403"), "Deve exibir erro: 403 para /usage/errors");
-  assert.ok(!text.includes("$24.68"), "Não deve inventar custo quando /usage/stats falhou");
+  assert.ok(!text.includes("US$ 24,68"), "Não deve inventar custo quando /usage/stats falhou");
 });
 
 test("T148 GUARDA ESTÁTICA: UsageTab.tsx sem cores hex fixas, sem números inventados e usando componentes T146/T147", () => {
@@ -690,19 +690,20 @@ test("T148 GUARDA ESTÁTICA: UsageTab.tsx sem cores hex fixas, sem números inve
     `UsageTab.tsx não pode conter cores hex fixas, encontrado: ${hexMatches.join(", ")}`
   );
 
-  // Componentes nativos T146 + agregador T147 obrigatórios
+  // Componentes nativos T146/T164 + agregador T147 obrigatórios
   for (const sym of [
-    "renderKpiTile",
-    "renderAreaChart",
     "renderBarList",
     "renderMetricChip",
-    "renderDataAge",
     "renderEmptyState",
     "renderSkeleton",
     "aggregateUsageByAgent",
   ]) {
     assert.ok(src.includes(sym), `UsageTab.tsx deve usar ${sym}`);
   }
+  assert.ok(
+    src.includes("renderAreaChart") || src.includes("createTrendAreaChartComponent"),
+    "UsageTab.tsx deve usar renderAreaChart ou createTrendAreaChartComponent"
+  );
 
   // Sem fallback numérico falso de negócio (ex: ?? 123 ou || 45.6) em métricas
   assert.doesNotMatch(

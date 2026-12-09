@@ -122,6 +122,8 @@ export interface AreaChartProps {
   ariaLabel?: string;
 }
 
+let areaChartSeq = 0;
+
 export function renderAreaChart(React: any, props: AreaChartProps) {
   const h = React.createElement;
   const width = Math.max(120, props.width ?? 360);
@@ -163,6 +165,8 @@ export function renderAreaChart(React: any, props: AreaChartProps) {
       ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z`
       : "";
 
+  const areaGradId = `nm-area-grad-${++areaChartSeq}`;
+
   return h(
     "div",
     { className: "nm-area-chart" },
@@ -174,6 +178,16 @@ export function renderAreaChart(React: any, props: AreaChartProps) {
         role: "img",
         "aria-label": props.ariaLabel ?? "Gráfico de área",
       },
+      h(
+        "defs",
+        null,
+        h(
+          "linearGradient",
+          { id: areaGradId, x1: "0", y1: "0", x2: "0", y2: "1" },
+          h("stop", { offset: "0%", style: { stopColor: stroke, stopOpacity: 0.24 } }),
+          h("stop", { offset: "100%", style: { stopColor: stroke, stopOpacity: 0 } })
+        )
+      ),
       // Linhas de grade sutis (topo, meio, base)
       [0, 0.5, 1].map((ratio, idx) =>
         h("line", {
@@ -183,31 +197,34 @@ export function renderAreaChart(React: any, props: AreaChartProps) {
           x2: width - padX,
           y2: Number((padY + ratio * innerH).toFixed(2)),
           stroke: "var(--nm-border)",
-          strokeWidth: 1,
+          style: { strokeWidth: 1 },
         })
       ),
       areaPath &&
         h("path", {
           d: areaPath,
-          fill: stroke,
-          fillOpacity: 0.16,
+          fill: `url(#${areaGradId})`,
         }),
       coords.length > 1 &&
         h("path", {
           d: linePath,
           fill: "none",
           stroke,
-          strokeWidth: 2,
-          strokeLinecap: "round",
-          strokeLinejoin: "round",
+          style: {
+            strokeWidth: 2,
+            strokeLinecap: "round",
+            strokeLinejoin: "round",
+          },
         }),
       coords.map(([x, y, pt], idx) =>
         h("circle", {
           key: `${pt.label}-${idx}`,
           cx: x,
           cy: y,
-          r: idx === coords.length - 1 ? 3 : 2,
-          fill: stroke,
+          r: idx === coords.length - 1 ? 3.5 : 2,
+          fill: idx === coords.length - 1 ? "var(--nm-card-bg, var(--bg-panel, Canvas))" : stroke,
+          stroke: idx === coords.length - 1 ? stroke : undefined,
+          style: idx === coords.length - 1 ? { strokeWidth: 2 } : undefined,
         })
       )
     ),

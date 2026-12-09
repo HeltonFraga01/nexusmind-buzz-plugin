@@ -8178,6 +8178,291 @@ function renderDataAge(React, props) {
     h("span", { className: "nm-num" }, ageNode)
   );
 }
+let trendAreaGradSeq = 0;
+function nextTrendGradientId(reactId) {
+  trendAreaGradSeq += 1;
+  const clean = String(reactId || "").replace(/[^a-zA-Z0-9_-]/g, "");
+  return clean ? `nm-trend-grad-${clean}-${trendAreaGradSeq}` : `nm-trend-grad-${trendAreaGradSeq}`;
+}
+function resolveToneAccent(tone) {
+  if (tone === "ok") return "var(--nm-ok)";
+  if (tone === "warn") return "var(--nm-warn)";
+  if (tone === "danger") return "var(--nm-danger)";
+  if (tone === "info") return "var(--nm-info)";
+  return "var(--ov-accent, var(--affordance-accent-prominent, var(--nm-primary, AccentColor)))";
+}
+function createTrendAreaChartComponent(React) {
+  const h = React.createElement;
+  return function TrendAreaChart(props) {
+    var _a, _b;
+    const rawReactId = typeof React.useId === "function" ? React.useId() : "";
+    const gradientId = typeof React.useMemo === "function" ? React.useMemo(() => nextTrendGradientId(rawReactId), []) : nextTrendGradientId(rawReactId);
+    const [hoveredIdx, setHoveredIdx] = React.useState(null);
+    const clean = (props.points || []).filter(
+      (p) => p && typeof p.value === "number" && Number.isFinite(p.value)
+    );
+    if (clean.length === 0) {
+      return h(
+        "div",
+        {
+          className: "ov-chart-empty",
+          ...props.wrapperAttr || {}
+        },
+        props.emptyLabel || "Sem série temporal disponível para o período."
+      );
+    }
+    const width = Math.max(160, props.width ?? 680);
+    const height = Math.max(80, props.height ?? 160);
+    const padLeft = 6;
+    const padRight = 6;
+    const padTop = 18;
+    const padBottom = 18;
+    const innerW = width - padLeft - padRight;
+    const innerH = height - padTop - padBottom;
+    const accent = props.accentColor || resolveToneAccent(props.tone);
+    const panelBg = props.panelBgColor || "var(--ov-bg-panel, var(--nm-card-bg, var(--bg-panel, Canvas)))";
+    const gridColor = props.gridColor || "var(--ov-border, var(--nm-border, var(--border-primary)))";
+    const mutedColor = props.mutedColor || "var(--ov-fg-ter, var(--nm-muted, var(--text-tertiary)))";
+    const borderStrong = props.borderStrongColor || "var(--ov-border-strong, var(--nm-border-strong, var(--border-prominent)))";
+    const surfaceInset = props.surfaceInsetColor || "var(--ov-surface-inset, var(--nm-surface-inset, var(--surface-inset, Canvas)))";
+    const values = clean.map((p) => p.value);
+    const avgVal = typeof props.avgValue === "number" && Number.isFinite(props.avgValue) && props.avgValue > 0 ? props.avgValue : null;
+    const maxVal = Math.max(...values, avgVal ?? 0, 0.01);
+    const coords = clean.map((pt, idx) => {
+      const x = clean.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (clean.length - 1) * innerW;
+      const y = padTop + innerH - pt.value / maxVal * innerH;
+      return { x, y, pt };
+    });
+    const lastPt = coords[coords.length - 1];
+    const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
+    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
+    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
+    const tailTo = hasPartialTail ? lastPt : null;
+    const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
+    const baseY = (padTop + innerH).toFixed(1);
+    const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
+    const avgY = avgVal !== null ? padTop + innerH - avgVal / maxVal * innerH : null;
+    const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
+    const firstLabel = ((_a = clean[0]) == null ? void 0 : _a.label) || "";
+    const midLabel = clean.length >= 3 ? ((_b = clean[Math.floor(clean.length / 2)]) == null ? void 0 : _b.label) || "" : "";
+    const lastLabel = (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? "hoje, parcial" : (lastPt == null ? void 0 : lastPt.pt.label) || "";
+    const hitW = clean.length > 1 ? innerW / (clean.length - 1) : innerW;
+    return h(
+      "div",
+      {
+        className: "ov-chart-wrap",
+        style: { position: "relative", width: "100%", minWidth: 0 },
+        onMouseLeave: () => setHoveredIdx(null),
+        ...props.wrapperAttr || {}
+      },
+      activeCoord && h(
+        "div",
+        {
+          className: "ov-chart-tooltip",
+          "data-chart-tooltip": "true",
+          style: {
+            position: "absolute",
+            top: "6px",
+            right: "8px",
+            background: surfaceInset,
+            border: `1px solid ${borderStrong}`,
+            borderRadius: "10px",
+            padding: "6px 10px",
+            fontSize: "12px",
+            pointerEvents: "none",
+            zIndex: 2,
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h(
+          "div",
+          { style: { fontWeight: 600 } },
+          activeCoord.pt.tooltipTitle || (activeCoord.pt.isPartialToday ? `${activeCoord.pt.label} (hoje, parcial)` : activeCoord.pt.label)
+        ),
+        activeCoord.pt.tooltipValue && h("div", null, activeCoord.pt.tooltipValue),
+        activeCoord.pt.tooltipSub && h(
+          "div",
+          { style: { color: mutedColor, fontSize: "11px" } },
+          activeCoord.pt.tooltipSub
+        )
+      ),
+      h(
+        "svg",
+        {
+          className: "ov-chart-svg",
+          style: { width: "100%", height: "auto", display: "block", overflow: "visible" },
+          viewBox: `0 0 ${width} ${height}`,
+          role: "img",
+          "aria-label": props.ariaLabel || "Gráfico de tendência"
+        },
+        h(
+          "defs",
+          null,
+          h(
+            "linearGradient",
+            { id: gradientId, x1: "0", y1: "0", x2: "0", y2: "1" },
+            h("stop", {
+              offset: "0%",
+              style: { stopColor: accent, stopOpacity: 0.28 }
+            }),
+            h("stop", {
+              offset: "100%",
+              style: { stopColor: accent, stopOpacity: 0 }
+            })
+          )
+        ),
+        // Linha de base
+        h("line", {
+          x1: padLeft,
+          y1: padTop + innerH,
+          x2: width - padRight,
+          y2: padTop + innerH,
+          stroke: gridColor,
+          style: { strokeWidth: 1 }
+        }),
+        // Área com degradê do acento
+        areaPath && h("path", {
+          d: areaPath,
+          fill: `url(#${gradientId})`
+        }),
+        // Linha média tracejada opcional
+        avgY !== null && h(
+          "g",
+          { "data-avg-line": "true" },
+          h("line", {
+            x1: padLeft,
+            y1: avgY.toFixed(1),
+            x2: width - padRight,
+            y2: avgY.toFixed(1),
+            stroke: mutedColor,
+            style: { strokeWidth: 1, strokeDasharray: "4 4", opacity: 0.75 }
+          }),
+          props.avgLabel && h(
+            "text",
+            {
+              x: (width - padRight - 6).toFixed(1),
+              y: Math.max(12, avgY - 5).toFixed(1),
+              textAnchor: "end",
+              style: {
+                textAnchor: "end",
+                fontSize: "10.5px",
+                fill: mutedColor
+              }
+            },
+            props.avgLabel
+          )
+        ),
+        // Curva sólida (2 px)
+        solidLinePath && h("path", {
+          d: solidLinePath,
+          fill: "none",
+          stroke: accent,
+          style: {
+            strokeWidth: 2,
+            strokeLinecap: "round",
+            strokeLinejoin: "round"
+          }
+        }),
+        // Segmento tracejado para "hoje, parcial" + ponto final vazado
+        tailFrom && tailTo && h(
+          "g",
+          { "data-partial-today-segment": "true" },
+          h("line", {
+            x1: tailFrom.x.toFixed(1),
+            y1: tailFrom.y.toFixed(1),
+            x2: tailTo.x.toFixed(1),
+            y2: tailTo.y.toFixed(1),
+            stroke: accent,
+            style: {
+              strokeWidth: 2,
+              strokeDasharray: "4 4",
+              strokeLinecap: "round"
+            }
+          }),
+          h("circle", {
+            cx: tailTo.x.toFixed(1),
+            cy: tailTo.y.toFixed(1),
+            r: "4",
+            fill: panelBg,
+            stroke: accent,
+            style: { strokeWidth: 2 }
+          })
+        ),
+        // Ponto final vazado quando série não tem segmento parcial tracejado
+        !hasPartialTail && lastPt && h("circle", {
+          cx: lastPt.x.toFixed(1),
+          cy: lastPt.y.toFixed(1),
+          r: "4",
+          fill: panelBg,
+          stroke: accent,
+          style: { strokeWidth: 2 }
+        }),
+        // Ponto destacado no hover
+        activeCoord && h(
+          "g",
+          null,
+          h("line", {
+            x1: activeCoord.x.toFixed(1),
+            y1: padTop,
+            x2: activeCoord.x.toFixed(1),
+            y2: padTop + innerH,
+            stroke: borderStrong,
+            style: { strokeWidth: 1, strokeDasharray: "2 2" }
+          }),
+          h("circle", {
+            cx: activeCoord.x.toFixed(1),
+            cy: activeCoord.y.toFixed(1),
+            r: "4.5",
+            fill: accent,
+            stroke: panelBg,
+            style: { strokeWidth: 2 }
+          })
+        ),
+        // Colunas interativas de hover/focus por ponto
+        coords.map(
+          (c, idx) => h("rect", {
+            key: c.pt.id || `${c.pt.label}-${idx}`,
+            x: Math.max(0, c.x - hitW / 2).toFixed(1),
+            y: 0,
+            width: Math.max(10, hitW).toFixed(1),
+            height,
+            fill: "transparent",
+            style: { cursor: "crosshair" },
+            onMouseEnter: () => setHoveredIdx(idx),
+            onFocus: () => setHoveredIdx(idx),
+            tabIndex: 0,
+            "aria-label": c.pt.tooltipValue ? `${c.pt.tooltipTitle || c.pt.label}: ${c.pt.tooltipValue}` : c.pt.label
+          })
+        )
+      ),
+      h(
+        "div",
+        {
+          className: "ov-chart-axis",
+          style: {
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            fontSize: "11px",
+            color: mutedColor,
+            marginTop: "4px",
+            fontVariantNumeric: "tabular-nums"
+          }
+        },
+        h("span", null, firstLabel),
+        midLabel ? h("span", null, midLabel) : null,
+        h(
+          "span",
+          {
+            style: (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? { color: "var(--ov-fg-sec, var(--nm-fg, inherit))", fontWeight: 500 } : void 0
+          },
+          lastLabel
+        )
+      )
+    );
+  };
+}
 const SESSION_ID_PREFIX = "buzz-agent:";
 const UNATTRIBUTED_AGENT = "não atribuído";
 function extractAgentFromSessionId(sessionId) {
@@ -9076,14 +9361,29 @@ function computeBalanceRunway(balanceUsd, avgDailyCost, nowMs = Date.now()) {
     hasHistory: true
   };
 }
-function computeTodayDeltaVsAverage(todayValue, avg7dValue, lowerIsBetter = true) {
-  if (todayValue === null || avg7dValue === null || !Number.isFinite(todayValue) || !Number.isFinite(avg7dValue) || avg7dValue <= 0) {
-    return { pct: null, label: "sem média 7d", tone: "neutral" };
+const TWO_HOURS_MS = 2 * 60 * 60 * 1e3;
+const FULL_DAY_MS = 24 * 60 * 60 * 1e3;
+function computeTodayDeltaVsAverage(todayValue, avg7dValue, lowerIsBetter = true, nowInput = /* @__PURE__ */ new Date()) {
+  const nowDate = nowInput instanceof Date ? nowInput : new Date(nowInput);
+  if (!Number.isFinite(nowDate.getTime())) {
+    return { pct: null, label: "", tone: "neutral" };
   }
-  const pct = (todayValue - avg7dValue) / avg7dValue * 100;
+  const elapsedMs = ((nowDate.getHours() * 60 + nowDate.getMinutes()) * 60 + nowDate.getSeconds()) * 1e3 + nowDate.getMilliseconds();
+  if (elapsedMs < TWO_HOURS_MS) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+  if (todayValue === null || avg7dValue === null || !Number.isFinite(todayValue) || !Number.isFinite(avg7dValue) || avg7dValue <= 0) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+  const dayFraction = Math.min(1, elapsedMs / FULL_DAY_MS);
+  const projectedAvg = avg7dValue * dayFraction;
+  if (projectedAvg <= 0) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+  const pct = (todayValue - projectedAvg) / projectedAvg * 100;
   const rounded = Math.round(pct);
-  const sign = rounded > 0 ? "+" : "";
-  const label = `${sign}${rounded}% vs média 7d`;
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "−" : "";
+  const label = `${sign}${Math.abs(rounded)}% contra o mesmo horário`;
   let tone = "neutral";
   if (lowerIsBetter) {
     tone = rounded <= 0 ? "ok" : "warn";
@@ -9154,7 +9454,7 @@ function aggregateMoneyDistribution(params) {
       tokens: g.tokens,
       sharePct,
       unused,
-      subtitle: unused ? "sem uso" : `${formatPercentPtBr(sharePct, 0)}${g.requests > 0 ? ` · ${formatIntegerPtBr(g.requests)} reqs` : ""}`
+      subtitle: unused ? "sem uso" : g.requests > 0 ? `${formatIntegerPtBr(g.requests)} ${g.requests === 1 ? "requisição" : "requisições"}` : ""
     };
   });
   const modelMap = /* @__PURE__ */ new Map();
@@ -9189,7 +9489,7 @@ function aggregateMoneyDistribution(params) {
       tokens: m.tokens,
       sharePct,
       unused,
-      subtitle: unused ? "sem uso" : `${formatPercentPtBr(sharePct, 0)} · ${formatIntegerPtBr(m.requests)} reqs`
+      subtitle: unused ? "sem uso" : m.requests > 0 ? `${formatIntegerPtBr(m.requests)} ${m.requests === 1 ? "requisição" : "requisições"}` : ""
     };
   });
   return {
@@ -9518,9 +9818,9 @@ async function loadOverviewData(ctx, opts) {
         tokens,
         requests,
         ttftMs,
-        costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true),
-        tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true),
-        requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true)
+        costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true, nowMs),
+        tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true, nowMs),
+        requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true, nowMs)
       },
       fetched_at: statsRes.fetched_at ?? trendBlock.fetched_at,
       source: statsRes.source,
@@ -9627,7 +9927,7 @@ const OVERVIEW_SEMANTIC_COLORS = Object.freeze({
   light: { ok: "#1f9d63", warn: "#b7791f", err: "#d13438" }
 });
 const OVERVIEW_TAB_CSS = `
-[data-overview-tab="true"] {
+[data-overview-tab] {
   --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.dark.ok});
   --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.dark.warn});
   --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.dark.err});
@@ -9654,25 +9954,25 @@ const OVERVIEW_TAB_CSS = `
 }
 
 @media (prefers-color-scheme: light) {
-  [data-overview-tab="true"]:not([data-theme="dark"]) {
+  [data-overview-tab]:not([data-theme="dark"]) {
     --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.light.ok});
     --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.light.warn});
     --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.light.err});
   }
 }
 
-[data-theme="light"] [data-overview-tab="true"],
-[data-overview-tab="true"][data-theme="light"] {
+[data-theme="light"] [data-overview-tab],
+[data-overview-tab][data-theme="light"] {
   --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.light.ok});
   --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.light.warn});
   --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.light.err});
 }
 
-[data-overview-tab="true"] * {
+[data-overview-tab] * {
   box-sizing: border-box;
 }
 
-[data-overview-tab="true"] button {
+[data-overview-tab] button {
   font-family: inherit;
 }
 
@@ -10075,23 +10375,44 @@ const OVERVIEW_TAB_CSS = `
 }
 
 /* ── Gasto por agente ─────────────────────────────────────────────────────── */
+.ov-root {
+  padding-bottom: 36px;
+  overflow: visible;
+}
+
+.ov-card {
+  overflow: visible;
+}
+
+.ov-meta-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .ov-empty-agents {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
   padding: 14px 16px;
   border-radius: 12px;
   background: var(--ov-surface-inset);
-  border: 1px dashed var(--ov-border-strong);
 }
 
 .ov-empty-agents p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.5;
   color: var(--ov-fg-sec);
-  max-width: 68ch;
+  max-width: 62ch;
+}
+
+.ov-empty-agents p strong {
+  color: var(--ov-fg);
+  font-weight: 600;
 }
 
 .ov-empty-agents-cta {
@@ -10208,243 +10529,51 @@ function createOverviewTabComponent(ctx) {
     var _a, _b;
     const status = ((_a = props.block) == null ? void 0 : _a.status) ?? "empty";
     const tone = status === "live" ? "ok" : status === "stale" ? "warn" : status === "error" ? "err" : "neutral";
-    const stateText = status === "live" ? "ao vivo" : status === "stale" ? "cache" : status === "error" ? "erro" : "sem leitura";
+    const stateText = status === "live" ? "Ao vivo" : status === "stale" ? "Em cache" : status === "error" ? "Erro" : "Sem leitura";
     return h(
       "span",
-      { className: "ov-meta-line", "data-block-status": status },
-      h("span", { className: "ov-dot", "data-tone": tone, "aria-hidden": "true" }),
-      h("span", null, stateText),
-      h("span", { "aria-hidden": "true" }, "·"),
-      h("span", null, props.sourceLabel),
-      ((_b = props.block) == null ? void 0 : _b.fetched_at) && h(
-        React.Fragment,
-        null,
-        h("span", { "aria-hidden": "true" }, "·"),
-        h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
-      )
+      { className: "ov-meta-line", "data-block-status": status, title: props.sourceLabel },
+      h(
+        "span",
+        { className: "ov-meta-status" },
+        h("span", { className: "ov-dot", "data-tone": tone, "aria-hidden": "true" }),
+        h("span", null, stateText)
+      ),
+      ((_b = props.block) == null ? void 0 : _b.fetched_at) && h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
     );
   }
+  const SharedTrendAreaChart = createTrendAreaChartComponent(React);
   function SpendAreaChart(props) {
-    var _a, _b;
-    const [hoveredIdx, setHoveredIdx] = React.useState(null);
     const visiblePoints = React.useMemo(() => {
       if (props.points.length <= props.range) return props.points;
       return props.points.slice(-props.range);
     }, [props.points, props.range]);
-    if (visiblePoints.length === 0) {
-      return h(
-        "div",
-        {
-          style: {
-            padding: "20px 12px",
-            textAlign: "center",
-            fontSize: "12.5px",
-            color: "var(--ov-fg-ter)",
-            background: "var(--ov-surface-inset)",
-            borderRadius: "10px"
-          }
-        },
-        "Sem pontos de uso registrados neste período."
-      );
-    }
-    const width = 680;
-    const height = 160;
-    const padTop = 16;
-    const padBottom = 18;
-    const padLeft = 4;
-    const padRight = 4;
-    const innerW = width - padLeft - padRight;
-    const innerH = height - padTop - padBottom;
-    const values = visiblePoints.map((p) => getMetricValue(p, props.metric));
-    const maxVal = Math.max(
-      ...values,
-      props.avgValue !== null && Number.isFinite(props.avgValue) ? props.avgValue : 0,
-      0.01
-    );
-    const coords = visiblePoints.map((pt, idx) => {
-      const x = visiblePoints.length === 1 ? padLeft + innerW / 2 : padLeft + idx / (visiblePoints.length - 1) * innerW;
-      const val = getMetricValue(pt, props.metric);
-      const y = padTop + innerH - val / maxVal * innerH;
-      return { x, y, pt, val };
+    const mappedPoints = visiblePoints.map((pt) => ({
+      id: pt.date,
+      label: pt.labelShort,
+      value: getMetricValue(pt, props.metric),
+      isPartialToday: pt.isPartialToday,
+      tooltipTitle: pt.isPartialToday ? `${pt.labelShort} (hoje, parcial)` : pt.labelShort,
+      tooltipValue: formatMetricValue(getMetricValue(pt, props.metric), props.metric),
+      tooltipSub: `${formatCompactTokensPtBr(pt.tokens)} tokens, ${formatIntegerPtBr(pt.requests)} requisições`
+    }));
+    const avgLabel = props.avgValue !== null && Number.isFinite(props.avgValue) && props.avgValue > 0 ? `média 7d ${formatMetricValue(props.avgValue, props.metric)}` : void 0;
+    return h(SharedTrendAreaChart, {
+      points: mappedPoints,
+      width: 680,
+      height: 160,
+      accentColor: "var(--ov-accent)",
+      panelBgColor: "var(--ov-bg-panel)",
+      gridColor: "var(--ov-border)",
+      mutedColor: "var(--ov-fg-ter)",
+      borderStrongColor: "var(--ov-border-strong)",
+      surfaceInsetColor: "var(--ov-surface-inset)",
+      avgValue: props.avgValue,
+      avgLabel,
+      ariaLabel: `Curva de ${props.metric} dos últimos ${props.range} dias`,
+      emptyLabel: "Sem pontos de uso registrados neste período.",
+      wrapperAttr: { "data-overview-chart": "true" }
     });
-    const lastPt = coords[coords.length - 1];
-    const hasPartialTail = Boolean((lastPt == null ? void 0 : lastPt.pt.isPartialToday) && coords.length >= 2);
-    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
-    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
-    const tailTo = hasPartialTail ? lastPt : null;
-    const solidLinePath = solidCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
-    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
-    const baseY = (padTop + innerH).toFixed(1);
-    const areaPath = areaCoords.length >= 2 ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z` : "";
-    const avgY = props.avgValue !== null && Number.isFinite(props.avgValue) && props.avgValue > 0 ? padTop + innerH - props.avgValue / maxVal * innerH : null;
-    const activeCoord = hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
-    const firstLabel = ((_a = visiblePoints[0]) == null ? void 0 : _a.labelShort) || "";
-    const midLabel = visiblePoints.length >= 3 ? ((_b = visiblePoints[Math.floor(visiblePoints.length / 2)]) == null ? void 0 : _b.labelShort) || "" : "";
-    const lastLabel = (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? "hoje, parcial" : (lastPt == null ? void 0 : lastPt.pt.labelShort) || "";
-    const hitW = visiblePoints.length > 1 ? innerW / (visiblePoints.length - 1) : innerW;
-    return h(
-      "div",
-      {
-        className: "ov-chart-wrap",
-        "data-overview-chart": "true",
-        onMouseLeave: () => setHoveredIdx(null)
-      },
-      activeCoord && h(
-        "div",
-        { className: "ov-chart-tooltip", "data-chart-tooltip": "true" },
-        h(
-          "div",
-          { style: { fontWeight: 600 } },
-          activeCoord.pt.isPartialToday ? `${activeCoord.pt.labelShort} (hoje, parcial)` : activeCoord.pt.labelShort
-        ),
-        h("div", null, formatCurrencyPtBr(activeCoord.pt.cost)),
-        h(
-          "div",
-          { style: { color: "var(--ov-fg-ter)", fontSize: "11px" } },
-          `${formatCompactTokensPtBr(activeCoord.pt.tokens)} tokens · ${formatIntegerPtBr(activeCoord.pt.requests)} reqs`
-        )
-      ),
-      h(
-        "svg",
-        {
-          className: "ov-chart-svg",
-          viewBox: `0 0 ${width} ${height}`,
-          role: "img",
-          "aria-label": `Curva de ${props.metric} dos últimos ${props.range} dias`
-        },
-        h(
-          "defs",
-          null,
-          h(
-            "linearGradient",
-            { id: "ov-area-grad", x1: "0", y1: "0", x2: "0", y2: "1" },
-            h("stop", { offset: "0%", stopColor: "var(--ov-accent)", stopOpacity: "0.24" }),
-            h("stop", { offset: "100%", stopColor: "var(--ov-accent)", stopOpacity: "0.02" })
-          )
-        ),
-        // Linha de base
-        h("line", {
-          x1: padLeft,
-          y1: padTop + innerH,
-          x2: width - padRight,
-          y2: padTop + innerH,
-          stroke: "var(--ov-border)",
-          strokeWidth: "1"
-        }),
-        // Área preenchida (dias completos)
-        areaPath && h("path", {
-          d: areaPath,
-          fill: "url(#ov-area-grad)"
-        }),
-        // Linha média 7d tracejada
-        avgY !== null && h(
-          "g",
-          { "data-avg-line": "true" },
-          h("line", {
-            x1: padLeft,
-            y1: avgY.toFixed(1),
-            x2: width - padRight,
-            y2: avgY.toFixed(1),
-            stroke: "var(--ov-fg-ter)",
-            strokeWidth: "1",
-            strokeDasharray: "4 4",
-            opacity: "0.75"
-          }),
-          h(
-            "text",
-            {
-              x: width - padRight - 2,
-              y: Math.max(11, avgY - 4).toFixed(1),
-              textAnchor: "end",
-              fontSize: "10.5",
-              fill: "var(--ov-fg-ter)"
-            },
-            `média 7d · ${formatMetricValue(props.avgValue, props.metric)}`
-          )
-        ),
-        // Curva sólida (dias completos)
-        solidLinePath && h("path", {
-          d: solidLinePath,
-          fill: "none",
-          stroke: "var(--ov-accent)",
-          strokeWidth: "2",
-          strokeLinecap: "round",
-          strokeLinejoin: "round"
-        }),
-        // Segmento tracejado para "hoje, parcial"
-        tailFrom && tailTo && h(
-          "g",
-          { "data-partial-today-segment": "true" },
-          h("line", {
-            x1: tailFrom.x.toFixed(1),
-            y1: tailFrom.y.toFixed(1),
-            x2: tailTo.x.toFixed(1),
-            y2: tailTo.y.toFixed(1),
-            stroke: "var(--ov-accent)",
-            strokeWidth: "2",
-            strokeDasharray: "4 4",
-            strokeLinecap: "round"
-          }),
-          h("circle", {
-            cx: tailTo.x.toFixed(1),
-            cy: tailTo.y.toFixed(1),
-            r: "4",
-            fill: "var(--ov-bg-panel)",
-            stroke: "var(--ov-accent)",
-            strokeWidth: "2"
-          })
-        ),
-        // Ponto destacado no hover
-        activeCoord && h(
-          "g",
-          null,
-          h("line", {
-            x1: activeCoord.x.toFixed(1),
-            y1: padTop,
-            x2: activeCoord.x.toFixed(1),
-            y2: padTop + innerH,
-            stroke: "var(--ov-border-strong)",
-            strokeWidth: "1",
-            strokeDasharray: "2 2"
-          }),
-          h("circle", {
-            cx: activeCoord.x.toFixed(1),
-            cy: activeCoord.y.toFixed(1),
-            r: "4.5",
-            fill: "var(--ov-accent)",
-            stroke: "var(--ov-bg-panel)",
-            strokeWidth: "2"
-          })
-        ),
-        // Colunas interativas de hover por dia
-        coords.map(
-          (c, idx) => h("rect", {
-            key: c.pt.date,
-            x: Math.max(0, c.x - hitW / 2).toFixed(1),
-            y: 0,
-            width: Math.max(10, hitW).toFixed(1),
-            height,
-            fill: "transparent",
-            style: { cursor: "crosshair" },
-            onMouseEnter: () => setHoveredIdx(idx),
-            onFocus: () => setHoveredIdx(idx)
-          })
-        )
-      ),
-      h(
-        "div",
-        { className: "ov-chart-axis" },
-        h("span", null, firstLabel),
-        midLabel && h("span", null, midLabel),
-        h(
-          "span",
-          {
-            style: (lastPt == null ? void 0 : lastPt.pt.isPartialToday) ? { color: "var(--ov-fg-sec)", fontWeight: 500 } : void 0
-          },
-          lastLabel
-        )
-      )
-    );
   }
   return function OverviewTab(props) {
     var _a, _b, _c, _d, _e;
@@ -10639,42 +10768,42 @@ function createOverviewTabComponent(ctx) {
           { className: "ov-today-cell" },
           h("span", { className: "ov-today-label" }, "Gasto até agora"),
           h("span", { className: "ov-today-val" }, formatCurrencyPtBr((todayData == null ? void 0 : todayData.costUsd) ?? null)),
-          h(
+          (todayData == null ? void 0 : todayData.costDelta.label) ? h(
             "span",
             {
               className: "ov-today-delta",
-              "data-tone": (todayData == null ? void 0 : todayData.costDelta.tone) ?? "neutral"
+              "data-tone": todayData.costDelta.tone
             },
-            (todayData == null ? void 0 : todayData.costDelta.label) ?? "sem média 7d"
-          )
+            todayData.costDelta.label
+          ) : null
         ),
         h(
           "div",
           { className: "ov-today-cell" },
           h("span", { className: "ov-today-label" }, "Tokens"),
           h("span", { className: "ov-today-val" }, formatCompactTokensPtBr((todayData == null ? void 0 : todayData.tokens) ?? null)),
-          h(
+          (todayData == null ? void 0 : todayData.tokensDelta.label) ? h(
             "span",
             {
               className: "ov-today-delta",
-              "data-tone": (todayData == null ? void 0 : todayData.tokensDelta.tone) ?? "neutral"
+              "data-tone": todayData.tokensDelta.tone
             },
-            (todayData == null ? void 0 : todayData.tokensDelta.label) ?? "sem média 7d"
-          )
+            todayData.tokensDelta.label
+          ) : null
         ),
         h(
           "div",
           { className: "ov-today-cell" },
           h("span", { className: "ov-today-label" }, "Requisições"),
           h("span", { className: "ov-today-val" }, formatIntegerPtBr((todayData == null ? void 0 : todayData.requests) ?? null)),
-          h(
+          (todayData == null ? void 0 : todayData.requestsDelta.label) ? h(
             "span",
             {
               className: "ov-today-delta",
-              "data-tone": (todayData == null ? void 0 : todayData.requestsDelta.tone) ?? "neutral"
+              "data-tone": todayData.requestsDelta.tone
             },
-            (todayData == null ? void 0 : todayData.requestsDelta.label) ?? "sem média 7d"
-          )
+            todayData.requestsDelta.label
+          ) : null
         ),
         h(
           "div",
@@ -10849,7 +10978,7 @@ function createOverviewTabComponent(ctx) {
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "2px" } },
           h("h2", { className: "ov-section-title" }, "Gasto por agente"),
-          h("span", { className: "ov-hint" }, "Últimos 30 dias · via session_id")
+          h("span", { className: "ov-hint" }, "Quem do Buzz está consumindo o saldo")
         ),
         h(BlockMeta, { block: agentsBlock, sourceLabel: "usage", nowMs })
       ),
@@ -10863,7 +10992,8 @@ function createOverviewTabComponent(ctx) {
         h(
           "p",
           null,
-          "Os agentes ainda não se identificam ao roteador. Ative a identificação para ver o gasto de cada agente aqui e nos KPIs do OrgFy. A sincronização grava uma chave local por agente; nada muda na sua conta do NexusMind."
+          h("strong", null, "Os agentes ainda não se identificam ao roteador. "),
+          "Ative a identificação para ver o gasto de cada agente aqui e nos KPIs do OrgFy. A sincronização grava uma chave local por agente; nada muda na sua conta do NexusMind."
         ),
         h(
           "div",
@@ -10899,7 +11029,7 @@ function createOverviewTabComponent(ctx) {
                 h(
                   "span",
                   { className: "ov-bar-sub" },
-                  `${formatIntegerPtBr(ag.requests)} reqs · ${formatCompactTokensPtBr(ag.tokens.total)}`
+                  `${formatIntegerPtBr(ag.requests)} ${ag.requests === 1 ? "requisição" : "requisições"}`
                 )
               )
             ),
@@ -10917,7 +11047,7 @@ function createOverviewTabComponent(ctx) {
     );
     return h(
       "div",
-      { "data-overview-tab": "true" },
+      { className: "ov-root", "data-overview-tab": "true" },
       h("style", { "data-overview-tab-css": "true" }, OVERVIEW_TAB_CSS),
       heroSection,
       todaySection,
@@ -12451,6 +12581,7 @@ function renderSparkline(React, props) {
     })
   );
 }
+let areaChartSeq = 0;
 function renderAreaChart(React, props) {
   const h = React.createElement;
   const width = Math.max(120, props.width ?? 360);
@@ -12484,6 +12615,7 @@ function renderAreaChart(React, props) {
   const first = coords[0];
   const last = coords[coords.length - 1];
   const areaPath = coords.length > 1 ? `${linePath} L${last[0]} ${height - padY} L${first[0]} ${height - padY} Z` : "";
+  const areaGradId = `nm-area-grad-${++areaChartSeq}`;
   return h(
     "div",
     { className: "nm-area-chart" },
@@ -12495,6 +12627,16 @@ function renderAreaChart(React, props) {
         role: "img",
         "aria-label": props.ariaLabel ?? "Gráfico de área"
       },
+      h(
+        "defs",
+        null,
+        h(
+          "linearGradient",
+          { id: areaGradId, x1: "0", y1: "0", x2: "0", y2: "1" },
+          h("stop", { offset: "0%", style: { stopColor: stroke, stopOpacity: 0.24 } }),
+          h("stop", { offset: "100%", style: { stopColor: stroke, stopOpacity: 0 } })
+        )
+      ),
       // Linhas de grade sutis (topo, meio, base)
       [0, 0.5, 1].map(
         (ratio, idx) => h("line", {
@@ -12504,29 +12646,32 @@ function renderAreaChart(React, props) {
           x2: width - padX,
           y2: Number((padY + ratio * innerH).toFixed(2)),
           stroke: "var(--nm-border)",
-          strokeWidth: 1
+          style: { strokeWidth: 1 }
         })
       ),
       areaPath && h("path", {
         d: areaPath,
-        fill: stroke,
-        fillOpacity: 0.16
+        fill: `url(#${areaGradId})`
       }),
       coords.length > 1 && h("path", {
         d: linePath,
         fill: "none",
         stroke,
-        strokeWidth: 2,
-        strokeLinecap: "round",
-        strokeLinejoin: "round"
+        style: {
+          strokeWidth: 2,
+          strokeLinecap: "round",
+          strokeLinejoin: "round"
+        }
       }),
       coords.map(
         ([x, y, pt], idx) => h("circle", {
           key: `${pt.label}-${idx}`,
           cx: x,
           cy: y,
-          r: idx === coords.length - 1 ? 3 : 2,
-          fill: stroke
+          r: idx === coords.length - 1 ? 3.5 : 2,
+          fill: idx === coords.length - 1 ? "var(--nm-card-bg, var(--bg-panel, Canvas))" : stroke,
+          stroke: idx === coords.length - 1 ? stroke : void 0,
+          style: idx === coords.length - 1 ? { strokeWidth: 2 } : void 0
         })
       )
     ),
@@ -12951,6 +13096,164 @@ function createDevShowcaseTabComponent(React) {
     );
   };
 }
+const USAGE_TAB_CSS = `
+[data-usage-tab="true"] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 36px;
+  font-family: inherit;
+  min-width: 0;
+}
+
+.ut-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-meta-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ut-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  display: inline-block;
+  background: var(--nm-muted);
+}
+
+.ut-dot[data-tone="ok"] { background: var(--nm-ok); }
+.ut-dot[data-tone="warn"] { background: var(--nm-warn); }
+.ut-dot[data-tone="danger"] { background: var(--nm-danger); }
+
+.ut-summary {
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ut-summary-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--nm-border);
+}
+
+.ut-summary-kicker {
+  font-size: 12.5px;
+  color: var(--nm-fg-secondary);
+  font-weight: 500;
+}
+
+.ut-summary-cost {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--nm-fg);
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+
+.ut-summary-sub {
+  font-size: 12.5px;
+  color: var(--nm-muted);
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ut-strip-cell {
+  padding: 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  border-right: 1px solid var(--nm-border);
+}
+
+.ut-strip-cell:last-child {
+  border-right: none;
+}
+
+.ut-strip-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nm-muted);
+}
+
+.ut-strip-val {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--nm-fg);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.ut-strip-sub {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-grid2 {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ut-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ut-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
+@media (max-width: 760px) {
+  .ut-grid2 {
+    grid-template-columns: 1fr;
+  }
+  .ut-summary-strip {
+    grid-template-columns: 1fr;
+  }
+  .ut-strip-cell {
+    border-right: none;
+    border-bottom: 1px solid var(--nm-border);
+    padding: 12px 16px;
+  }
+  .ut-strip-cell:last-child {
+    border-bottom: none;
+  }
+}
+`;
 const USAGE_PERIOD_OPTIONS = [
   { id: "today", label: "Hoje" },
   { id: "7d", label: "7 d" },
@@ -12998,21 +13301,37 @@ function formatUsageNumber(value) {
 function formatUsageTokens(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
-  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
-  if (abs >= 1e3) return `${(value / 1e3).toFixed(1)}k`;
-  return String(Math.round(value));
+  const sign = value < 0 ? "-" : "";
+  if (abs >= 1e9) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(abs / 1e9)}B`;
+  }
+  if (abs >= 1e6) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(abs / 1e6)}M`;
+  }
+  if (abs >= 1e3) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(abs / 1e3)}k`;
+  }
+  return formatUsageNumber(value);
 }
 function formatUsageCostUsd(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
-  if (value === 0) return "$0.00";
   const abs = Math.abs(value);
-  if (abs < 0.01) return `$${value.toFixed(4)}`;
-  return `$${value.toFixed(2)}`;
+  const digits = abs > 0 && abs < 0.01 ? 4 : 2;
+  const formatted = new Intl.NumberFormat("pt-BR", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits
+  }).format(abs);
+  return value < 0 ? `-US$ ${formatted}` : `US$ ${formatted}`;
 }
 function formatUsageDurationMs(value) {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "—";
-  if (value >= 1e3) return `${(value / 1e3).toFixed(2)} s`;
+  if (value >= 1e3) {
+    const formatted = new Intl.NumberFormat("pt-BR", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    }).format(value / 1e3);
+    return `${formatted} s`;
+  }
   return `${Math.round(value)} ms`;
 }
 function formatUsageDateTimeShort(iso) {
@@ -13029,6 +13348,45 @@ function formatUsageDateTimeShort(iso) {
   } catch {
     return iso.slice(0, 16).replace("T", " ");
   }
+}
+const PT_BR_MONTHS_SHORT = [
+  "jan.",
+  "fev.",
+  "mar.",
+  "abr.",
+  "mai.",
+  "jun.",
+  "jul.",
+  "ago.",
+  "set.",
+  "out.",
+  "nov.",
+  "dez."
+];
+function parseYmdParts(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || "").trim());
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+}
+function formatUsagePeriodLabelPtBr(startDate, endDate) {
+  const s = parseYmdParts(startDate);
+  const e = parseYmdParts(endDate);
+  if (!s || !e) {
+    if (startDate && endDate && startDate === endDate) return startDate;
+    return `${startDate} a ${endDate}`;
+  }
+  const sMonth = PT_BR_MONTHS_SHORT[s.month - 1] || String(s.month);
+  const eMonth = PT_BR_MONTHS_SHORT[e.month - 1] || String(e.month);
+  if (s.year === e.year && s.month === e.month && s.day === e.day) {
+    return `${s.day} de ${sMonth}`;
+  }
+  if (s.year === e.year && s.month === e.month) {
+    return `${s.day} a ${e.day} de ${eMonth}`;
+  }
+  if (s.year === e.year) {
+    return `${s.day} de ${sMonth} a ${e.day} de ${eMonth}`;
+  }
+  return `${s.day} de ${sMonth} de ${s.year} a ${e.day} de ${eMonth} de ${e.year}`;
 }
 function formatUsageErrorTag(state) {
   var _a, _b;
@@ -13142,6 +13500,25 @@ function toneForKeyStatus(status) {
   if (norm === "revoked" || norm === "expired") return "danger";
   return "neutral";
 }
+function renderUsageMeta(React, opts) {
+  var _a;
+  const tone = opts.state === "live" ? "ok" : opts.state === "stale" ? "warn" : "danger";
+  const stateLabel = opts.label || (opts.state === "live" ? "Ao vivo" : opts.state === "stale" ? "Em cache" : "Erro");
+  const ts = toEpochMs(opts.updatedAt);
+  const HostRel = (_a = opts.hostUI) == null ? void 0 : _a.RelativeTime;
+  const ageNode = opts.updatedAt && typeof HostRel === "function" && ts !== null ? React.createElement(HostRel, { timestamp: ts }) : opts.updatedAt ? formatRelativeAge(opts.updatedAt) : null;
+  return React.createElement(
+    "span",
+    { className: "ut-meta", "data-state": opts.state, title: opts.source },
+    React.createElement(
+      "span",
+      { className: "ut-meta-status" },
+      React.createElement("span", { className: "ut-dot", "data-tone": tone, "aria-hidden": "true" }),
+      React.createElement("span", null, stateLabel)
+    ),
+    ageNode ? React.createElement("span", { className: "nm-num" }, ageNode) : null
+  );
+}
 async function fetchUsageTabBundle(client, period, options) {
   var _a, _b;
   const range = resolveUsagePeriodRange(period, options == null ? void 0 : options.now, options == null ? void 0 : options.timezone);
@@ -13200,6 +13577,7 @@ async function fetchUsageTabBundle(client, period, options) {
 }
 function createUsageTabComponent(ctx) {
   const React = ctx == null ? void 0 : ctx.react;
+  const SharedTrendAreaChart = createTrendAreaChartComponent(React);
   return function UsageTab(props) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     const { token, loadToken, hostUI = null, apiClient, onNotify } = props;
@@ -13310,7 +13688,7 @@ function createUsageTabComponent(ctx) {
           React.createElement("h3", { className: "nm-shell-title" }, "Uso"),
           primaryErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, primaryErrorTag) : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "Sub2API",
           updatedAt: headerUpdatedAt,
           state: headerState,
@@ -13335,67 +13713,95 @@ function createUsageTabComponent(ctx) {
       )
     );
     const cacheTokensTotal = statsData && typeof statsData.total_cache_tokens === "number" ? statsData.total_cache_tokens : statsData && (typeof statsData.total_cache_creation_tokens === "number" || typeof statsData.total_cache_read_tokens === "number") ? (statsData.total_cache_creation_tokens || 0) + (statsData.total_cache_read_tokens || 0) : null;
-    const reqSparklineValues = trendPoints.map((p) => p.requests);
-    const costSparklineValues = trendPoints.map((p) => p.actual_cost);
     const kpiSection = loading && !bundle ? renderSkeleton(React, { count: 4, height: 76 }) : React.createElement(
-      "div",
-      { className: "nm-kpi-grid", "data-section": "usage-kpis" },
-      renderKpiTile(React, {
-        label: "Requisições",
-        value: formatUsageNumber(statsData == null ? void 0 : statsData.total_requests),
-        subtitle: bundle ? `${bundle.range.start_date} → ${bundle.range.end_date}` : void 0,
-        sparkline: reqSparklineValues.length >= 2 ? { values: reqSparklineValues, tone: "accent", ariaLabel: "Tendência de requisições" } : void 0,
-        hostUI
-      }),
-      renderKpiTile(React, {
-        label: "Tokens",
-        value: formatUsageTokens(statsData == null ? void 0 : statsData.total_tokens),
-        subtitle: statsData ? `In ${formatUsageTokens(statsData.total_input_tokens)} · Out ${formatUsageTokens(statsData.total_output_tokens)} · Cache ${formatUsageTokens(cacheTokensTotal)}` : "Entrada · Saída · Cache",
-        hostUI
-      }),
-      renderKpiTile(React, {
-        label: "Custo cobrado",
-        value: formatUsageCostUsd(statsData == null ? void 0 : statsData.total_actual_cost),
-        subtitle: statsData && typeof statsData.total_cost === "number" ? `Tabela: ${formatUsageCostUsd(statsData.total_cost)}` : void 0,
-        sparkline: costSparklineValues.length >= 2 ? { values: costSparklineValues, tone: "info", ariaLabel: "Tendência de custo cobrado" } : void 0,
-        hostUI
-      }),
-      renderKpiTile(React, {
-        label: "Duração média",
-        value: formatUsageDurationMs(statsData == null ? void 0 : statsData.average_duration_ms),
-        subtitle: (statsState == null ? void 0 : statsState.status) === "stale" ? "cache local" : void 0,
-        hostUI
-      })
+      "section",
+      { className: "ut-summary", "data-section": "usage-kpis" },
+      React.createElement(
+        "div",
+        { className: "ut-summary-hero" },
+        React.createElement(
+          "div",
+          null,
+          React.createElement("div", { className: "ut-summary-kicker" }, "Custo cobrado no período"),
+          React.createElement("div", { className: "ut-summary-cost" }, formatUsageCostUsd(statsData == null ? void 0 : statsData.total_actual_cost)),
+          React.createElement(
+            "div",
+            { className: "ut-summary-sub" },
+            statsData && typeof statsData.total_cost === "number" ? `Preço de tabela: ${formatUsageCostUsd(statsData.total_cost)}` : bundle ? `Janela ${formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)}` : "Sem leitura no período"
+          )
+        ),
+        bundle ? React.createElement(
+          "span",
+          { className: "ut-strip-sub" },
+          formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)
+        ) : null
+      ),
+      React.createElement(
+        "div",
+        { className: "ut-summary-strip" },
+        React.createElement(
+          "div",
+          { className: "ut-strip-cell" },
+          React.createElement("span", { className: "ut-strip-label" }, "Requisições"),
+          React.createElement("span", { className: "ut-strip-val" }, formatUsageNumber(statsData == null ? void 0 : statsData.total_requests)),
+          React.createElement(
+            "span",
+            { className: "ut-strip-sub" },
+            (statsState == null ? void 0 : statsState.status) === "stale" ? "Cache local" : "Chamadas contabilizadas"
+          )
+        ),
+        React.createElement(
+          "div",
+          { className: "ut-strip-cell" },
+          React.createElement("span", { className: "ut-strip-label" }, "Tokens"),
+          React.createElement("span", { className: "ut-strip-val" }, formatUsageTokens(statsData == null ? void 0 : statsData.total_tokens)),
+          React.createElement(
+            "span",
+            { className: "ut-strip-sub" },
+            statsData ? `Entrada ${formatUsageTokens(statsData.total_input_tokens)}, saída ${formatUsageTokens(statsData.total_output_tokens)}, cache ${formatUsageTokens(cacheTokensTotal)}` : "Entrada, saída e cache"
+          )
+        ),
+        React.createElement(
+          "div",
+          { className: "ut-strip-cell" },
+          React.createElement("span", { className: "ut-strip-label" }, "Duração média"),
+          React.createElement("span", { className: "ut-strip-val" }, formatUsageDurationMs(statsData == null ? void 0 : statsData.average_duration_ms)),
+          React.createElement(
+            "span",
+            { className: "ut-strip-sub" },
+            (statsState == null ? void 0 : statsState.status) === "stale" ? "Cache local" : "Tempo médio por resposta"
+          )
+        )
+      )
     );
     const trendErrorTag = formatUsageErrorTag(snapshotState) || formatUsageErrorTag(bundle == null ? void 0 : bundle.trendFallback);
-    const areaPoints = trendPoints.map((pt) => ({
-      label: formatTrendAxisLabel(pt.date, effectiveGranularity),
-      value: trendMetric === "requests" ? pt.requests : trendMetric === "total_tokens" ? pt.total_tokens : pt.actual_cost
-    }));
     const formatTrendVal = (v) => {
       if (trendMetric === "requests") return formatUsageNumber(v);
       if (trendMetric === "total_tokens") return formatUsageTokens(v);
       return formatUsageCostUsd(v);
     };
+    const areaPoints = trendPoints.map((pt) => {
+      const label = formatTrendAxisLabel(pt.date, effectiveGranularity);
+      const val = trendMetric === "requests" ? pt.requests : trendMetric === "total_tokens" ? pt.total_tokens : pt.actual_cost;
+      return {
+        id: pt.date,
+        label,
+        value: val,
+        tooltipTitle: label,
+        tooltipValue: formatTrendVal(val),
+        tooltipSub: `${formatUsageTokens(pt.total_tokens)} tokens, ${formatUsageNumber(pt.requests)} requisições`
+      };
+    });
     const trendCard = React.createElement(
       "section",
       { className: "ui-card-pad", "data-section": "usage-trend" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px"
-          }
-        },
+        { className: "ut-section-head" },
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Tendência"),
+          React.createElement("h4", { className: "ut-section-title" }, "Tendência"),
           React.createElement(
             "span",
             { className: "nm-pill" },
@@ -13411,7 +13817,7 @@ function createUsageTabComponent(ctx) {
             { className: "nm-segmented" },
             ...[
               { id: "actual_cost", label: "Custo" },
-              { id: "requests", label: "Reqs" },
+              { id: "requests", label: "Requisições" },
               { id: "total_tokens", label: "Tokens" }
             ].map(
               (m) => React.createElement(
@@ -13453,10 +13859,17 @@ function createUsageTabComponent(ctx) {
         title: `Falha ao carregar tendência (${trendErrorTag})`,
         description: ((_e = snapshotState == null ? void 0 : snapshotState.error) == null ? void 0 : _e.message) || "A API não respondeu para o período selecionado.",
         hostUI
-      }) : areaPoints.length > 0 ? renderAreaChart(React, {
+      }) : areaPoints.length > 0 ? React.createElement(SharedTrendAreaChart, {
         points: areaPoints,
+        width: 680,
+        height: 160,
         tone: trendMetric === "actual_cost" ? "accent" : trendMetric === "requests" ? "info" : "ok",
-        formatValue: formatTrendVal,
+        accentColor: trendMetric === "actual_cost" ? "var(--affordance-accent-prominent, var(--nm-primary, AccentColor))" : void 0,
+        panelBgColor: "var(--nm-card-bg, var(--bg-panel, Canvas))",
+        gridColor: "var(--nm-border, var(--border-primary))",
+        mutedColor: "var(--nm-muted, var(--text-tertiary))",
+        borderStrongColor: "var(--nm-border-strong, var(--border-prominent))",
+        surfaceInsetColor: "var(--nm-surface-inset, var(--surface-inset, Canvas))",
         ariaLabel: "Gráfico de tendência de uso"
       }) : renderEmptyState(React, {
         title: "Sem série temporal no período",
@@ -13469,18 +13882,9 @@ function createUsageTabComponent(ctx) {
       { className: "ui-card-pad", "data-section": "usage-models" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px"
-          }
-        },
-        React.createElement("strong", { style: { fontSize: "13px" } }, "Ranking de modelos"),
-        renderDataAge(React, {
+        { className: "ut-section-head" },
+        React.createElement("h4", { className: "ut-section-title" }, "Ranking de modelos"),
+        renderUsageMeta(React, {
           source: "snapshot-v2",
           updatedAt: (snapshotState == null ? void 0 : snapshotState.fetched_at) || null,
           state: mapResourceStateToDataAge(snapshotState),
@@ -13504,7 +13908,7 @@ function createUsageTabComponent(ctx) {
             id: m.model,
             label: m.model,
             value: m.actual_cost > 0 ? m.actual_cost : m.requests,
-            valueLabel: `${formatUsageCostUsd(m.actual_cost)} · ${formatUsageNumber(m.requests)} reqs`,
+            valueLabel: `${formatUsageCostUsd(m.actual_cost)} (${formatUsageNumber(m.requests)} requisições)`,
             tone: "accent"
           })),
           ariaLabel: "Ranking de modelos por custo cobrado"
@@ -13516,7 +13920,7 @@ function createUsageTabComponent(ctx) {
             (m) => renderMetricChip(React, {
               kind: "cost",
               label: m.model,
-              value: `${formatUsageTokens(m.total_tokens)} tok`,
+              value: `${formatUsageTokens(m.total_tokens)} tokens`,
               tone: "info"
             })
           )
@@ -13542,10 +13946,10 @@ function createUsageTabComponent(ctx) {
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Chaves de API"),
+          React.createElement("h4", { className: "ut-section-title" }, "Chaves de API"),
           keysErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, keysErrorTag) : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "api-keys-usage",
           updatedAt: (bundle == null ? void 0 : bundle.apiKeysUsage.fetched_at) || (bundle == null ? void 0 : bundle.apiKeys.fetched_at) || null,
           state: keysErrorTag ? "error" : mapResourceStateToDataAge(bundle == null ? void 0 : bundle.apiKeys),
@@ -13603,7 +14007,7 @@ function createUsageTabComponent(ctx) {
                   React.createElement("div", { style: { fontWeight: 600 } }, row.name),
                   row.group_name ? React.createElement(
                     "div",
-                    { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                    { style: { fontSize: "11.5px", color: "var(--nm-muted)" } },
                     row.group_name
                   ) : null
                 ),
@@ -13616,9 +14020,9 @@ function createUsageTabComponent(ctx) {
                     row.status
                   )
                 ),
-                React.createElement("td", { className: "nm-mono nm-num" }, formatUsageCostUsd(row.today_cost)),
-                React.createElement("td", { className: "nm-mono nm-num" }, formatUsageCostUsd(row.total_cost)),
-                React.createElement("td", { className: "nm-mono nm-num" }, quotaLabel),
+                React.createElement("td", { className: "nm-num" }, formatUsageCostUsd(row.today_cost)),
+                React.createElement("td", { className: "nm-num" }, formatUsageCostUsd(row.total_cost)),
+                React.createElement("td", { className: "nm-num" }, quotaLabel),
                 React.createElement("td", { className: "nm-num" }, formatUsageDateTimeShort(row.last_used_at))
               );
             })
@@ -13632,23 +14036,14 @@ function createUsageTabComponent(ctx) {
       { className: "ui-card-pad", "data-section": "usage-errors" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px"
-          }
-        },
+        { className: "ut-section-head" },
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Erros por status HTTP"),
+          React.createElement("h4", { className: "ut-section-title" }, "Erros por status HTTP"),
           errorsErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, errorsErrorTag) : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "/usage/errors",
           updatedAt: (bundle == null ? void 0 : bundle.errors.fetched_at) || null,
           state: mapResourceStateToDataAge(bundle == null ? void 0 : bundle.errors),
@@ -13668,7 +14063,7 @@ function createUsageTabComponent(ctx) {
         "div",
         { style: { display: "flex", flexDirection: "column", gap: "8px" } },
         ...errorGroups.map((grp) => {
-          const catSummary = Object.entries(grp.categories).sort((a, b) => b[1] - a[1]).map(([cat, count]) => `${cat} (${count})`).join(" · ");
+          const catSummary = Object.entries(grp.categories).sort((a, b) => b[1] - a[1]).map(([cat, count]) => `${cat} (${count})`).join(", ");
           return React.createElement(
             "div",
             {
@@ -13697,7 +14092,7 @@ function createUsageTabComponent(ctx) {
                 "span",
                 {
                   style: {
-                    fontSize: "11px",
+                    fontSize: "11.5px",
                     color: "var(--nm-muted)",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
@@ -13724,24 +14119,15 @@ function createUsageTabComponent(ctx) {
       { className: "ui-card-pad", "data-section": "usage-by-agent" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px"
-          }
-        },
+        { className: "ut-section-head" },
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Por agente"),
-          React.createElement("span", { className: "nm-pill" }, `${SESSION_ID_PREFIX}<slug>`),
+          React.createElement("h4", { className: "ut-section-title" }, "Por agente"),
+          React.createElement("span", { className: "nm-pill nm-mono" }, `${SESSION_ID_PREFIX}<slug>`),
           logsErrorTag ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, logsErrorTag) : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "/usage",
           updatedAt: (bundle == null ? void 0 : bundle.logs.fetched_at) || null,
           state: mapResourceStateToDataAge(bundle == null ? void 0 : bundle.logs),
@@ -13767,7 +14153,7 @@ function createUsageTabComponent(ctx) {
               id: ag.agent,
               label: ag.agent,
               value: ag.actual_cost > 0 ? ag.actual_cost : ag.requests,
-              valueLabel: `${formatUsageCostUsd(ag.actual_cost)} · ${formatUsageNumber(ag.requests)} reqs`,
+              valueLabel: `${formatUsageCostUsd(ag.actual_cost)} (${formatUsageNumber(ag.requests)} requisições)`,
               tone: isAttributed ? "accent" : "info"
             };
           }),
@@ -13781,7 +14167,7 @@ function createUsageTabComponent(ctx) {
             return renderMetricChip(React, {
               kind: "cost",
               label: ag.agent,
-              value: `${formatUsageTokens(ag.tokens.total)} tok · p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
+              value: `${formatUsageTokens(ag.tokens.total)} tokens, p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
               tone: isAttributed ? "ok" : "neutral"
             });
           })
@@ -13795,12 +14181,12 @@ function createUsageTabComponent(ctx) {
         "data-usage-tab": "true",
         "data-usage-period": period
       },
+      React.createElement("style", { "data-usage-tab-css": "true" }, USAGE_TAB_CSS),
       headerBar,
       kpiSection,
       trendCard,
-      modelsCard,
+      React.createElement("div", { className: "ut-grid2" }, modelsCard, errorsCard),
       apiKeysCard,
-      errorsCard,
       byAgentCard
     );
   };
@@ -18313,6 +18699,7 @@ export {
   createOverviewTabComponent,
   createQualityTabComponent,
   createRoutingTabComponent,
+  createTrendAreaChartComponent,
   createUsageTabComponent,
   deriveGatewayHealth,
   deriveProviderIdForGroup,
@@ -18355,6 +18742,7 @@ export {
   formatUsageDurationMs,
   formatUsageErrorTag,
   formatUsageNumber,
+  formatUsagePeriodLabelPtBr,
   formatUsageTokens,
   formatUsdPtBr,
   getActiveAccountGroups,
@@ -18382,6 +18770,7 @@ export {
   mapResourceStateToDataAge,
   mergeApiKeysWithUsage,
   mergeModelsWithQualityBench,
+  nextTrendGradientId,
   normalizePlatformKey,
   normalizeTrendPoints,
   parseVipLadderInput,

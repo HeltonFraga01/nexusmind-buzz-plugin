@@ -7,6 +7,7 @@
 import type { Context } from "@buzz/author";
 import { resolveHostUI, type HostUIRegistry } from "../ui/host-ui";
 import { formatRelativeAge, toEpochMs } from "../ui/DataAge";
+import { createTrendAreaChartComponent } from "../ui/TrendAreaChart";
 import { UNATTRIBUTED_AGENT } from "../services/usage-by-agent";
 import {
   formatBlockErrorMessage,
@@ -41,7 +42,7 @@ export const OVERVIEW_SEMANTIC_COLORS = Object.freeze({
 });
 
 export const OVERVIEW_TAB_CSS = `
-[data-overview-tab="true"] {
+[data-overview-tab] {
   --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.dark.ok});
   --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.dark.warn});
   --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.dark.err});
@@ -68,25 +69,25 @@ export const OVERVIEW_TAB_CSS = `
 }
 
 @media (prefers-color-scheme: light) {
-  [data-overview-tab="true"]:not([data-theme="dark"]) {
+  [data-overview-tab]:not([data-theme="dark"]) {
     --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.light.ok});
     --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.light.warn});
     --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.light.err});
   }
 }
 
-[data-theme="light"] [data-overview-tab="true"],
-[data-overview-tab="true"][data-theme="light"] {
+[data-theme="light"] [data-overview-tab],
+[data-overview-tab][data-theme="light"] {
   --ov-ok: var(--green-11, ${OVERVIEW_SEMANTIC_COLORS.light.ok});
   --ov-warn: var(--amber-11, ${OVERVIEW_SEMANTIC_COLORS.light.warn});
   --ov-err: var(--red-11, ${OVERVIEW_SEMANTIC_COLORS.light.err});
 }
 
-[data-overview-tab="true"] * {
+[data-overview-tab] * {
   box-sizing: border-box;
 }
 
-[data-overview-tab="true"] button {
+[data-overview-tab] button {
   font-family: inherit;
 }
 
@@ -489,23 +490,44 @@ export const OVERVIEW_TAB_CSS = `
 }
 
 /* ── Gasto por agente ─────────────────────────────────────────────────────── */
+.ov-root {
+  padding-bottom: 36px;
+  overflow: visible;
+}
+
+.ov-card {
+  overflow: visible;
+}
+
+.ov-meta-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .ov-empty-agents {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
   padding: 14px 16px;
   border-radius: 12px;
   background: var(--ov-surface-inset);
-  border: 1px dashed var(--ov-border-strong);
 }
 
 .ov-empty-agents p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.5;
   color: var(--ov-fg-sec);
-  max-width: 68ch;
+  max-width: 62ch;
+}
+
+.ov-empty-agents p strong {
+  color: var(--ov-fg);
+  font-weight: 600;
 }
 
 .ov-empty-agents-cta {
@@ -640,29 +662,28 @@ export function createOverviewTabComponent(ctx: Context) {
     const tone = status === "live" ? "ok" : status === "stale" ? "warn" : status === "error" ? "err" : "neutral";
     const stateText =
       status === "live"
-        ? "ao vivo"
+        ? "Ao vivo"
         : status === "stale"
-        ? "cache"
+        ? "Em cache"
         : status === "error"
-        ? "erro"
-        : "sem leitura";
+        ? "Erro"
+        : "Sem leitura";
 
     return h(
       "span",
-      { className: "ov-meta-line", "data-block-status": status },
-      h("span", { className: "ov-dot", "data-tone": tone, "aria-hidden": "true" }),
-      h("span", null, stateText),
-      h("span", { "aria-hidden": "true" }, "·"),
-      h("span", null, props.sourceLabel),
+      { className: "ov-meta-line", "data-block-status": status, title: props.sourceLabel },
+      h(
+        "span",
+        { className: "ov-meta-status" },
+        h("span", { className: "ov-dot", "data-tone": tone, "aria-hidden": "true" }),
+        h("span", null, stateText)
+      ),
       props.block?.fetched_at &&
-        h(
-          React.Fragment,
-          null,
-          h("span", { "aria-hidden": "true" }, "·"),
-          h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
-        )
+        h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
     );
   }
+
+  const SharedTrendAreaChart = createTrendAreaChartComponent(React);
 
   function SpendAreaChart(props: {
     points: OverviewTrendPoint[];
@@ -670,265 +691,42 @@ export function createOverviewTabComponent(ctx: Context) {
     range: OverviewChartRange;
     avgValue: number | null;
   }) {
-    const [hoveredIdx, setHoveredIdx] = React.useState<number | null>(null);
     const visiblePoints = React.useMemo(() => {
       if (props.points.length <= props.range) return props.points;
       return props.points.slice(-props.range);
     }, [props.points, props.range]);
 
-    if (visiblePoints.length === 0) {
-      return h(
-        "div",
-        {
-          style: {
-            padding: "20px 12px",
-            textAlign: "center",
-            fontSize: "12.5px",
-            color: "var(--ov-fg-ter)",
-            background: "var(--ov-surface-inset)",
-            borderRadius: "10px",
-          },
-        },
-        "Sem pontos de uso registrados neste período."
-      );
-    }
+    const mappedPoints = visiblePoints.map((pt) => ({
+      id: pt.date,
+      label: pt.labelShort,
+      value: getMetricValue(pt, props.metric),
+      isPartialToday: pt.isPartialToday,
+      tooltipTitle: pt.isPartialToday ? `${pt.labelShort} (hoje, parcial)` : pt.labelShort,
+      tooltipValue: formatMetricValue(getMetricValue(pt, props.metric), props.metric),
+      tooltipSub: `${formatCompactTokensPtBr(pt.tokens)} tokens, ${formatIntegerPtBr(pt.requests)} requisições`,
+    }));
 
-    const width = 680;
-    const height = 160;
-    const padTop = 16;
-    const padBottom = 18;
-    const padLeft = 4;
-    const padRight = 4;
-    const innerW = width - padLeft - padRight;
-    const innerH = height - padTop - padBottom;
-
-    const values = visiblePoints.map((p) => getMetricValue(p, props.metric));
-    const maxVal = Math.max(
-      ...values,
-      props.avgValue !== null && Number.isFinite(props.avgValue) ? props.avgValue : 0,
-      0.01
-    );
-
-    const coords = visiblePoints.map((pt, idx) => {
-      const x =
-        visiblePoints.length === 1
-          ? padLeft + innerW / 2
-          : padLeft + (idx / (visiblePoints.length - 1)) * innerW;
-      const val = getMetricValue(pt, props.metric);
-      const y = padTop + innerH - (val / maxVal) * innerH;
-      return { x, y, pt, val };
-    });
-
-    const lastPt = coords[coords.length - 1];
-    const hasPartialTail = Boolean(lastPt?.pt.isPartialToday && coords.length >= 2);
-    const solidCoords = hasPartialTail ? coords.slice(0, -1) : coords;
-    const tailFrom = hasPartialTail ? coords[coords.length - 2] : null;
-    const tailTo = hasPartialTail ? lastPt : null;
-
-    const solidLinePath = solidCoords
-      .map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
-      .join(" ");
-
-    const areaCoords = solidCoords.length > 0 ? solidCoords : coords;
-    const baseY = (padTop + innerH).toFixed(1);
-    const areaPath =
-      areaCoords.length >= 2
-        ? `${areaCoords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")} L${areaCoords[areaCoords.length - 1].x.toFixed(1)},${baseY} L${areaCoords[0].x.toFixed(1)},${baseY} Z`
-        : "";
-
-    const avgY =
+    const avgLabel =
       props.avgValue !== null && Number.isFinite(props.avgValue) && props.avgValue > 0
-        ? padTop + innerH - (props.avgValue / maxVal) * innerH
-        : null;
+        ? `média 7d ${formatMetricValue(props.avgValue, props.metric)}`
+        : undefined;
 
-    const activeCoord =
-      hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
-
-    const firstLabel = visiblePoints[0]?.labelShort || "";
-    const midLabel =
-      visiblePoints.length >= 3
-        ? visiblePoints[Math.floor(visiblePoints.length / 2)]?.labelShort || ""
-        : "";
-    const lastLabel = lastPt?.pt.isPartialToday
-      ? "hoje, parcial"
-      : lastPt?.pt.labelShort || "";
-
-    const hitW = visiblePoints.length > 1 ? innerW / (visiblePoints.length - 1) : innerW;
-
-    return h(
-      "div",
-      {
-        className: "ov-chart-wrap",
-        "data-overview-chart": "true",
-        onMouseLeave: () => setHoveredIdx(null),
-      },
-      activeCoord &&
-        h(
-          "div",
-          { className: "ov-chart-tooltip", "data-chart-tooltip": "true" },
-          h(
-            "div",
-            { style: { fontWeight: 600 } },
-            activeCoord.pt.isPartialToday
-              ? `${activeCoord.pt.labelShort} (hoje, parcial)`
-              : activeCoord.pt.labelShort
-          ),
-          h("div", null, formatCurrencyPtBr(activeCoord.pt.cost)),
-          h(
-            "div",
-            { style: { color: "var(--ov-fg-ter)", fontSize: "11px" } },
-            `${formatCompactTokensPtBr(activeCoord.pt.tokens)} tokens · ${formatIntegerPtBr(activeCoord.pt.requests)} reqs`
-          )
-        ),
-      h(
-        "svg",
-        {
-          className: "ov-chart-svg",
-          viewBox: `0 0 ${width} ${height}`,
-          role: "img",
-          "aria-label": `Curva de ${props.metric} dos últimos ${props.range} dias`,
-        },
-        h(
-          "defs",
-          null,
-          h(
-            "linearGradient",
-            { id: "ov-area-grad", x1: "0", y1: "0", x2: "0", y2: "1" },
-            h("stop", { offset: "0%", stopColor: "var(--ov-accent)", stopOpacity: "0.24" }),
-            h("stop", { offset: "100%", stopColor: "var(--ov-accent)", stopOpacity: "0.02" })
-          )
-        ),
-        // Linha de base
-        h("line", {
-          x1: padLeft,
-          y1: padTop + innerH,
-          x2: width - padRight,
-          y2: padTop + innerH,
-          stroke: "var(--ov-border)",
-          strokeWidth: "1",
-        }),
-        // Área preenchida (dias completos)
-        areaPath &&
-          h("path", {
-            d: areaPath,
-            fill: "url(#ov-area-grad)",
-          }),
-        // Linha média 7d tracejada
-        avgY !== null &&
-          h(
-            "g",
-            { "data-avg-line": "true" },
-            h("line", {
-              x1: padLeft,
-              y1: avgY.toFixed(1),
-              x2: width - padRight,
-              y2: avgY.toFixed(1),
-              stroke: "var(--ov-fg-ter)",
-              strokeWidth: "1",
-              strokeDasharray: "4 4",
-              opacity: "0.75",
-            }),
-            h(
-              "text",
-              {
-                x: width - padRight - 2,
-                y: Math.max(11, avgY - 4).toFixed(1),
-                textAnchor: "end",
-                fontSize: "10.5",
-                fill: "var(--ov-fg-ter)",
-              },
-              `média 7d · ${formatMetricValue(props.avgValue, props.metric)}`
-            )
-          ),
-        // Curva sólida (dias completos)
-        solidLinePath &&
-          h("path", {
-            d: solidLinePath,
-            fill: "none",
-            stroke: "var(--ov-accent)",
-            strokeWidth: "2",
-            strokeLinecap: "round",
-            strokeLinejoin: "round",
-          }),
-        // Segmento tracejado para "hoje, parcial"
-        tailFrom &&
-          tailTo &&
-          h(
-            "g",
-            { "data-partial-today-segment": "true" },
-            h("line", {
-              x1: tailFrom.x.toFixed(1),
-              y1: tailFrom.y.toFixed(1),
-              x2: tailTo.x.toFixed(1),
-              y2: tailTo.y.toFixed(1),
-              stroke: "var(--ov-accent)",
-              strokeWidth: "2",
-              strokeDasharray: "4 4",
-              strokeLinecap: "round",
-            }),
-            h("circle", {
-              cx: tailTo.x.toFixed(1),
-              cy: tailTo.y.toFixed(1),
-              r: "4",
-              fill: "var(--ov-bg-panel)",
-              stroke: "var(--ov-accent)",
-              strokeWidth: "2",
-            })
-          ),
-        // Ponto destacado no hover
-        activeCoord &&
-          h(
-            "g",
-            null,
-            h("line", {
-              x1: activeCoord.x.toFixed(1),
-              y1: padTop,
-              x2: activeCoord.x.toFixed(1),
-              y2: padTop + innerH,
-              stroke: "var(--ov-border-strong)",
-              strokeWidth: "1",
-              strokeDasharray: "2 2",
-            }),
-            h("circle", {
-              cx: activeCoord.x.toFixed(1),
-              cy: activeCoord.y.toFixed(1),
-              r: "4.5",
-              fill: "var(--ov-accent)",
-              stroke: "var(--ov-bg-panel)",
-              strokeWidth: "2",
-            })
-          ),
-        // Colunas interativas de hover por dia
-        coords.map((c, idx) =>
-          h("rect", {
-            key: c.pt.date,
-            x: Math.max(0, c.x - hitW / 2).toFixed(1),
-            y: 0,
-            width: Math.max(10, hitW).toFixed(1),
-            height,
-            fill: "transparent",
-            style: { cursor: "crosshair" },
-            onMouseEnter: () => setHoveredIdx(idx),
-            onFocus: () => setHoveredIdx(idx),
-          })
-        )
-      ),
-      h(
-        "div",
-        { className: "ov-chart-axis" },
-        h("span", null, firstLabel),
-        midLabel && h("span", null, midLabel),
-        h(
-          "span",
-          {
-            style: lastPt?.pt.isPartialToday
-              ? { color: "var(--ov-fg-sec)", fontWeight: 500 }
-              : undefined,
-          },
-          lastLabel
-        )
-      )
-    );
+    return h(SharedTrendAreaChart, {
+      points: mappedPoints,
+      width: 680,
+      height: 160,
+      accentColor: "var(--ov-accent)",
+      panelBgColor: "var(--ov-bg-panel)",
+      gridColor: "var(--ov-border)",
+      mutedColor: "var(--ov-fg-ter)",
+      borderStrongColor: "var(--ov-border-strong)",
+      surfaceInsetColor: "var(--ov-surface-inset)",
+      avgValue: props.avgValue,
+      avgLabel,
+      ariaLabel: `Curva de ${props.metric} dos últimos ${props.range} dias`,
+      emptyLabel: "Sem pontos de uso registrados neste período.",
+      wrapperAttr: { "data-overview-chart": "true" },
+    });
   }
 
   return function OverviewTab(props: OverviewTabProps) {
@@ -1146,42 +944,48 @@ export function createOverviewTabComponent(ctx: Context) {
               { className: "ov-today-cell" },
               h("span", { className: "ov-today-label" }, "Gasto até agora"),
               h("span", { className: "ov-today-val" }, formatCurrencyPtBr(todayData?.costUsd ?? null)),
-              h(
-                "span",
-                {
-                  className: "ov-today-delta",
-                  "data-tone": todayData?.costDelta.tone ?? "neutral",
-                },
-                todayData?.costDelta.label ?? "sem média 7d"
-              )
+              todayData?.costDelta.label
+                ? h(
+                    "span",
+                    {
+                      className: "ov-today-delta",
+                      "data-tone": todayData.costDelta.tone,
+                    },
+                    todayData.costDelta.label
+                  )
+                : null
             ),
             h(
               "div",
               { className: "ov-today-cell" },
               h("span", { className: "ov-today-label" }, "Tokens"),
               h("span", { className: "ov-today-val" }, formatCompactTokensPtBr(todayData?.tokens ?? null)),
-              h(
-                "span",
-                {
-                  className: "ov-today-delta",
-                  "data-tone": todayData?.tokensDelta.tone ?? "neutral",
-                },
-                todayData?.tokensDelta.label ?? "sem média 7d"
-              )
+              todayData?.tokensDelta.label
+                ? h(
+                    "span",
+                    {
+                      className: "ov-today-delta",
+                      "data-tone": todayData.tokensDelta.tone,
+                    },
+                    todayData.tokensDelta.label
+                  )
+                : null
             ),
             h(
               "div",
               { className: "ov-today-cell" },
               h("span", { className: "ov-today-label" }, "Requisições"),
               h("span", { className: "ov-today-val" }, formatIntegerPtBr(todayData?.requests ?? null)),
-              h(
-                "span",
-                {
-                  className: "ov-today-delta",
-                  "data-tone": todayData?.requestsDelta.tone ?? "neutral",
-                },
-                todayData?.requestsDelta.label ?? "sem média 7d"
-              )
+              todayData?.requestsDelta.label
+                ? h(
+                    "span",
+                    {
+                      className: "ov-today-delta",
+                      "data-tone": todayData.requestsDelta.tone,
+                    },
+                    todayData.requestsDelta.label
+                  )
+                : null
             ),
             h(
               "div",
@@ -1385,7 +1189,7 @@ export function createOverviewTabComponent(ctx: Context) {
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "2px" } },
           h("h2", { className: "ov-section-title" }, "Gasto por agente"),
-          h("span", { className: "ov-hint" }, "Últimos 30 dias · via session_id")
+          h("span", { className: "ov-hint" }, "Quem do Buzz está consumindo o saldo")
         ),
         h(BlockMeta, { block: agentsBlock, sourceLabel: "usage", nowMs })
       ),
@@ -1404,7 +1208,8 @@ export function createOverviewTabComponent(ctx: Context) {
             h(
               "p",
               null,
-              "Os agentes ainda não se identificam ao roteador. Ative a identificação para ver o gasto de cada agente aqui e nos KPIs do OrgFy. A sincronização grava uma chave local por agente; nada muda na sua conta do NexusMind."
+              h("strong", null, "Os agentes ainda não se identificam ao roteador. "),
+              "Ative a identificação para ver o gasto de cada agente aqui e nos KPIs do OrgFy. A sincronização grava uma chave local por agente; nada muda na sua conta do NexusMind."
             ),
             h(
               "div",
@@ -1444,7 +1249,7 @@ export function createOverviewTabComponent(ctx: Context) {
                     h(
                       "span",
                       { className: "ov-bar-sub" },
-                      `${formatIntegerPtBr(ag.requests)} reqs · ${formatCompactTokensPtBr(ag.tokens.total)}`
+                      `${formatIntegerPtBr(ag.requests)} ${ag.requests === 1 ? "requisição" : "requisições"}`
                     )
                   )
                 ),
@@ -1463,7 +1268,7 @@ export function createOverviewTabComponent(ctx: Context) {
 
     return h(
       "div",
-      { "data-overview-tab": "true" },
+      { className: "ov-root", "data-overview-tab": "true" },
       h("style", { "data-overview-tab-css": "true" }, OVERVIEW_TAB_CSS),
       heroSection,
       todaySection,
