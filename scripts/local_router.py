@@ -19,10 +19,12 @@ aliases virtuais de Tier para Goose e Pi (`tier/vip-iris`, `tier/diretoria`, `ti
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
 import queue
+import re
 import signal
 import ssl
 import subprocess
@@ -42,6 +44,211 @@ DEFAULT_PORT = 4199
 UPSTREAM_BASE = "https://api.nexusmind.digital"
 LAUNCHAGENT_LABEL = "com.cortexx.nexusmind.local-router"
 MAX_TELEMETRY_BYTES = 10 * 1024 * 1024  # 10 MB
+
+# T147 — Atribuição de custo por agente via header session_id do Sub2API
+SESSION_ID_PREFIX = "buzz-agent:"
+MAX_SESSION_ID_LENGTH = 255  # Alinhado a maxPersistedSessionIDLength (sub2api service/session_id.go:13)
+MAX_AGENT_SLUG_LENGTH = 64
+AGENT_HEADER_NAMES = (
+    "x-buzz-agent",
+    "x-agent-id",
+    "x-agent-slug",
+    "x-orgfy-agent",
+)
+# Mesma ordem de precedência de clientSessionIDHeaders + Grok no Sub2API (session_id.go:18-51)
+CLIENT_SESSION_ID_HEADERS = (
+    "session-id",
+    "session_id",
+    "conversation_id",
+    "x-session-affinity",
+    "x-session-id",
+    "x-opencode-session",
+    "x-conversation-id",
+    "x-claude-code-session-id",
+    "x-grok-conv-id",
+)
+_AGENT_PATH_RE = re.compile(r"^/(?:agents|agent)/([^/]+)(/.*)$", re.IGNORECASE)
+_SLUG_INVALID_RE = re.compile(r"[^a-z0-9._-]+")
+_SLUG_MULTI_DASH_RE = re.compile(r"-{2,}")
+
+
+def sanitize_agent_slug(raw: Any, max_len: int = MAX_AGENT_SLUG_LENGTH) -> str:
+    """Normaliza identificador de agente para slug seguro [a-z0-9._-] em minúsculas."""
+    if raw is None:
+        return ""
+    s = str(raw).strip().lower()
+    if not s:
+        return ""
+    # Remove caracteres de controle
+    s = "".join(ch for ch in s if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    s = s.replace(" ", "-").replace("/", "-").replace(":", "-")
+    s = _SLUG_INVALID_RE.sub("-", s)
+    s = _SLUG_MULTI_DASH_RE.sub("-", s).strip("-._")
+    if max_len > 0 and len(s) > max_len:
+        s = s[:max_len].rstrip("-._")
+    return s
+
+
+def sanitize_session_id_value(raw: Any) -> str:
+    """Remove caracteres de controle e espaços nas pontas para compatibilidade com Sub2API sanitizeSessionID."""
+    if raw is None:
+        return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    s = "".join(ch for ch in s if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    return s.strip()
+
+
+def extract_agent_path(path: str) -> tuple[str, str]:
+    """Extrai slug de rota prefixada /agents/<slug>/v1/... ou /agent/<slug>/v1/..."""
+    clean = (path or "").split("?", 1)[0]
+    m = _AGENT_PATH_RE.match(clean)
+    if not m:
+        return clean, ""
+    raw_slug, rest = m.group(1), m.group(2)
+    return rest, raw_slug
+
+
+def _lookup_header_ci(headers: Any, name: str) -> str:
+    if headers is None:
+        return ""
+    # http.client.HTTPMessage já é case-insensitive; dict comum pode não ser
+    if hasattr(headers, "get") and not isinstance(headers, dict):
+        val = headers.get(name)
+        return str(val).strip() if val is not None else ""
+    target = name.lower()
+    for k, v in dict(headers).items():
+        if str(k).lower() == target and v is not None:
+            return str(v).strip()
+    return ""
+
+
+def extract_agent_from_auth_header(headers: Any) -> str:
+    """Extrai slug de chave no formato local-router-key:<slug>, buzz-agent:<slug> ou agent:<slug>."""
+    candidates: list[str] = []
+    auth = _lookup_header_ci(headers, "authorization")
+    if auth:
+        if auth.lower().startswith("bearer "):
+            candidates.append(auth[7:].strip())
+        else:
+            candidates.append(auth)
+    xkey = _lookup_header_ci(headers, "x-api-key")
+    if xkey:
+        candidates.append(xkey)
+    for tok in candidates:
+        low = tok.lower()
+        for prefix in ("local-router-key:", "buzz-agent:", "agent:"):
+            if low.startswith(prefix):
+                rest = tok[len(prefix):].strip()
+                if rest:
+                    return rest
+    return ""
+
+
+def extract_client_session_id(headers: Any) -> str:
+    """Lê o primeiro header de sessão enviado pelo cliente na mesma ordem de prioridade do Sub2API."""
+    for hname in CLIENT_SESSION_ID_HEADERS:
+        val = sanitize_session_id_value(_lookup_header_ci(headers, hname))
+        if val:
+            return val
+    return ""
+
+
+def extract_agent_slug(
+    headers: Any,
+    path: str,
+    req_json: dict[str, Any] | None,
+    requested_model: str = "",
+) -> tuple[str, str]:
+    """Identifica o agente Buzz por ordem de confiabilidade: header > path > api_key > payload > tier VIP exclusivo."""
+    # 1. Headers explícitos de agente
+    for hname in AGENT_HEADER_NAMES:
+        raw = _lookup_header_ci(headers, hname)
+        slug = sanitize_agent_slug(raw)
+        if slug:
+            return slug, f"header:{hname}"
+
+    # 2. Prefixo de path dedicado (/agents/<slug>/v1/... ou /agent/<slug>/v1/...)
+    _, path_raw = extract_agent_path(path)
+    slug = sanitize_agent_slug(path_raw)
+    if slug:
+        return slug, "path"
+
+    # 3. Sufixo na API key (local-router-key:<slug>)
+    auth_raw = extract_agent_from_auth_header(headers)
+    slug = sanitize_agent_slug(auth_raw)
+    if slug:
+        return slug, "api_key"
+
+    # 4. Campos explícitos no payload JSON (metadata.agent_id / metadata.agent_slug / metadata.agent / user)
+    if isinstance(req_json, dict):
+        meta = req_json.get("metadata")
+        if isinstance(meta, dict):
+            for mk in ("agent_id", "agent_slug", "agent", "buzz_agent"):
+                slug = sanitize_agent_slug(meta.get(mk))
+                if slug:
+                    return slug, f"payload:metadata.{mk}"
+        user_field = str(req_json.get("user") or "").strip()
+        if user_field:
+            low_u = user_field.lower()
+            for upref in ("buzz-agent:", "agent:"):
+                if low_u.startswith(upref):
+                    slug = sanitize_agent_slug(user_field[len(upref):])
+                    if slug:
+                        return slug, "payload:user"
+
+    # 5. Tier VIP exclusivo (tier/vip-iris pertence exclusivamente à OrgFy Iris)
+    req_low = (requested_model or "").strip().lower()
+    if req_low in ("tier/vip-iris", "group/vip-iris"):
+        return "vip-iris", "tier_vip"
+
+    return "", ""
+
+
+def build_attributed_session_id(
+    agent_slug: str,
+    client_session_id: str = "",
+    max_len: int = MAX_SESSION_ID_LENGTH,
+) -> str:
+    """Constrói session_id sanitizado <= max_len preservando isolamento por conversa quando o cliente já envia sessão.
+
+    - Sem agent_slug: preserva client_session_id sanitizado (até max_len), sem inventar agente.
+    - Com agent_slug e sem client_session_id: retorna `buzz-agent:<slug>`.
+    - Com agent_slug e client_session_id: prefixa `buzz-agent:<slug>:<client_session>` (evitando duplicação se já
+      começar com `buzz-agent:`). Se ultrapassar max_len, preserva `buzz-agent:<slug>:` + trecho + hash curto
+      SHA-256 (8 hex) para manter unicidade de sticky routing / prompt cache dentro do limite de 255 chars.
+    """
+    limit = max(16, int(max_len))
+    slug = sanitize_agent_slug(agent_slug)
+    client_clean = sanitize_session_id_value(client_session_id)
+
+    if not slug:
+        return client_clean[:limit]
+
+    if client_clean.lower().startswith(SESSION_ID_PREFIX):
+        # Já atribuído pelo cliente: apenas sanitiza e garante <= max_len
+        if len(client_clean) <= limit:
+            return client_clean
+        digest = hashlib.sha256(client_clean.encode("utf-8")).hexdigest()[:8]
+        return f"{client_clean[: limit - 9]}-{digest}"
+
+    base = f"{SESSION_ID_PREFIX}{slug}"
+    if not client_clean:
+        return base[:limit]
+
+    combined = f"{base}:{client_clean}"
+    if len(combined) <= limit:
+        return combined
+
+    # Trunca preservando o prefixo buzz-agent:<slug>: e unicidade via hash curto
+    prefix = f"{base}:"
+    digest = hashlib.sha256(client_clean.encode("utf-8")).hexdigest()[:8]
+    avail = limit - len(prefix) - 9  # '-' + 8 hex chars
+    if avail > 0:
+        return f"{prefix}{client_clean[:avail]}-{digest}"
+    # Fallback extremo se limit for muito pequeno
+    return f"{prefix}{digest}"[:limit]
 
 CANONICAL_GROUP_KEYS: dict[str, str] = {
     "nexusmind_openai": "",
@@ -303,6 +510,16 @@ class RouterState:
                 return self._cp_cache
         except Exception:
             return self._cp_cache
+
+    def is_session_header_attribution_enabled(self) -> bool:
+        """Retorna True se attribution.session_header estiver ligado no model-control-plane.json (padrão: True)."""
+        cp = self.get_control_plane()
+        if not isinstance(cp, dict):
+            return True
+        attr = cp.get("attribution")
+        if isinstance(attr, dict) and "session_header" in attr and attr["session_header"] is not None:
+            return bool(attr["session_header"])
+        return True
 
     def get_routing_policy(self) -> dict[str, Any]:
         if not self.routing_policy_path.exists():
@@ -1274,7 +1491,10 @@ def make_handler(state: RouterState):
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Local-Router-Token")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Authorization, Content-Type, X-Local-Router-Token, X-Buzz-Agent, X-Agent-Id, X-Agent-Slug, X-OrgFy-Agent, session_id, X-Session-Id",
+            )
             self.end_headers()
 
         def do_GET(self) -> None:
@@ -1296,6 +1516,9 @@ def make_handler(state: RouterState):
                         "pid": os.getpid(),
                         "uptime_sec": round(time.time() - state.started_at, 1),
                         "stats": state.stats,
+                        "attribution": {
+                            "session_header": state.is_session_header_attribution_enabled(),
+                        },
                         "open_circuits": state.get_open_circuits(),
                         "open_provider_circuits": state.get_open_provider_circuits(),
                         "quarantined_models": state.get_quarantined_models(),
@@ -1341,14 +1564,15 @@ def make_handler(state: RouterState):
             self._send_json(404, {"error": {"message": f"Not found: {path}"}})
 
         def do_POST(self) -> None:
-            path = self.path.split("?", 1)[0]
+            raw_path = self.path.split("?", 1)[0]
+            path, _ = extract_agent_path(raw_path)
             if path in ("/circuits/reset", "/v1/circuits/reset"):
                 cleared = state.reset_all_circuits()
                 self._send_json(200, {"ok": True, **cleared})
                 return
 
             if path not in ("/v1/chat/completions", "/chat/completions", "/v1/messages", "/messages"):
-                self._send_json(404, {"error": {"message": f"Unsupported endpoint: {path}"}})
+                self._send_json(404, {"error": {"message": f"Unsupported endpoint: {raw_path}"}})
                 return
 
             content_len = int(self.headers.get("Content-Length") or 0)
@@ -1363,6 +1587,14 @@ def make_handler(state: RouterState):
             req_low = requested_model.strip().lower()
             is_vip_iris = req_low in ("tier/vip-iris", "group/vip-iris", "gpt-6.1-terra")
             is_stream = bool(req_json.get("stream"))
+            attribution_enabled = state.is_session_header_attribution_enabled()
+            client_session_id = extract_client_session_id(self.headers)
+            if attribution_enabled:
+                agent_slug, agent_source = extract_agent_slug(self.headers, raw_path, req_json, requested_model)
+                upstream_session_id = build_attributed_session_id(agent_slug, client_session_id)
+            else:
+                agent_slug, agent_source = "", ""
+                upstream_session_id = sanitize_session_id_value(client_session_id)[:MAX_SESSION_ID_LENGTH]
             candidates = state.resolve_candidates(requested_model)
             state.stats["total_requests"] += 1
 
@@ -1398,6 +1630,8 @@ def make_handler(state: RouterState):
                         "User-Agent": "NexusMindLocalRouter/2.0",
                         "Authorization": f"Bearer {api_key}",
                     }
+                    if upstream_session_id:
+                        headers["session_id"] = upstream_session_id
                     if is_anthropic_endpoint or cand_prov == "nexusmind_anthropic":
                         headers["x-api-key"] = api_key
                         headers["anthropic-version"] = self.headers.get("anthropic-version") or "2023-06-01"
@@ -1423,6 +1657,8 @@ def make_handler(state: RouterState):
                                 "X-NexusMind-Fallback-Hop": str(hop_idx),
                                 "X-NexusMind-Sticky-Attempt": str(attempt_idx),
                             }
+                            if agent_slug:
+                                extra_headers["X-NexusMind-Agent"] = agent_slug
 
                             captured_usage: dict[str, int] = {}
                             stream_errors: list[str] = []
@@ -1545,6 +1781,11 @@ def make_handler(state: RouterState):
                                 "total_latency_ms": int((time.time() - t_start) * 1000),
                                 "failed_attempts": failed_attempts,
                             }
+                            if agent_slug:
+                                telemetry_entry["agent_slug"] = agent_slug
+                                telemetry_entry["agent_source"] = agent_source
+                            if upstream_session_id:
+                                telemetry_entry["session_id"] = upstream_session_id
                             if captured_usage:
                                 telemetry_entry.update(captured_usage)
                             state.record_telemetry(telemetry_entry)
