@@ -1,9 +1,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NEXUSMIND AGENTES BUZZ TAB (v3 — T168: Avatar sem fundo, gasto 30d e agrupamento)
+// NEXUSMIND AGENTES BUZZ TAB (v4 — T168b: IconAction sem menu "…", BrandIcon e MCP)
 // Integração nativa com:
 //   - ctx.agents.snapshot() + ctx.agents.subscribe() (avatares, config, status)
 //   - ctx.agents.save(key, { config }) sem `base` vazio (evita erro de sync)
-//   - /api/v1/usage (30 d) + aggregateUsageByAgent para gasto, requisições e último uso
+//   - Gasto 30 d injetado via serviço MCP (user_list_usage compartilhado com Visão geral)
+//   - IconAction (T167) para Atividade, VIP, Failover e Usar #1 — zero menu "…"
+//   - BrandIcon (T167) 16 px antes do nome do modelo atual
 //   - ctx.navigation.open() para deep-link direto ao OrgFy Factory
 //   - ctx.notifications.notify() para confirmação nativa no Buzz Desktop
 // ─────────────────────────────────────────────────────────────────────────────
@@ -17,12 +19,19 @@ import {
   type LiveProbeState,
 } from "../services/model-ranking";
 import { type VipPolicyConfig, isVipAgent } from "../services/vip-policy";
-import { createNexusMindApiClient } from "../services/nexusmind-api";
+import {
+  NEXUSMIND_MCP_CACHE_PREFIX,
+  createNexusMindMcpClient,
+  shouldUseMcp,
+} from "../services/nexusmind-mcp";
+import type { KeyValueStorage } from "../services/nexusmind-api";
 import {
   UNATTRIBUTED_AGENT,
   extractAgentFromSessionId,
   type UsageLogEntry,
 } from "../services/usage-by-agent";
+import { renderBrandIcon } from "../ui/brand-icons";
+import { ICON_ACTION_CSS, renderIconAction } from "../ui/IconAction";
 import { createNexusAgentActivityDrawer, type NexusAgentActivityTarget } from "./AgentActivityDrawer";
 
 export interface BuzzAgentRow {
@@ -53,10 +62,9 @@ export interface NexusMindAgentsTabProps {
   vipPolicy?: VipPolicyConfig;
   onToggleVipAgent?: (agentName: string) => void;
   onFailoverAgent?: (agentKey: string) => Promise<void>;
-  token?: string;
-  loadToken?: () => Promise<string | null>;
   agentUsageBySlug?: Record<string, AgentUsage30dMetric>;
   renderModelMark?: RenderModelMarkFn;
+  hostUI?: any;
   nowMs?: number;
 }
 
@@ -73,6 +81,124 @@ function normalizeSlug(raw: string | null | undefined): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+function toUtcDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+}
+
+function addUtcDays(dateKey: string, deltaDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return dateKey;
+  const base = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return toUtcDateKey(base + deltaDays * 86_400_000);
+}
+
+const SHARED_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function readSharedPaginatedUsageCache(
+  storage: KeyValueStorage | null,
+  startDate30d: string,
+  todayDateKey: string,
+  pageSize: number,
+  maxPages: number,
+  nowMs: number,
+  ttlMs: number
+): UsageLogEntry[] | null {
+  if (!storage) return null;
+  const collected: UsageLogEntry[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const key = `${NEXUSMIND_MCP_CACHE_PREFIX}usage_list_p${page}_${pageSize}_${startDate30d}_${todayDateKey}___`;
+    let raw: string | null = null;
+    try {
+      raw = storage.getItem(key);
+    } catch {
+      return null;
+    }
+    if (!raw) {
+      return page === 1 ? null : collected;
+    }
+    try {
+      const env = JSON.parse(raw);
+      const fetchedMs = Date.parse(env?.fetched_at || "");
+      if (!Number.isFinite(fetchedMs) || Math.abs(nowMs - fetchedMs) > ttlMs) {
+        return null;
+      }
+      const pageItems: UsageLogEntry[] = Array.isArray(env?.data?.items) ? env.data.items : [];
+      collected.push(...pageItems);
+      const totalPages = typeof env?.data?.pages === "number" ? env.data.pages : null;
+      if (pageItems.length < pageSize || (totalPages !== null && page >= totalPages)) {
+        break;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return collected;
+}
+
+/**
+ * Carrega gasto 30 d por agente via serviço MCP da T166 (`user_list_usage`),
+ * reutilizando exatamente a mesma chave de cache (start_date/end_date/pageSize/maxPages)
+ * que a tela Visão geral (`overview-data.ts`). Em caso de ausência de dados ou erro,
+ * retorna mapa vazio para exibir "Sem uso nos últimos 30 dias" (nunca erro 401).
+ */
+export async function loadAgentUsage30dFromMcp(
+  ctx: any,
+  opts: {
+    token: string;
+    nowMs?: number;
+    storage?: KeyValueStorage | null;
+    maxPages?: number;
+    preferMcp?: boolean;
+    cacheTtlMs?: number;
+  }
+): Promise<Record<string, AgentUsage30dMetric>> {
+  const tok = String(opts.token || "").trim();
+  if (!tok || tok === "connected") return {};
+  if (!shouldUseMcp(tok, opts.preferMcp)) return {};
+  try {
+    const nowMs = opts.nowMs ?? Date.now();
+    const todayDateKey = toUtcDateKey(nowMs);
+    const startDate30d = addUtcDays(todayDateKey, -29);
+    const maxPages = opts.maxPages ?? 5;
+    const pageSize = 100;
+    const storage: KeyValueStorage | null =
+      opts.storage !== undefined
+        ? opts.storage
+        : typeof localStorage !== "undefined" && localStorage
+        ? localStorage
+        : null;
+    const cachedItems = readSharedPaginatedUsageCache(
+      storage,
+      startDate30d,
+      todayDateKey,
+      pageSize,
+      maxPages,
+      nowMs,
+      opts.cacheTtlMs ?? SHARED_USAGE_CACHE_TTL_MS
+    );
+    if (cachedItems !== null) {
+      return cachedItems.length > 0 ? buildAgentUsage30dMap(cachedItems) : {};
+    }
+    const mcp = createNexusMindMcpClient(ctx, {
+      getToken: () => tok,
+      storage,
+      now: () => nowMs,
+      userAgent: "BuzzDesktop/3.0",
+    });
+    const res = await mcp.fetchPaginatedUsageLogs({
+      start_date: startDate30d,
+      end_date: todayDateKey,
+      maxPages,
+      pageSize,
+    });
+    const items = Array.isArray(res.data?.items) ? res.data!.items : [];
+    return items.length > 0 ? buildAgentUsage30dMap(items) : {};
+  } catch {
+    return {};
+  }
 }
 
 export function getAgentInitials(name: string | null | undefined): string {
@@ -228,10 +354,9 @@ export function createNexusMindAgentsTabComponent(
     vipPolicy,
     onToggleVipAgent,
     onFailoverAgent,
-    token,
-    loadToken,
     agentUsageBySlug,
     renderModelMark,
+    hostUI,
     nowMs,
   }: NexusMindAgentsTabProps) {
     const [agents, setAgents] = React.useState<BuzzAgentRow[]>(() => readBuzzAgents(ctx));
@@ -241,8 +366,6 @@ export function createNexusMindAgentsTabComponent(
     const [draftModelByAgent, setDraftModelByAgent] = React.useState<Record<string, string>>({});
     const [bestModelInfo, setBestModelInfo] = React.useState<{ model: string; group: string } | null>(null);
     const [activityTarget, setActivityTarget] = React.useState<NexusAgentActivityTarget | null>(null);
-    const [openMenuAgentKey, setOpenMenuAgentKey] = React.useState<string | null>(null);
-    const [fetchedUsageMap, setFetchedUsageMap] = React.useState<Record<string, AgentUsage30dMetric>>({});
     const [unusedExpanded, setUnusedExpanded] = React.useState<boolean>(false);
 
     const refreshAgents = React.useCallback(() => {
@@ -265,47 +388,6 @@ export function createNexusMindAgentsTabComponent(
       }
       return undefined;
     }, [refreshAgents]);
-
-    // Fetch 30d per-agent usage logs when no external usage map was injected
-    React.useEffect(() => {
-      if (agentUsageBySlug) return;
-      if (!token && typeof loadToken !== "function") return;
-      let active = true;
-      (async () => {
-        try {
-          let tok = String(token || "").trim();
-          if (!tok && typeof loadToken === "function") {
-            tok = String((await loadToken()) || "").trim();
-          }
-          if (!tok || tok === "connected") return;
-          const now = new Date();
-          const start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-          const pad = (n: number) => String(n).padStart(2, "0");
-          const fmtDate = (d: Date) =>
-            `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-          const client = createNexusMindApiClient(ctx as any, {
-            getToken: () => tok,
-            userAgent: "BuzzDesktop/NexusMindPlugin-v3",
-          });
-          const res = await client.listUsage({
-            page: 1,
-            page_size: 200,
-            start_date: fmtDate(start),
-            end_date: fmtDate(now),
-            sort_by: "created_at",
-            sort_order: "desc",
-          });
-          if (!active) return;
-          const items = Array.isArray(res.data?.items) ? res.data!.items : [];
-          if (items.length > 0) {
-            setFetchedUsageMap(buildAgentUsage30dMap(items));
-          }
-        } catch {}
-      })();
-      return () => {
-        active = false;
-      };
-    }, [token, agentUsageBySlug]);
 
     // Compute best ranked model for 1-click assignment
     React.useEffect(() => {
@@ -335,7 +417,7 @@ export function createNexusMindAgentsTabComponent(
       };
     }, [models, disabledModels, modelTests]);
 
-    const effectiveUsageMap = agentUsageBySlug ?? fetchedUsageMap;
+    const effectiveUsageMap = agentUsageBySlug ?? {};
 
     const activeCatalogOptions = React.useMemo(() => {
       const disabledSet = new Set(disabledModels || []);
@@ -421,15 +503,6 @@ export function createNexusMindAgentsTabComponent(
       { id: "tier/code", group: "nexusmind_router", label: "tier/code (Código / Dev)" },
       { id: "tier/fast", group: "nexusmind_router", label: "tier/fast (Rápido / PO / Ops)" },
     ];
-
-    React.useEffect(() => {
-      if (!openMenuAgentKey || typeof document === "undefined") return;
-      const onKeyDown = (ev: KeyboardEvent) => {
-        if (ev.key === "Escape") setOpenMenuAgentKey(null);
-      };
-      document.addEventListener("keydown", onKeyDown);
-      return () => document.removeEventListener("keydown", onKeyDown);
-    }, [openMenuAgentKey]);
 
     const resolveDefaultTierForAgent = (agentName: string): string => {
       const low = String(agentName || "").toLowerCase();
@@ -551,29 +624,15 @@ export function createNexusMindAgentsTabComponent(
       const canUseTop1 = Boolean(
         bestModelInfo && !isVip && agent.model !== bestModelInfo.model
       );
-      const isMenuOpen = openMenuAgentKey === agent.key;
       const modelMark =
         typeof renderModelMark === "function"
           ? renderModelMark(agent.model, agent.provider)
-          : null;
-
-      const menuItemStyle = {
-        width: "100%",
-        textAlign: "left" as const,
-        padding: "6px 10px",
-        borderRadius: "6px",
-        border: "none",
-        backgroundColor: "transparent",
-        color: "var(--text-primary, var(--nm-fg))",
-        fontSize: "12px",
-        fontFamily: "inherit",
-        cursor: "pointer",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: "8px",
-        whiteSpace: "nowrap" as const,
-      };
+          : renderBrandIcon(React, {
+              model: agent.model,
+              groupId: agent.provider,
+              size: 16,
+              hostUI,
+            });
 
       return h(
         "tr",
@@ -651,14 +710,14 @@ export function createNexusMindAgentsTabComponent(
             )
           )
         ),
-        // Modelo atual (com ponto de extensão renderModelMark sem criar SVG)
+        // Modelo atual com BrandIcon 16 px antes do nome do modelo
         h(
           "td",
           { style: { fontSize: "12.5px", color: "var(--text-primary, var(--nm-fg))" } },
           h(
             "div",
-            { style: { display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
-            modelMark ? h("span", { "data-agent-model-mark": "true" }, modelMark) : null,
+            { style: { display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "nowrap" } },
+            modelMark ? h("span", { "data-agent-model-mark": "true", style: { display: "inline-flex", alignItems: "center" } }, modelMark) : null,
             h("span", null, agent.model),
             agentIsFree &&
               h(
@@ -753,13 +812,13 @@ export function createNexusMindAgentsTabComponent(
             )
           )
         ),
-        // Ações: Salvar apenas com mudança pendente + menu "…"
+        // Ações visíveis em ícones IconAction (16 px com aria-label e dica) + Salvar condicional
         h(
           "td",
           { style: { whiteSpace: "nowrap" } },
           h(
             "div",
-            { style: { display: "inline-flex", alignItems: "center", gap: "6px", position: "relative" } },
+            { className: "nm-icon-action-bar", "data-agent-actions": agent.key },
             hasPendingChange &&
               h(
                 "button",
@@ -774,125 +833,79 @@ export function createNexusMindAgentsTabComponent(
                 },
                 isSaving ? "Salvando..." : "Salvar"
               ),
-            h(
-              "button",
-              {
-                type: "button",
-                className: "nm-btn",
-                "data-variant": "ghost",
-                "data-agent-menu-trigger": agent.key,
-                "aria-label": `Mais ações para ${agent.name}`,
-                "aria-haspopup": "menu",
-                "aria-expanded": isMenuOpen ? "true" : "false",
-                onClick: () =>
-                  setOpenMenuAgentKey((prev) => (prev === agent.key ? null : agent.key)),
-                title: `Mais ações para ${agent.name}`,
-                style: { padding: "4px 9px", fontSize: "14px", lineHeight: "16px", fontWeight: 600 },
+            renderIconAction(React, {
+              kind: "test",
+              "aria-label": `Atividade de ${agent.name}`,
+              title: `Atividade — ver histórico de ${agent.name}`,
+              hostUI,
+              onClick: () => {
+                setActivityTarget({
+                  agentKey: agent.key,
+                  pubkey: agent.pubkey,
+                  name: agent.name,
+                  opening: Date.now(),
+                });
               },
-              "…"
-            ),
-            isMenuOpen &&
-              h(
-                "div",
-                {
-                  role: "menu",
-                  "aria-label": `Ações para ${agent.name}`,
-                  "data-agent-menu-panel": agent.key,
-                  style: {
-                    position: "absolute",
-                    right: 0,
-                    top: "calc(100% + 4px)",
-                    zIndex: 30,
-                    minWidth: "164px",
-                    backgroundColor: "var(--bg-panel, var(--nm-surface))",
-                    border: "1px solid var(--border-primary, var(--nm-border))",
-                    borderRadius: "10px",
-                    padding: "4px",
-                    boxShadow: "0 8px 24px rgba(0, 0, 0, 0.22)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "2px",
-                  },
+              dataAttrs: {
+                "data-agent-action": "activity",
+                "data-agent-key": agent.key,
+              },
+            }),
+            onToggleVipAgent &&
+              vipPolicy &&
+              renderIconAction(React, {
+                kind: "vip",
+                "aria-label": isVip
+                  ? `Remover proteção VIP de ${agent.name}`
+                  : `Proteger ${agent.name} como VIP`,
+                title: isVip
+                  ? "VIP ativo — protegido contra troca automática"
+                  : "Proteger como agente VIP",
+                active: isVip,
+                hostUI,
+                onClick: () => onToggleVipAgent(agent.name),
+                dataAttrs: {
+                  "data-agent-action": "vip",
+                  "data-agent-key": agent.key,
                 },
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    role: "menuitem",
-                    "data-agent-action": "activity",
-                    style: menuItemStyle,
-                    onClick: () => {
-                      setOpenMenuAgentKey(null);
-                      setActivityTarget({
-                        agentKey: agent.key,
-                        pubkey: agent.pubkey,
-                        name: agent.name,
-                        opening: Date.now(),
-                      });
-                    },
-                    title: `Ver atividade nativa de ${agent.name}`,
-                  },
-                  "Atividade"
-                ),
-                onToggleVipAgent && vipPolicy &&
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      role: "menuitem",
-                      "data-agent-action": "vip",
-                      style: menuItemStyle,
-                      onClick: () => {
-                        setOpenMenuAgentKey(null);
-                        onToggleVipAgent(agent.name);
-                      },
-                      title: isVip
-                        ? "Agente VIP protegido contra troca automática (clique para liberar)"
-                        : "Proteger como agente VIP (Iris/Conselho)",
-                    },
-                    isVip ? "VIP ✓" : "VIP"
-                  ),
-                onFailoverAgent &&
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      role: "menuitem",
-                      "data-agent-action": "failover",
-                      disabled: isSaving,
-                      style: menuItemStyle,
-                      onClick: async () => {
-                        setOpenMenuAgentKey(null);
-                        setSavingKey(agent.key);
-                        try {
-                          await onFailoverAgent(agent.key);
-                          refreshAgents();
-                        } finally {
-                          setSavingKey(null);
-                        }
-                      },
-                      title: "Executar failover inteligente respeitando isolamento VIP",
-                    },
-                    "Failover"
-                  ),
-                canUseTop1 &&
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      role: "menuitem",
-                      "data-agent-action": "use-top1",
-                      disabled: isSaving,
-                      style: menuItemStyle,
-                      onClick: () => {
-                        setOpenMenuAgentKey(null);
-                        handleSaveAgentModel(agent, bestModelInfo!.model, bestModelInfo!.group);
-                      },
-                      title: `Aplicar modelo #1 do ranking (${bestModelInfo!.model})`,
-                    },
-                    "Usar #1"
-                  )
-              )
+              }),
+            onFailoverAgent &&
+              renderIconAction(React, {
+                kind: "power",
+                "aria-label": `Failover de ${agent.name}`,
+                title: `Failover — trocar modelo de ${agent.name} respeitando isolamento VIP`,
+                disabled: isSaving,
+                busy: isSaving,
+                hostUI,
+                onClick: async () => {
+                  setSavingKey(agent.key);
+                  try {
+                    await onFailoverAgent(agent.key);
+                    refreshAgents();
+                  } finally {
+                    setSavingKey(null);
+                  }
+                },
+                dataAttrs: {
+                  "data-agent-action": "failover",
+                  "data-agent-key": agent.key,
+                },
+              }),
+            canUseTop1 &&
+              renderIconAction(React, {
+                kind: "qualify",
+                "aria-label": `Usar modelo #1 em ${agent.name}`,
+                title: `Usar #1 (${bestModelInfo!.model})`,
+                disabled: isSaving,
+                busy: isSaving,
+                hostUI,
+                onClick: () =>
+                  handleSaveAgentModel(agent, bestModelInfo!.model, bestModelInfo!.group),
+                dataAttrs: {
+                  "data-agent-action": "use-top1",
+                  "data-agent-key": agent.key,
+                },
+              })
           )
         )
       );
@@ -911,6 +924,7 @@ export function createNexusMindAgentsTabComponent(
     return h(
       "div",
       { "data-agents-tab": "true", style: { display: "flex", flexDirection: "column", gap: "14px" } },
+      h("style", { "data-nm-agents-icon-actions": "true" }, ICON_ACTION_CSS),
 
       // 1. Barra de Resumo & Filtros
       h(
@@ -941,13 +955,19 @@ export function createNexusMindAgentsTabComponent(
             { className: "nm-pill", "data-tone": "ok" },
             `${runningCount} online`
           ),
-          totalSpend30d > 0 &&
-            h(
-              "span",
-              { className: "nm-num", style: { color: "var(--text-secondary, var(--nm-fg-secondary))" } },
-              "Gasto 30 d: ",
-              h("strong", { style: { color: "var(--text-primary, var(--nm-fg))" } }, formatAgentSpendPtBr(totalSpend30d))
-            ),
+          totalSpend30d > 0
+            ? h(
+                "span",
+                { className: "nm-num", style: { color: "var(--text-secondary, var(--nm-fg-secondary))" } },
+                "Gasto 30 d: ",
+                h("strong", { style: { color: "var(--text-primary, var(--nm-fg))" } }, formatAgentSpendPtBr(totalSpend30d))
+              )
+            : agents.length > 0 &&
+              h(
+                "span",
+                { "data-agents-empty-usage": "true", style: { color: "var(--text-secondary, var(--nm-muted))" } },
+                "Sem uso nos últimos 30 dias"
+              ),
           freeAgentsCount > 0 &&
             h(
               "span",

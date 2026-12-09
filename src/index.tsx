@@ -16,7 +16,11 @@ import {
   type RankingTier,
 } from "./services/model-ranking";
 import { createModelRankingTabComponent } from "./components/ModelRankingTab";
-import { createNexusMindAgentsTabComponent } from "./components/NexusMindAgentsTab";
+import {
+  createNexusMindAgentsTabComponent,
+  loadAgentUsage30dFromMcp,
+  type AgentUsage30dMetric,
+} from "./components/NexusMindAgentsTab";
 import { createAutopilotFailoverTabComponent } from "./components/AutopilotFailoverTab";
 import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
 import { createQualityTabComponent } from "./views/QualityTab";
@@ -367,6 +371,9 @@ export {
   createOverviewTabComponent,
   OVERVIEW_TAB_CSS,
   OVERVIEW_SEMANTIC_COLORS,
+  createNexusMindAgentsTabComponent,
+  loadAgentUsage30dFromMcp,
+  type AgentUsage30dMetric,
   createModelsTabComponent,
   MODELS_TAB_CSS,
   MODELS_TAB_BULK_ACTIONS,
@@ -1312,6 +1319,7 @@ export function apply(ctx: Context) {
     const [failoverLog, setFailoverLog] = React.useState<FailoverEvent[]>(() => loadFailoverLog());
     const [usageByModelCache, setUsageByModelCache] = React.useState<Record<string, any>>({});
     const [usageSampleSizeCache, setUsageSampleSizeCache] = React.useState<number>(0);
+    const [agentUsageBySlug, setAgentUsageBySlug] = React.useState<Record<string, AgentUsage30dMetric>>({});
     const handledErrorSigsRef = React.useRef<Set<string>>(new Set());
 
     const OverviewTab = React.useMemo(
@@ -1402,6 +1410,25 @@ export function apply(ctx: Context) {
         })
         .catch(() => {});
     }, [models.length]);
+
+    React.useEffect(() => {
+      if (!isConnected || activeSection !== "agents") return;
+      let cancelled = false;
+      (async () => {
+        const tok =
+          mcpToken && mcpToken !== "connected"
+            ? mcpToken
+            : (await loadPersistedAccountToken(ctx).catch(() => null)) || "";
+        if (!tok || cancelled) return;
+        const map = await loadAgentUsage30dFromMcp(ctx, { token: tok });
+        if (!cancelled && map && typeof map === "object") {
+          setAgentUsageBySlug(map);
+        }
+      })().catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [isConnected, mcpToken, activeSection]);
 
     const liveRankingSnapshot = React.useMemo(() => {
       return buildModelRankingSnapshot({
@@ -2973,8 +3000,15 @@ print("SYNC_SUCCESS", json.dumps(res))
                       onToggleVipAgent: handleToggleVipAgent,
                       onFailoverAgent: (agentKey: string) =>
                         handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual"),
-                      token: mcpToken !== "connected" ? mcpToken : "",
-                      loadToken: () => loadPersistedAccountToken(ctx),
+                      agentUsageBySlug,
+                      hostUI,
+                      renderModelMark: (modelId: string, groupId?: string) =>
+                        renderBrandIcon(React, {
+                          model: modelId,
+                          groupId,
+                          size: 16,
+                          hostUI,
+                        }),
                     })
                   : h(ModelsTab, {
                       models,

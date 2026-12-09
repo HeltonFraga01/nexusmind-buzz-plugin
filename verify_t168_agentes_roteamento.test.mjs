@@ -159,7 +159,9 @@ function withMockStorage(fn) {
 
 test("T168: avatar em NexusMindAgentsTab sem border-radius, fundo ou borda; sem imagem usa iniciais puras; ordenação por gasto e grupo recolhido", async () => {
   await withMockStorage(async () => {
-    const { createNexusMindAgentsTabComponent } = await importTsComponent("src/components/NexusMindAgentsTab.tsx");
+    const { createNexusMindAgentsTabComponent, buildAgentUsage30dMap } = await importTsComponent(
+      "src/components/NexusMindAgentsTab.tsx"
+    );
     const { React, render, flushEffects } = createMiniReact();
 
     const nowIso = new Date(Date.now() - 5 * 60_000).toISOString();
@@ -175,6 +177,7 @@ test("T168: avatar em NexusMindAgentsTab sem border-radius, fundo ou borda; sem 
         total_cost: 42.75,
       },
     ];
+    const agentUsageBySlug = buildAgentUsage30dMap(usageItems);
 
     const ctx = {
       react: React,
@@ -201,15 +204,6 @@ test("T168: avatar em NexusMindAgentsTab sem border-radius, fundo ou borda; sem 
           ],
         }),
       },
-      host: {
-        request: async (opts) => {
-          const url = String(opts?.url || "");
-          if (url.includes("/usage")) {
-            return { status: 200, body: JSON.stringify({ code: 0, data: { items: usageItems } }) };
-          }
-          return { status: 200, body: JSON.stringify({ code: 0, data: { items: [] } }) };
-        },
-      },
     };
 
     const groups = {
@@ -227,7 +221,7 @@ test("T168: avatar em NexusMindAgentsTab sem border-radius, fundo ou borda; sem 
       disabledModels: [],
       modelTests: {},
       onNotify: () => {},
-      token: "tok-test",
+      agentUsageBySlug,
     });
     flushEffects();
     await new Promise((r) => setTimeout(r, 30));
@@ -236,7 +230,7 @@ test("T168: avatar em NexusMindAgentsTab sem border-radius, fundo ou borda; sem 
       disabledModels: [],
       modelTests: {},
       onNotify: () => {},
-      token: "tok-test",
+      agentUsageBySlug,
     });
 
     const imgAvatars = findNodes(tree, (n) => n.props?.["data-agent-avatar"] === "image");
