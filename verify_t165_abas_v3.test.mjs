@@ -323,54 +323,39 @@ test("T165: NexusMindAgentsTab agrupa Atividade/VIP/Failover/Usar #1 no menu '..
       "Botao Salvar nao deve aparecer antes de mudar o modelo"
     );
 
-    // 2) Botoes soltos Atividade/VIP/Failover/Usar #1 NAO existem fora do menu fechado
+    // 2) Sem menu '...' nem role='menu' (T168b: acoes sao IconAction diretas na linha)
     assert.equal(
-      collectNodes(tree, (n) => n.props?.["data-agent-menu-panel"] === "agent-dev").length,
+      collectNodes(tree, (n) => n.props?.role === "menu" || n.props?.["data-agent-menu-trigger"]).length,
       0,
-      "Menu '...' deve comecar fechado"
+      "Linha de agente nao deve ter menu '...' nem role='menu'"
     );
 
-    // 3) Abre o menu '...' e verifica as 4 acoes
-    const menuTrigger = collectNodes(tree, (n) => n.props?.["data-agent-menu-trigger"] === "agent-dev")[0];
-    assert.ok(menuTrigger, "Deve existir botao trigger '...' na linha");
-    assert.equal(collectText(menuTrigger).join(""), "…");
-
-    menuTrigger.props.onClick();
-    tree = render();
-    const menuPanel = collectNodes(tree, (n) => n.props?.["data-agent-menu-panel"] === "agent-dev")[0];
-    assert.ok(menuPanel, "Menu '...' deve abrir ao clicar no trigger");
-
-    const actBtn = collectNodes(menuPanel, (n) => n.props?.["data-agent-action"] === "activity")[0];
-    const vipBtn = collectNodes(menuPanel, (n) => n.props?.["data-agent-action"] === "vip")[0];
-    const failBtn = collectNodes(menuPanel, (n) => n.props?.["data-agent-action"] === "failover")[0];
-    const top1Btn = collectNodes(menuPanel, (n) => n.props?.["data-agent-action"] === "use-top1")[0];
-    assert.ok(actBtn && vipBtn && failBtn && top1Btn, "Menu '...' deve conter Atividade, VIP, Failover e Usar #1");
+    // 3) Verifica as 4 acoes diretas como IconAction com aria-label
+    const actBtn = collectNodes(tree, (n) => n.props?.["data-agent-action"] === "activity")[0];
+    const vipBtn = collectNodes(tree, (n) => n.props?.["data-agent-action"] === "vip")[0];
+    const failBtn = collectNodes(tree, (n) => n.props?.["data-agent-action"] === "failover")[0];
+    const top1Btn = collectNodes(tree, (n) => n.props?.["data-agent-action"] === "use-top1")[0];
+    assert.ok(actBtn && vipBtn && failBtn && top1Btn, "Linha deve conter IconAction Atividade, VIP, Failover e Usar #1");
+    for (const btn of [actBtn, vipBtn, failBtn, top1Btn]) {
+      assert.ok(btn.props?.["aria-label"], "Cada IconAction deve possuir aria-label");
+    }
 
     // Executa VIP
     vipBtn.props.onClick();
     assert.deepEqual(vipToggled, ["Dev Worker"]);
 
-    // Reabre e executa Failover
-    tree = render();
-    collectNodes(tree, (n) => n.props?.["data-agent-menu-trigger"] === "agent-dev")[0].props.onClick();
-    tree = render();
-    await collectNodes(tree, (n) => n.props?.["data-agent-action"] === "failover")[0].props.onClick();
+    // Executa Failover
+    await failBtn.props.onClick();
     assert.deepEqual(failoverCalls, ["agent-dev"]);
 
-    // Reabre e executa Usar #1
-    tree = render();
-    collectNodes(tree, (n) => n.props?.["data-agent-menu-trigger"] === "agent-dev")[0].props.onClick();
-    tree = render();
-    await collectNodes(tree, (n) => n.props?.["data-agent-action"] === "use-top1")[0].props.onClick();
+    // Executa Usar #1
+    await top1Btn.props.onClick();
     assert.equal(savedCalls.length, 1);
     assert.equal(savedCalls[0].key, "agent-dev");
     assert.equal(savedCalls[0].payload.config.model, "gpt-6.1-terra");
 
-    // Reabre e executa Atividade (define activityTarget no Drawer)
-    tree = render();
-    collectNodes(tree, (n) => n.props?.["data-agent-menu-trigger"] === "agent-dev")[0].props.onClick();
-    tree = render();
-    collectNodes(tree, (n) => n.props?.["data-agent-action"] === "activity")[0].props.onClick();
+    // Executa Atividade (define activityTarget no Drawer)
+    actBtn.props.onClick();
     tree = render();
     const drawerNode = collectNodes(tree, (n) => typeof n.type === "function" && n.props?.target?.agentKey === "agent-dev")[0];
     assert.ok(drawerNode, "Acao Atividade deve abrir o drawer para agent-dev");
