@@ -1488,7 +1488,7 @@ export function createOverviewTabComponent(ctx: Context) {
 
     return h(
       "div",
-      { "data-overview-tab": "true" },
+      { className: "ov-root", "data-overview-tab": "true" },
       h("style", { "data-overview-tab-css": "true" }, OVERVIEW_TAB_CSS),
       heroSection,
       todaySection,

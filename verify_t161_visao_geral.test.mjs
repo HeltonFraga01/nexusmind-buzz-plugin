@@ -117,19 +117,21 @@ test("T161: média diária exclui hoje (parcial) e autonomia formata pt-BR corre
   assert.equal(noHistory.sentence, "Ainda sem histórico para estimar a duração do saldo");
 });
 
-// 2. Delta de hoje vs média 7d e formatadores pt-BR
+// 2. Delta de hoje vs média 7d projetada no mesmo horário e formatadores pt-BR
 test("T161: delta hoje vs média 7d e formatadores pt-BR", () => {
-  const below = computeTodayDeltaVsAverage(8, 10, true);
+  // Meio-dia local (12:00 -> 50% do dia decorrido; projeção de 10/dia = 5)
+  const noon = new Date(2026, 11, 8, 12, 0, 0);
+  const below = computeTodayDeltaVsAverage(4, 10, true, noon);
   assert.equal(below.tone, "ok");
-  assert.equal(below.label, "-20% vs média 7d");
+  assert.equal(below.label, "−20% contra o mesmo horário");
 
-  const above = computeTodayDeltaVsAverage(13, 10, true);
+  const above = computeTodayDeltaVsAverage(6.5, 10, true, noon);
   assert.equal(above.tone, "warn");
-  assert.equal(above.label, "+30% vs média 7d");
+  assert.equal(above.label, "+30% contra o mesmo horário");
 
-  const empty = computeTodayDeltaVsAverage(5, null, true);
+  const empty = computeTodayDeltaVsAverage(5, null, true, noon);
   assert.equal(empty.tone, "neutral");
-  assert.equal(empty.label, "sem média 7d");
+  assert.equal(empty.label, "");
 
   assert.equal(formatCurrencyPtBr(1234.56), "US$ 1.234,56");
   assert.equal(formatCompactTokensPtBr(1_500_000), "1,5M");

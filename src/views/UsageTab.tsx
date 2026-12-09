@@ -1,19 +1,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NEXUSMIND USAGE TAB (T148) — Aba "Uso" (consumo, custo e tendência reais)
-// 100% alimentada pela camada honesta T145 (src/services/nexusmind-api.ts),
-// componentes nativos T146 (src/ui/) e agregação por agente T147
-// (src/services/usage-by-agent.ts).
-//
-// Contratos reais do Sub2API (backend/internal/):
-//   - GET  /usage/stats                    (handler/usage_handler.go:404, pkg/usagestats/usage_log_types.go:294)
-//   - GET  /usage/dashboard/snapshot-v2    (handler/usage_handler.go:554, handler/usage_handler.go:25)
-//   - GET  /usage/dashboard/trend          (handler/usage_handler.go:479, pkg/usagestats/usage_log_types.go:79)
-//   - GET  /keys                           (handler/dto/types.go:56)
-//   - POST /usage/dashboard/api-keys-usage (handler/usage_handler.go:665, pkg/usagestats/usage_log_types.go:328)
-//   - GET  /usage/errors                   (handler/usage_handler.go:296, service/ops_user_error.go:13)
-//   - GET  /usage                          (handler/usage_handler.go:275, handler/dto/types.go:484)
-//
-// Zero números inventados, zero cores hex fora de tokens semânticos do host.
+// NEXUSMIND USAGE TAB (T148 / T164) — Aba "Uso" (consumo, custo e tendência reais)
+// Alinhada ao protótipo v3:
+//   - Hierarquia visual clara (faixa de resumo com custo em destaque + divisórias,
+//     em vez de 4 cartões idênticos).
+//   - Zero rótulos em caixa alta, zero fonte mono fora de IDs, zero ponto médio em metas.
+//   - Valores em pt-BR (US$ 1.234,56) com tabular-nums e 100% tokens do host.
+//   - Zero números inventados, 100% alimentada por nexusmind-api.ts e usage-by-agent.ts.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import {
@@ -39,18 +31,179 @@ import {
   type UsageByAgentReport,
 } from "../services/usage-by-agent";
 import {
+  formatRelativeAge,
   renderAreaChart,
   renderBarList,
-  renderDataAge,
   renderEmptyState,
-  renderKpiTile,
   renderMetricChip,
   renderSkeleton,
+  toEpochMs,
   type ChartTone,
   type DataAgeState,
   type HostUIRegistry,
   type MetricChipTone,
 } from "../ui";
+
+// ── Estilos locais da aba Uso (100% tokens do host Buzz, zero hex fixo) ──────
+
+export const USAGE_TAB_CSS = `
+[data-usage-tab="true"] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 36px;
+  font-family: inherit;
+  min-width: 0;
+}
+
+.ut-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-meta-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ut-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  display: inline-block;
+  background: var(--nm-muted);
+}
+
+.ut-dot[data-tone="ok"] { background: var(--nm-ok); }
+.ut-dot[data-tone="warn"] { background: var(--nm-warn); }
+.ut-dot[data-tone="danger"] { background: var(--nm-danger); }
+
+.ut-summary {
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ut-summary-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--nm-border);
+}
+
+.ut-summary-kicker {
+  font-size: 12.5px;
+  color: var(--nm-fg-secondary);
+  font-weight: 500;
+}
+
+.ut-summary-cost {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--nm-fg);
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+
+.ut-summary-sub {
+  font-size: 12.5px;
+  color: var(--nm-muted);
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ut-strip-cell {
+  padding: 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  border-right: 1px solid var(--nm-border);
+}
+
+.ut-strip-cell:last-child {
+  border-right: none;
+}
+
+.ut-strip-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nm-muted);
+}
+
+.ut-strip-val {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--nm-fg);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.ut-strip-sub {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ut-grid2 {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ut-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ut-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--nm-fg);
+}
+
+@media (max-width: 760px) {
+  .ut-grid2 {
+    grid-template-columns: 1fr;
+  }
+  .ut-summary-strip {
+    grid-template-columns: 1fr;
+  }
+  .ut-strip-cell {
+    border-right: none;
+    border-bottom: 1px solid var(--nm-border);
+    padding: 12px 16px;
+  }
+  .ut-strip-cell:last-child {
+    border-bottom: none;
+  }
+}
+`;
 
 // ── Tipos & constantes de período ────────────────────────────────────────────
 
@@ -164,23 +317,39 @@ export function formatUsageNumber(value: number | null | undefined): string {
 export function formatUsageTokens(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`;
-  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (abs >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(Math.round(value));
+  const sign = value < 0 ? "-" : "";
+  if (abs >= 1_000_000_000) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(abs / 1_000_000_000)}B`;
+  }
+  if (abs >= 1_000_000) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(abs / 1_000_000)}M`;
+  }
+  if (abs >= 1_000) {
+    return `${sign}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(abs / 1_000)}k`;
+  }
+  return formatUsageNumber(value);
 }
 
 export function formatUsageCostUsd(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
-  if (value === 0) return "$0.00";
   const abs = Math.abs(value);
-  if (abs < 0.01) return `$${value.toFixed(4)}`;
-  return `$${value.toFixed(2)}`;
+  const digits = abs > 0 && abs < 0.01 ? 4 : 2;
+  const formatted = new Intl.NumberFormat("pt-BR", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(abs);
+  return value < 0 ? `-US$ ${formatted}` : `US$ ${formatted}`;
 }
 
 export function formatUsageDurationMs(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "—";
-  if (value >= 1000) return `${(value / 1000).toFixed(2)} s`;
+  if (value >= 1000) {
+    const formatted = new Intl.NumberFormat("pt-BR", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value / 1000);
+    return `${formatted} s`;
+  }
   return `${Math.round(value)} ms`;
 }
 
@@ -332,6 +501,42 @@ function toneForKeyStatus(status: string): MetricChipTone {
   if (norm === "inactive" || norm === "disabled") return "warn";
   if (norm === "revoked" || norm === "expired") return "danger";
   return "neutral";
+}
+
+function renderUsageMeta(
+  React: any,
+  opts: {
+    source: string;
+    updatedAt?: string | null;
+    state: DataAgeState;
+    label?: string;
+    hostUI?: HostUIRegistry | null;
+  }
+) {
+  const tone = opts.state === "live" ? "ok" : opts.state === "stale" ? "warn" : "danger";
+  const stateLabel =
+    opts.label ||
+    (opts.state === "live" ? "Ao vivo" : opts.state === "stale" ? "Em cache" : "Erro");
+  const ts = toEpochMs(opts.updatedAt);
+  const HostRel = opts.hostUI?.RelativeTime;
+  const ageNode =
+    opts.updatedAt && typeof HostRel === "function" && ts !== null
+      ? React.createElement(HostRel, { timestamp: ts })
+      : opts.updatedAt
+        ? formatRelativeAge(opts.updatedAt)
+        : null;
+
+  return React.createElement(
+    "span",
+    { className: "ut-meta", "data-state": opts.state, title: opts.source },
+    React.createElement(
+      "span",
+      { className: "ut-meta-status" },
+      React.createElement("span", { className: "ut-dot", "data-tone": tone, "aria-hidden": "true" }),
+      React.createElement("span", null, stateLabel)
+    ),
+    ageNode ? React.createElement("span", { className: "nm-num" }, ageNode) : null
+  );
 }
 
 // ── Coleta coordenada do bundle da aba Uso ───────────────────────────────────
@@ -551,7 +756,7 @@ export function createUsageTabComponent(ctx: any) {
             ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, primaryErrorTag)
             : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "Sub2API",
           updatedAt: headerUpdatedAt,
           state: headerState,
@@ -576,7 +781,7 @@ export function createUsageTabComponent(ctx: any) {
       )
     );
 
-    // ── KPIs reais do período ────────────────────────────────────────────────
+    // ── Resumo hierárquico do período (custo em destaque + faixa horizontal) ─
     const cacheTokensTotal =
       statsData && typeof statsData.total_cache_tokens === "number"
         ? statsData.total_cache_tokens
@@ -586,54 +791,77 @@ export function createUsageTabComponent(ctx: any) {
           ? (statsData.total_cache_creation_tokens || 0) + (statsData.total_cache_read_tokens || 0)
           : null;
 
-    const reqSparklineValues = trendPoints.map((p) => p.requests);
-    const costSparklineValues = trendPoints.map((p) => p.actual_cost);
-
     const kpiSection =
       loading && !bundle
         ? renderSkeleton(React, { count: 4, height: 76 })
         : React.createElement(
-            "div",
-            { className: "nm-kpi-grid", "data-section": "usage-kpis" },
-            renderKpiTile(React, {
-              label: "Requisições",
-              value: formatUsageNumber(statsData?.total_requests),
-              subtitle: bundle
-                ? `${bundle.range.start_date} → ${bundle.range.end_date}`
-                : undefined,
-              sparkline:
-                reqSparklineValues.length >= 2
-                  ? { values: reqSparklineValues, tone: "accent", ariaLabel: "Tendência de requisições" }
-                  : undefined,
-              hostUI,
-            }),
-            renderKpiTile(React, {
-              label: "Tokens",
-              value: formatUsageTokens(statsData?.total_tokens),
-              subtitle: statsData
-                ? `In ${formatUsageTokens(statsData.total_input_tokens)} · Out ${formatUsageTokens(statsData.total_output_tokens)} · Cache ${formatUsageTokens(cacheTokensTotal)}`
-                : "Entrada · Saída · Cache",
-              hostUI,
-            }),
-            renderKpiTile(React, {
-              label: "Custo cobrado",
-              value: formatUsageCostUsd(statsData?.total_actual_cost),
-              subtitle:
-                statsData && typeof statsData.total_cost === "number"
-                  ? `Tabela: ${formatUsageCostUsd(statsData.total_cost)}`
-                  : undefined,
-              sparkline:
-                costSparklineValues.length >= 2
-                  ? { values: costSparklineValues, tone: "info", ariaLabel: "Tendência de custo cobrado" }
-                  : undefined,
-              hostUI,
-            }),
-            renderKpiTile(React, {
-              label: "Duração média",
-              value: formatUsageDurationMs(statsData?.average_duration_ms),
-              subtitle: statsState?.status === "stale" ? "cache local" : undefined,
-              hostUI,
-            })
+            "section",
+            { className: "ut-summary", "data-section": "usage-kpis" },
+            React.createElement(
+              "div",
+              { className: "ut-summary-hero" },
+              React.createElement(
+                "div",
+                null,
+                React.createElement("div", { className: "ut-summary-kicker" }, "Custo cobrado no período"),
+                React.createElement("div", { className: "ut-summary-cost" }, formatUsageCostUsd(statsData?.total_actual_cost)),
+                React.createElement(
+                  "div",
+                  { className: "ut-summary-sub" },
+                  statsData && typeof statsData.total_cost === "number"
+                    ? `Preço de tabela: ${formatUsageCostUsd(statsData.total_cost)}`
+                    : bundle
+                      ? `Janela ${bundle.range.start_date} a ${bundle.range.end_date}`
+                      : "Sem leitura no período"
+                )
+              ),
+              bundle
+                ? React.createElement(
+                    "span",
+                    { className: "ut-strip-sub" },
+                    `${bundle.range.start_date} a ${bundle.range.end_date}`
+                  )
+                : null
+            ),
+            React.createElement(
+              "div",
+              { className: "ut-summary-strip" },
+              React.createElement(
+                "div",
+                { className: "ut-strip-cell" },
+                React.createElement("span", { className: "ut-strip-label" }, "Requisições"),
+                React.createElement("span", { className: "ut-strip-val" }, formatUsageNumber(statsData?.total_requests)),
+                React.createElement(
+                  "span",
+                  { className: "ut-strip-sub" },
+                  statsState?.status === "stale" ? "Cache local" : "Chamadas contabilizadas"
+                )
+              ),
+              React.createElement(
+                "div",
+                { className: "ut-strip-cell" },
+                React.createElement("span", { className: "ut-strip-label" }, "Tokens"),
+                React.createElement("span", { className: "ut-strip-val" }, formatUsageTokens(statsData?.total_tokens)),
+                React.createElement(
+                  "span",
+                  { className: "ut-strip-sub" },
+                  statsData
+                    ? `Entrada ${formatUsageTokens(statsData.total_input_tokens)}, saída ${formatUsageTokens(statsData.total_output_tokens)}, cache ${formatUsageTokens(cacheTokensTotal)}`
+                    : "Entrada, saída e cache"
+                )
+              ),
+              React.createElement(
+                "div",
+                { className: "ut-strip-cell" },
+                React.createElement("span", { className: "ut-strip-label" }, "Duração média"),
+                React.createElement("span", { className: "ut-strip-val" }, formatUsageDurationMs(statsData?.average_duration_ms)),
+                React.createElement(
+                  "span",
+                  { className: "ut-strip-sub" },
+                  statsState?.status === "stale" ? "Cache local" : "Tempo médio por resposta"
+                )
+              )
+            )
           );
 
     // ── Tendência (hora / dia) ───────────────────────────────────────────────
@@ -661,20 +889,11 @@ export function createUsageTabComponent(ctx: any) {
       { className: "ui-card-pad", "data-section": "usage-trend" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px",
-          },
-        },
+        { className: "ut-section-head" },
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Tendência"),
+          React.createElement("h4", { className: "ut-section-title" }, "Tendência"),
           React.createElement(
             "span",
             { className: "nm-pill" },
@@ -693,7 +912,7 @@ export function createUsageTabComponent(ctx: any) {
             ...(
               [
                 { id: "actual_cost", label: "Custo" },
-                { id: "requests", label: "Reqs" },
+                { id: "requests", label: "Requisições" },
                 { id: "total_tokens", label: "Tokens" },
               ] as const
             ).map((m) =>
@@ -760,18 +979,9 @@ export function createUsageTabComponent(ctx: any) {
       { className: "ui-card-pad", "data-section": "usage-models" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px",
-          },
-        },
-        React.createElement("strong", { style: { fontSize: "13px" } }, "Ranking de modelos"),
-        renderDataAge(React, {
+        { className: "ut-section-head" },
+        React.createElement("h4", { className: "ut-section-title" }, "Ranking de modelos"),
+        renderUsageMeta(React, {
           source: "snapshot-v2",
           updatedAt: snapshotState?.fetched_at || null,
           state: mapResourceStateToDataAge(snapshotState),
@@ -799,7 +1009,7 @@ export function createUsageTabComponent(ctx: any) {
                   id: m.model,
                   label: m.model,
                   value: m.actual_cost > 0 ? m.actual_cost : m.requests,
-                  valueLabel: `${formatUsageCostUsd(m.actual_cost)} · ${formatUsageNumber(m.requests)} reqs`,
+                  valueLabel: `${formatUsageCostUsd(m.actual_cost)} (${formatUsageNumber(m.requests)} requisições)`,
                   tone: "accent" as ChartTone,
                 })),
                 ariaLabel: "Ranking de modelos por custo cobrado",
@@ -811,7 +1021,7 @@ export function createUsageTabComponent(ctx: any) {
                   renderMetricChip(React, {
                     kind: "cost",
                     label: m.model,
-                    value: `${formatUsageTokens(m.total_tokens)} tok`,
+                    value: `${formatUsageTokens(m.total_tokens)} tokens`,
                     tone: "info",
                   })
                 )
@@ -841,12 +1051,12 @@ export function createUsageTabComponent(ctx: any) {
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Chaves de API"),
+          React.createElement("h4", { className: "ut-section-title" }, "Chaves de API"),
           keysErrorTag
             ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, keysErrorTag)
             : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "api-keys-usage",
           updatedAt: bundle?.apiKeysUsage.fetched_at || bundle?.apiKeys.fetched_at || null,
           state: keysErrorTag ? "error" : mapResourceStateToDataAge(bundle?.apiKeys),
@@ -914,7 +1124,7 @@ export function createUsageTabComponent(ctx: any) {
                         row.group_name
                           ? React.createElement(
                               "div",
-                              { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                              { style: { fontSize: "11.5px", color: "var(--nm-muted)" } },
                               row.group_name
                             )
                           : null
@@ -928,9 +1138,9 @@ export function createUsageTabComponent(ctx: any) {
                           row.status
                         )
                       ),
-                      React.createElement("td", { className: "nm-mono nm-num" }, formatUsageCostUsd(row.today_cost)),
-                      React.createElement("td", { className: "nm-mono nm-num" }, formatUsageCostUsd(row.total_cost)),
-                      React.createElement("td", { className: "nm-mono nm-num" }, quotaLabel),
+                      React.createElement("td", { className: "nm-num" }, formatUsageCostUsd(row.today_cost)),
+                      React.createElement("td", { className: "nm-num" }, formatUsageCostUsd(row.total_cost)),
+                      React.createElement("td", { className: "nm-num" }, quotaLabel),
                       React.createElement("td", { className: "nm-num" }, formatUsageDateTimeShort(row.last_used_at))
                     );
                   })
@@ -947,25 +1157,16 @@ export function createUsageTabComponent(ctx: any) {
       { className: "ui-card-pad", "data-section": "usage-errors" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px",
-          },
-        },
+        { className: "ut-section-head" },
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Erros por status HTTP"),
+          React.createElement("h4", { className: "ut-section-title" }, "Erros por status HTTP"),
           errorsErrorTag
             ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, errorsErrorTag)
             : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "/usage/errors",
           updatedAt: bundle?.errors.fetched_at || null,
           state: mapResourceStateToDataAge(bundle?.errors),
@@ -995,7 +1196,7 @@ export function createUsageTabComponent(ctx: any) {
                 const catSummary = Object.entries(grp.categories)
                   .sort((a, b) => b[1] - a[1])
                   .map(([cat, count]) => `${cat} (${count})`)
-                  .join(" · ");
+                  .join(", ");
                 return React.createElement(
                   "div",
                   {
@@ -1025,7 +1226,7 @@ export function createUsageTabComponent(ctx: any) {
                           "span",
                           {
                             style: {
-                              fontSize: "11px",
+                              fontSize: "11.5px",
                               color: "var(--nm-muted)",
                               overflow: "hidden",
                               textOverflow: "ellipsis",
@@ -1056,26 +1257,17 @@ export function createUsageTabComponent(ctx: any) {
       { className: "ui-card-pad", "data-section": "usage-by-agent" },
       React.createElement(
         "div",
-        {
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "8px",
-            marginBottom: "12px",
-          },
-        },
+        { className: "ut-section-head" },
         React.createElement(
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-          React.createElement("strong", { style: { fontSize: "13px" } }, "Por agente"),
-          React.createElement("span", { className: "nm-pill" }, `${SESSION_ID_PREFIX}<slug>`),
+          React.createElement("h4", { className: "ut-section-title" }, "Por agente"),
+          React.createElement("span", { className: "nm-pill nm-mono" }, `${SESSION_ID_PREFIX}<slug>`),
           logsErrorTag
             ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, logsErrorTag)
             : null
         ),
-        renderDataAge(React, {
+        renderUsageMeta(React, {
           source: "/usage",
           updatedAt: bundle?.logs.fetched_at || null,
           state: mapResourceStateToDataAge(bundle?.logs),
@@ -1108,7 +1300,7 @@ export function createUsageTabComponent(ctx: any) {
                     id: ag.agent,
                     label: ag.agent,
                     value: ag.actual_cost > 0 ? ag.actual_cost : ag.requests,
-                    valueLabel: `${formatUsageCostUsd(ag.actual_cost)} · ${formatUsageNumber(ag.requests)} reqs`,
+                    valueLabel: `${formatUsageCostUsd(ag.actual_cost)} (${formatUsageNumber(ag.requests)} requisições)`,
                     tone: (isAttributed ? "accent" : "info") as ChartTone,
                   };
                 }),
@@ -1122,7 +1314,7 @@ export function createUsageTabComponent(ctx: any) {
                   return renderMetricChip(React, {
                     kind: "cost",
                     label: ag.agent,
-                    value: `${formatUsageTokens(ag.tokens.total)} tok · p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
+                    value: `${formatUsageTokens(ag.tokens.total)} tokens, p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
                     tone: isAttributed ? "ok" : "neutral",
                   });
                 })
@@ -1137,12 +1329,12 @@ export function createUsageTabComponent(ctx: any) {
         "data-usage-tab": "true",
         "data-usage-period": period,
       },
+      React.createElement("style", { "data-usage-tab-css": "true" }, USAGE_TAB_CSS),
       headerBar,
       kpiSection,
       trendCard,
-      modelsCard,
+      React.createElement("div", { className: "ut-grid2" }, modelsCard, errorsCard),
       apiKeysCard,
-      errorsCard,
       byAgentCard
     );
   };
