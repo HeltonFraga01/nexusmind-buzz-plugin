@@ -290,6 +290,7 @@ import {
   getPlatformPresentation,
   deriveProviderIdForGroup,
   formatRateMultiplier,
+  isUsableApiKeySecret,
   buildAccountGroupsFromApi,
   getOfflineFallbackGroups,
   accountGroupsToMap,
@@ -299,7 +300,41 @@ import {
   type PlatformPresentation,
   type PlatformLogoKey,
   type DynamicSyncProviderSpec,
+  type PiApiKind,
 } from "./services/account-groups";
+import {
+  CATALOG_SCHEMA_VERSION,
+  LOCAL_ROUTER_PROVIDER_ID,
+  LOCAL_ROUTER_DEFAULT_BASE_URL,
+  VIRTUAL_TIER_SPECS,
+  classifyModelType,
+  isChatCatalogModel,
+  buildAuthEnvVars,
+  resolvePiApiAndBaseUrl,
+  resolveModelApiOverride,
+  buildThinkingLevelMapFromMetadata,
+  buildRealPiCatalogModel,
+  buildVirtualTierEntries,
+  buildRouterCatalogProvider,
+  buildPiCatalog,
+  buildGooseProviderConfigs,
+  getGroupCatalog,
+  type PiCatalogModelType,
+  type ThinkingLevelKey,
+  type PiCatalogModelCost,
+  type PiCatalogModel,
+  type PiCatalogProvider,
+  type PiCatalogV1,
+  type PiCatalogV11,
+  type CatalogWarning,
+  type RawGatewayModelItem,
+  type ChannelModelPricingDto,
+  type TierCatalogEntry,
+  type GroupCatalogEntry,
+  type GroupCatalogResult,
+  type GooseModelEntry,
+  type GooseProviderConfig,
+} from "./services/pi-catalog";
 import {
   OAUTH_TOKEN_URL,
   PROACTIVE_REFRESH_MARGIN_SEC,
@@ -589,6 +624,7 @@ export {
   getPlatformPresentation,
   deriveProviderIdForGroup,
   formatRateMultiplier,
+  isUsableApiKeySecret,
   buildAccountGroupsFromApi,
   getOfflineFallbackGroups,
   accountGroupsToMap,
@@ -598,6 +634,38 @@ export {
   type PlatformPresentation,
   type PlatformLogoKey,
   type DynamicSyncProviderSpec,
+  type PiApiKind,
+  CATALOG_SCHEMA_VERSION,
+  LOCAL_ROUTER_PROVIDER_ID,
+  LOCAL_ROUTER_DEFAULT_BASE_URL,
+  VIRTUAL_TIER_SPECS,
+  classifyModelType,
+  isChatCatalogModel,
+  buildAuthEnvVars,
+  resolvePiApiAndBaseUrl,
+  resolveModelApiOverride,
+  buildThinkingLevelMapFromMetadata,
+  buildRealPiCatalogModel,
+  buildVirtualTierEntries,
+  buildRouterCatalogProvider,
+  buildPiCatalog,
+  buildGooseProviderConfigs,
+  getGroupCatalog,
+  type PiCatalogModelType,
+  type ThinkingLevelKey,
+  type PiCatalogModelCost,
+  type PiCatalogModel,
+  type PiCatalogProvider,
+  type PiCatalogV1,
+  type PiCatalogV11,
+  type CatalogWarning,
+  type RawGatewayModelItem,
+  type ChannelModelPricingDto,
+  type TierCatalogEntry,
+  type GroupCatalogEntry,
+  type GroupCatalogResult,
+  type GooseModelEntry,
+  type GooseProviderConfig,
   OAUTH_TOKEN_URL,
   PROACTIVE_REFRESH_MARGIN_SEC,
   DEFAULT_TOKEN_LIFETIME_SEC,
@@ -642,7 +710,7 @@ export {
   type ModelCatalogService,
 };
 
-export const GOOSE_MAX_MODELS_PER_GROUP = 40;
+export const GOOSE_MAX_MODELS_PER_GROUP: number | null = null;
 
 export function selectTopGooseModelsByGroup(params: {
   groupModelsMap: Record<string, string[]>;
@@ -651,9 +719,10 @@ export function selectTopGooseModelsByGroup(params: {
   usageByModel?: Record<string, any>;
   usageSampleSize?: number;
   liveProbes?: Record<string, { status: string; latency?: number; errorMsg?: string }>;
-  limit?: number;
+  limit?: number | null;
 }): Record<string, string[]> {
-  const limit = Math.max(1, params.limit ?? GOOSE_MAX_MODELS_PER_GROUP);
+  const rawLimit = params.limit !== undefined ? params.limit : GOOSE_MAX_MODELS_PER_GROUP;
+  const limit = typeof rawLimit === "number" && rawLimit > 0 ? Math.max(1, rawLimit) : null;
   const usageByModel = params.usageByModel || {};
   const liveProbes = params.liveProbes || {};
   const policy = loadSavedRoutingPolicy();
@@ -715,7 +784,7 @@ export function selectTopGooseModelsByGroup(params: {
       return a.mid.localeCompare(b.mid);
     });
 
-    out[pid] = scored.slice(0, limit).map((s) => s.mid);
+    out[pid] = (limit ? scored.slice(0, limit) : scored).map((s) => s.mid);
   }
   return out;
 }
@@ -1000,6 +1069,8 @@ export const CANONICAL_GROUPS = {
 // NUNCA logar o valor da chave; apenas o fato de estar vazia ou não.
 // ─────────────────────────────────────────────────────────────────────────────
 export const NEXUSMIND_AUTH_JSON_PATHS = [
+  "~/.pi/agent/auth.json",
+  "/Users/heltonfraga/.pi/agent/auth.json",
   "/Users/heltonfraga/.buzz/.pi/auth.json",
   "~/.buzz/.pi/auth.json",
   "/Users/heltonfraga/.buzz/.pi/agent/auth.json",
@@ -1030,7 +1101,7 @@ export async function resolveGroupKey(ctx: any, grupo: string): Promise<string> 
       if (!_spawnedAuthCache || now - _spawnedAuthCache.ts > 60_000) {
         const py = [
           "import os, json",
-          "for p in [os.path.expanduser('~/.buzz/.pi/auth.json'), os.path.expanduser('~/.buzz/.pi/agent/auth.json')]:",
+          "for p in [os.path.join(os.environ.get('PI_CODING_AGENT_DIR', os.path.expanduser('~/.pi/agent')), 'auth.json'), os.path.expanduser('~/.buzz/.pi/auth.json'), os.path.expanduser('~/.buzz/.pi/agent/auth.json')]:",
           "  if os.path.exists(p):",
           "    try:",
           "      print(open(p, 'r', encoding='utf-8').read())",
@@ -1785,6 +1856,9 @@ os.chmod(auth_path, 0o600)
     // UI Loading & Toast states
     const [loadingPull, setLoadingPull] = React.useState(false);
     const [loadingSync, setLoadingSync] = React.useState(false);
+    const [catalogWarnings, setCatalogWarnings] = React.useState<CatalogWarning[]>([]);
+    const [pasteKeyInputs, setPasteKeyInputs] = React.useState<Record<string, string>>({});
+    const [savingGroupKey, setSavingGroupKey] = React.useState<string | null>(null);
     const [statusMessage, setStatusMessage] = React.useState<{
       type: "success" | "error" | "info";
       text: string;
@@ -2130,82 +2204,87 @@ subprocess.run([sys.executable, script_path])
       });
     };
 
+    const handleSaveMissingGroupKey = async (providerId: string, groupName: string) => {
+      const rawKey = String(pasteKeyInputs[providerId] || "").trim();
+      if (!isUsableApiKeySecret(rawKey)) {
+        setStatusMessage({
+          type: "error",
+          text: `Cole uma API key válida para ${groupName} (nunca será exibida em logs).`,
+        });
+        return;
+      }
+      setSavingGroupKey(providerId);
+      try {
+        if (ctx.host && ctx.host.spawn) {
+          const pySave = `
+import os, sys, json
+args = json.loads(${JSON.stringify(JSON.stringify({ providerId, key: rawKey }))})
+scripts_dir = os.path.expanduser("~/.buzz/REPOS/nexusmind-buzz-plugin/scripts")
+if os.path.isdir(scripts_dir) and scripts_dir not in sys.path:
+    sys.path.insert(0, scripts_dir)
+import sync_providers
+res = sync_providers.save_group_key_to_auth(args["providerId"], args["key"])
+print("SAVE_KEY_OK", json.dumps(res))
+`;
+          const proc = await ctx.host.spawn("python", { args: [pySave] });
+          await proc.exited;
+        }
+        _spawnedAuthCache = null;
+        setPasteKeyInputs((prev) => ({ ...prev, [providerId]: "" }));
+        await hydrateCanonicalGroupKeys(ctx);
+        setStatusMessage({
+          type: "success",
+          text: `Chave de ${groupName} salva com segurança em auth.json (0600). Atualizando catálogo...`,
+        });
+        await handlePullModelsFromNexusMind();
+      } catch (err: any) {
+        setStatusMessage({
+          type: "error",
+          text: `Falha ao salvar chave de ${groupName}: ${err?.message || "erro desconhecido"}`,
+        });
+      } finally {
+        setSavingGroupKey(null);
+      }
+    };
+
     // ─────────────────────────────────────────────────────────────────────────
-    // PULL MODELS (PARALLEL CANONICAL FETCH - 100% IMMUNE TO 401 ERRORS)
+    // PULL MODELS (T177: CATÁLOGO UNIFICADO POR GRUPO VIA GET /v1/models)
     // ─────────────────────────────────────────────────────────────────────────
     const handlePullModelsFromNexusMind = async () => {
       setLoadingPull(true);
       const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({} as Record<string, string>));
-      const pullTargets: Array<{ gid: string; key: string; baseUrl: string }> = [];
+      const resolvedKeys: Record<string, string> = { ...localKeys };
       for (const grp of activeGroups) {
-        const resolvedKey = grp.defaultKey || localKeys[grp.id] || (await resolveGroupKey(ctx, grp.id));
-        if (!resolvedKey) continue;
-        pullTargets.push({
-          gid: grp.id,
-          key: resolvedKey,
-          baseUrl: `${GATEWAY_OPENAI_BASE_URL}/models`,
-        });
+        if (!isUsableApiKeySecret(resolvedKeys[grp.id])) {
+          const rk = grp.defaultKey || (await resolveGroupKey(ctx, grp.id));
+          if (isUsableApiKeySecret(rk)) resolvedKeys[grp.id] = rk;
+        }
       }
       setStatusMessage({
         type: "info",
-        text: `Consultando catálogo de modelos em tempo real nos ${pullTargets.length} grupos ativos da conta...`,
+        text: `Consultando catálogo real (/v1/models) em ${activeGroups.length} grupo(s) da conta...`,
       });
 
       try {
-        const aggregatedMap = new Map<string, any>();
-
-        const promises = pullTargets.map(async ({ gid, key, baseUrl }) => {
-          try {
-            const res = await ctx.host.request({
-              url: baseUrl,
-              method: "GET",
-              headers: {
-                Authorization: `Bearer ${key}`,
-                "User-Agent": "BuzzDesktop/2.3",
-              },
-              timeoutMs: 14000,
-            });
-
-            if (res.status === 200) {
-              const body = JSON.parse(res.body);
-              const raw = body.data || [];
-              for (const m of raw) {
-                const mid = m.id;
-                if (!mid) continue;
-                if (!aggregatedMap.has(mid)) {
-                  aggregatedMap.set(mid, {
-                    ...m,
-                    groups: [gid],
-                    primaryGroup: gid,
-                  });
-                } else {
-                  const existing = aggregatedMap.get(mid);
-                  if (!existing.groups.includes(gid)) {
-                    existing.groups.push(gid);
-                  }
-                }
-              }
-            }
-          } catch (e) {
-            console.warn(`Erro ao puxar grupo ${gid}:`, e);
-          }
+        const cat = await getGroupCatalog(ctx as any, {
+          groups: activeGroups,
+          localKeys: resolvedKeys,
+          disabledModels: [],
+          includeRouter: true,
         });
+        setCatalogWarnings(cat.warnings);
+        const okGroups = cat.groups.filter((g) => g.status === "ok");
+        const warnSuffix = cat.warnings.length > 0 ? ` Avisos: ${cat.warnings.map((w) => w.message).join("; ")}.` : "";
 
-        await Promise.all(promises);
-
-        const sorted = Array.from(aggregatedMap.values()).sort((a, b) =>
-          (a.id || "").localeCompare(b.id || "")
-        );
-
-        if (sorted.length > 0) {
-          setModels(sorted);
-          localStorage.setItem("nexusmind_cached_models", JSON.stringify(sorted));
+        if (cat.flatModels.length > 0) {
+          setModels(cat.flatModels);
+          localStorage.setItem("nexusmind_cached_models", JSON.stringify(cat.flatModels));
           setStatusMessage({
-            type: "success",
-            text: `${sorted.length} modelos recuperados dos ${pullTargets.length} grupos ativos da conta com sucesso!`,
+            type: cat.warnings.length > 0 ? "info" : "success",
+            text: `${cat.flatModels.length} modelos recuperados de ${okGroups.length}/${activeGroups.length} grupo(s) da conta.${warnSuffix}`,
           });
         } else {
-          throw new Error("Nenhum modelo foi retornado pelos provedores ativos.");
+          throw new Error(cat.warnings.length > 0 ? cat.warnings.map((w) => w.message).join("; ") : "Nenhum modelo foi retornado pelos provedores ativos.");
         }
       } catch (err: any) {
         setStatusMessage({
@@ -2504,13 +2583,13 @@ subprocess.run([sys.executable, script_path])
     };
 
     // ─────────────────────────────────────────────────────────────────────────
-    // SYNC MODELS TO BUZZ DESKTOP (GOOSE & PI - RIGOROUS PURGE OF DISABLED)
+    // SYNC MODELS TO BUZZ DESKTOP (T177: CATÁLOGO COMPLETO PI + PARIDADE GOOSE)
     // ─────────────────────────────────────────────────────────────────────────
     const handleSyncModelsToBuzz = async () => {
       setLoadingSync(true);
       setStatusMessage({
         type: "info",
-        text: "Sincronizando catálogo dinâmico e modelos validados com Goose e Pi...",
+        text: "Sincronizando catálogo completo por grupo (/v1/models) com Pi e Goose...",
       });
 
       try {
@@ -2539,116 +2618,55 @@ subprocess.run([sys.executable, script_path])
         const syncProviders = Object.values(buildDynamicSyncProviders(activeGroups));
         const effectiveKeys: Record<string, string> = {};
         for (const grp of activeGroups) {
-          effectiveKeys[grp.id] = grp.defaultKey || localKeys[grp.id] || (await resolveGroupKey(ctx, grp.id));
+          const k = grp.defaultKey || localKeys[grp.id] || (await resolveGroupKey(ctx, grp.id));
+          effectiveKeys[grp.id] = isUsableApiKeySecret(k) ? k : "";
         }
-        // Inclui Responses API se OpenAI estiver ativo
+
+        // Busca catálogo real por grupo direto do GET /v1/models (sem truncamento de 1 modelo e sem mistura)
+        const cat = await getGroupCatalog(ctx as any, {
+          groups: activeGroups,
+          localKeys: effectiveKeys,
+          disabledModels,
+          includeRouter: true,
+        });
+        setCatalogWarnings(cat.warnings);
+        if (cat.flatModels.length > 0) {
+          setModels(cat.flatModels);
+          try { localStorage.setItem("nexusmind_cached_models", JSON.stringify(cat.flatModels)); } catch {}
+        }
+
+        const groupModelsMap: Record<string, string[]> = {};
+        for (const sp of syncProviders) {
+          const fromGroup = (cat.modelsByProvider[sp.id] || []).filter(
+            (mid) => mid && !disabledModels.includes(mid) && !isUnsupportedAgentModel(mid)
+          );
+          groupModelsMap[sp.id] = fromGroup;
+        }
+
+        // Inclui Responses API se OpenAI estiver ativo (Pi 1.8.0: api=openai-responses, baseUrl=/v1)
         if (effectiveKeys.nexusmind_openai && !syncProviders.some((p) => p.id === "nexusmind_responses")) {
           syncProviders.push({
             id: "nexusmind_responses",
             groupName: "NexusMind Responses",
             engine: "openai",
             api_key_env: "OPENAI_API_KEY",
-            base_url: `${GATEWAY_ANTHROPIC_BASE_URL}/responses`,
+            base_url: GATEWAY_OPENAI_BASE_URL,
             display_name: "NexusMind Responses",
-            description: "OpenAI Responses API e WebSocket streaming via NexusMind",
+            description: "OpenAI Responses API via NexusMind",
             default_ctx: 131072,
             default_out: 8192,
-            default_model: "gpt-5",
-            pi_api: "openai-compatible",
-            pi_baseUrl: `${GATEWAY_ANTHROPIC_BASE_URL}/responses`,
-            platform: "openai",
+            default_model: groupModelsMap.nexusmind_openai?.[0] || "gpt-5",
+            pi_api: "openai-responses",
+            pi_baseUrl: GATEWAY_OPENAI_BASE_URL,
+            platform: "responses",
             rate_multiplier: 1,
             enabled: true,
           });
           effectiveKeys.nexusmind_responses = effectiveKeys.nexusmind_openai;
+          groupModelsMap.nexusmind_responses = [...(groupModelsMap.nexusmind_openai || [])];
         }
 
-        // Carrega modelos aprovados no Eval/Control Plane (~/.buzz/.scratch/model-control-plane.json)
-        const controlPlaneApproved = new Set<string>();
-        const controlPlaneBlocked = new Set<string>();
-        if (typeof (ctx as any)?.host?.readFile === "function") {
-          for (const cpPath of [
-            "~/.buzz/.scratch/model-control-plane.json",
-            "/Users/heltonfraga/.buzz/.scratch/model-control-plane.json",
-          ]) {
-            try {
-              const raw = await (ctx as any).host.readFile(cpPath);
-              if (!raw) continue;
-              const txt = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-              const cp = JSON.parse(txt);
-              if (Array.isArray(cp?.models)) {
-                for (const m of cp.models) {
-                  const mid = String(m?.model || "").trim().toLowerCase();
-                  if (!mid) continue;
-                  if (m.policyState === "blocked" || m.online === false) {
-                    controlPlaneBlocked.add(mid);
-                  } else if (m.evalApproved && m.online) {
-                    controlPlaneApproved.add(mid);
-                  }
-                }
-                break;
-              }
-            } catch {}
-          }
-        }
-
-        const validatedLowerSet = new Set<string>(controlPlaneApproved);
-        const failedLowerSet = new Set<string>(controlPlaneBlocked);
-        for (const [mid, q] of Object.entries(qualityBench || {})) {
-          const low = String(mid || "").trim().toLowerCase();
-          if (!low) continue;
-          if (q?.online && q?.toolCallOk) validatedLowerSet.add(low);
-          else if (q && (!q.online || q.toolCallOk === false)) failedLowerSet.add(low);
-        }
-        for (const [mid, t] of Object.entries(modelTests || {})) {
-          const low = String(mid || "").trim().toLowerCase();
-          if (!low) continue;
-          if (t?.status === "ok") validatedLowerSet.add(low);
-          else if (t?.status === "error") failedLowerSet.add(low);
-        }
-
-        const groupModelsMap: Record<string, string[]> = {};
-        for (const sp of syncProviders) {
-          groupModelsMap[sp.id] = [];
-        }
-
-        const candidateIds = new Set<string>();
-        for (const item of models) if (item?.id) candidateIds.add(String(item.id));
-        for (const mid of Object.keys(qualityBench || {})) candidateIds.add(mid);
-        for (const mid of Object.keys(modelTests || {})) candidateIds.add(mid);
-        for (const mid of controlPlaneApproved) {
-          const exact = models.find((m: any) => String(m?.id || "").toLowerCase() === mid)?.id || mid;
-          candidateIds.add(exact);
-        }
-
-        for (const mid of candidateIds) {
-          if (!mid || disabledModels.includes(mid) || isUnsupportedAgentModel(mid)) continue;
-          const low = mid.toLowerCase();
-          if (failedLowerSet.has(low)) continue;
-          const itemObj = models.find((m: any) => m?.id === mid) || { id: mid };
-          const grps = getModelGroups(itemObj, activeGroupsMap);
-          const primaryGrp = grps[0];
-          if (getModelAccessMode(mid, primaryGrp, vipPolicy, disabledModels) === "blocked") continue;
-          // Filtro estrito para o dropdown nativo do Buzz: somente modelos testados e validados
-          // (exceto grupos Gemini novos cuja lista ainda não passou pelo Eval, preservando modelos reais do /v1/models)
-          const hasExplicitNewGroup = grps.some((g) => activeGroupsMap[g]?.platformKey === "gemini");
-          if (validatedLowerSet.size > 0 && !validatedLowerSet.has(low) && !hasExplicitNewGroup) continue;
-
-          for (const g of grps) {
-            if (groupModelsMap[g] && !groupModelsMap[g].includes(mid)) {
-              groupModelsMap[g].push(mid);
-            }
-          }
-        }
-
-        // Fallback seguro caso algum grupo ainda não tenha nenhum modelo listado
-        for (const sp of syncProviders) {
-          if (!groupModelsMap[sp.id] || groupModelsMap[sp.id].length === 0) {
-            groupModelsMap[sp.id] = [sp.default_model];
-          }
-        }
-
-        // Ordena os modelos validados por ranking real (uso + qualidade + ping)
+        // Ordena modelos por ranking mantendo 100% do catálogo (sem teto arbitrário de 40 no Goose)
         let usageData: { byModel: Record<string, any>; sampleSize: number } = { byModel: {}, sampleSize: 0 };
         try {
           usageData = await loadGatewayUsageByModel(ctx);
@@ -2656,7 +2674,7 @@ subprocess.run([sys.executable, script_path])
         const gooseModelsMap = selectTopGooseModelsByGroup({
           groupModelsMap,
           groups: activeGroupsMap,
-          catalogModels: models,
+          catalogModels: cat.flatModels.length > 0 ? cat.flatModels : models,
           usageByModel: usageData.byModel,
           usageSampleSize: usageData.sampleSize,
           liveProbes: modelTests,
@@ -2668,6 +2686,8 @@ subprocess.run([sys.executable, script_path])
           providers: syncProviders,
           groupModels: groupModelsMap,
           gooseModels: gooseModelsMap,
+          catalog: cat.catalog,
+          includeRouter: true,
         };
 
         const pythonSyncScript = `
@@ -2680,11 +2700,22 @@ import sync_providers
 res = sync_providers.sync_from_payload(payload, update_keychain=True)
 print("SYNC_SUCCESS", json.dumps(res))
 `;
+        let syncResult: any = null;
         if (ctx.host && ctx.host.spawn) {
+          let stdout = "";
           const proc = await ctx.host.spawn("python", {
             args: [pythonSyncScript],
+            onStdout: (chunk: string) => {
+              stdout += chunk;
+            },
           });
           await proc.exited;
+          const markerIdx = stdout.lastIndexOf("SYNC_SUCCESS ");
+          if (markerIdx !== -1) {
+            try {
+              syncResult = JSON.parse(stdout.slice(markerIdx + "SYNC_SUCCESS ".length).trim());
+            } catch {}
+          }
           await registerRouterProviderViaPlugin(ctx).catch(() => {});
         }
 
@@ -2696,16 +2727,31 @@ print("SYNC_SUCCESS", json.dumps(res))
         setLastSyncTime(now);
         localStorage.setItem("nexusmind_last_sync_time", now);
 
-        const totalActive = models.filter((m: any) => !disabledModels.includes(m.id)).length;
+        const piTotal = Object.values(groupModelsMap).reduce((acc, arr) => acc + arr.length, 0);
         const gooseTotal = Object.values(gooseModelsMap).reduce((acc, arr) => acc + arr.length, 0);
+        const allWarnings = [...cat.warnings];
+        if (Array.isArray(syncResult?.warnings)) {
+          for (const w of syncResult.warnings) {
+            if (w?.message && !allWarnings.some((x) => x.providerId === w.provider_id && x.code === w.code)) {
+              allWarnings.push({
+                code: w.code,
+                providerId: w.provider_id,
+                groupName: w.group_name,
+                message: w.message,
+              });
+            }
+          }
+        }
+        setCatalogWarnings(allWarnings);
+        const warnText = allWarnings.length > 0 ? ` Avisos: ${allWarnings.map((w) => w.message).join("; ")}.` : "";
         setStatusMessage({
-          type: "success",
-          text: `Sincronização concluída (${syncProviders.length} provedores)! Goose: ${gooseTotal} modelos (top ${GOOSE_MAX_MODELS_PER_GROUP} por provedor). Pi: ${totalActive} ativos (${disabledModels.length} desativados expurgados).`,
+          type: allWarnings.length > 0 ? "info" : "success",
+          text: `Sincronização concluída (${syncProviders.length} provedores)! Pi: ${piTotal} modelos em packages/nexusmind/catalog.json. Goose: ${gooseTotal} modelos.${warnText}`,
         });
         try {
           (ctx as any)?.notifications?.notify?.({
             title: "NexusMind Gateway",
-            body: `Sincronizado (${syncProviders.length} provedores): ${gooseTotal} modelos no Goose e ${totalActive} ativos no Pi.`,
+            body: `Sincronizado: Pi ${piTotal} modelos, Goose ${gooseTotal} modelos.${warnText}`,
           });
         } catch {}
       } catch (err: any) {

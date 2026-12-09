@@ -1,9 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NEXUSMIND DYNAMIC ACCOUNT GROUPS SERVICE (T158)
+// NEXUSMIND DYNAMIC ACCOUNT GROUPS SERVICE (T158 + T177)
 // Constrói dinamicamente a lista de grupos da conta a partir da API do Sub2API:
 //   - GET /api/v1/groups/available  (routes/user.go:151)
 //   - GET /api/v1/groups/rates      (routes/user.go:152)
 //   - GET /api/v1/keys              (routes/user.go:142)
+//   - MCP user_list_api_keys -> group (grupos das chaves do usuário, sem grupos públicos)
 // Contrato honesto ResourceState<AccountGroup[]> (live | stale | error | empty, fetched_at).
 // Apresentação por platform usando exclusivamente tokens do host Buzz (--accent-*), ZERO hex.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -26,6 +27,12 @@ import type { CanonicalGroupDef } from "./smart-router";
 
 export type PlatformLogoKey = "openai" | "claude" | "gemini" | "grok" | "generic";
 
+export type PiApiKind =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
+
 export interface PlatformPresentation {
   platformKey: string;
   label: string;
@@ -36,7 +43,7 @@ export interface PlatformPresentation {
   engine: "openai" | "anthropic";
   baseUrl: string;
   nativeBaseUrl?: string;
-  piApi: "openai-compatible" | "anthropic-messages";
+  piApi: PiApiKind;
   piBaseUrl: string;
   apiKeyEnv: string;
   defaultModel: string;
@@ -58,6 +65,8 @@ export interface AccountGroup extends CanonicalGroupDef {
   isExclusive: boolean;
   status: string;
   hasActiveKey: boolean;
+  hasLocalSecret: boolean;
+  missingSecretWarning: string | null;
   enabled: boolean;
   disabledReason: string | null;
   activeKeyId: number | null;
@@ -65,7 +74,7 @@ export interface AccountGroup extends CanonicalGroupDef {
   engine: "openai" | "anthropic";
   baseUrl: string;
   nativeBaseUrl?: string;
-  piApi: "openai-compatible" | "anthropic-messages";
+  piApi: PiApiKind;
   piBaseUrl: string;
   apiKeyEnv: string;
   isGenericPlatform: boolean;
@@ -85,10 +94,21 @@ export interface DynamicSyncProviderSpec {
   default_ctx: number;
   default_out: number;
   default_model: string;
-  pi_api: "openai-compatible" | "anthropic-messages";
+  pi_api: PiApiKind;
   pi_baseUrl: string;
   rate_multiplier: number;
   enabled: boolean;
+  has_active_key?: boolean;
+  has_local_secret?: boolean;
+  missing_secret_warning?: string | null;
+}
+
+export function isUsableApiKeySecret(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const s = raw.trim();
+  if (s.length < 8) return false;
+  if (s.includes("***") || s.includes("...") || s.includes("••")) return false;
+  return true;
 }
 
 function resolveGatewayOrigin(): string {
@@ -104,12 +124,15 @@ function resolveGatewayOrigin(): string {
 export const GATEWAY_ANTHROPIC_BASE_URL = resolveGatewayOrigin();
 export const GATEWAY_OPENAI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1`;
 export const GATEWAY_GEMINI_NATIVE_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1beta`;
+export const GATEWAY_ANTIGRAVITY_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/antigravity`;
+export const GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/antigravity/v1beta`;
 
 function envVarFor(prefix: string): string {
   return `${prefix}_API_KEY`;
 }
 
 // Mapa de apresentação por platform — 100% tokens do host Buzz (--accent-*), ZERO cores hex.
+// APIs e baseUrls validados contra Pi 1.8.0 + contrato v1.1 (pi-package/README.md + gateway.go).
 export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresentation>> = Object.freeze({
   openai: {
     platformKey: "openai",
@@ -120,7 +143,7 @@ export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresenta
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
+    piApi: "openai-responses",
     piBaseUrl: GATEWAY_OPENAI_BASE_URL,
     apiKeyEnv: envVarFor("OPENAI"),
     defaultModel: "gpt-6.1-terra",
@@ -155,8 +178,8 @@ export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresenta
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
     nativeBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
-    piApi: "openai-compatible",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "google-generative-ai",
+    piBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
     apiKeyEnv: envVarFor("GEMINI"),
     defaultModel: "gemini-2.5-flash",
     defaultCtx: 1048576,
@@ -172,8 +195,9 @@ export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresenta
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    nativeBaseUrl: GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL,
+    piApi: "google-generative-ai",
+    piBaseUrl: GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL,
     apiKeyEnv: envVarFor("ANTIGRAVITY"),
     defaultModel: "gemini-2.5-flash",
     defaultCtx: 1048576,
@@ -189,7 +213,7 @@ export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresenta
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
+    piApi: "openai-completions",
     piBaseUrl: GATEWAY_OPENAI_BASE_URL,
     apiKeyEnv: envVarFor("GROK"),
     defaultModel: "grok-4.5",
@@ -252,7 +276,7 @@ export function getPlatformPresentation(rawPlatform: string | null | undefined, 
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-compatible",
+    piApi: "openai-completions",
     piBaseUrl: GATEWAY_OPENAI_BASE_URL,
     apiKeyEnv: envVarFor(`NEXUSMIND_${envSlug}`),
     defaultModel: "",
@@ -296,25 +320,17 @@ export interface BuildAccountGroupsInput {
   keys?: ApiKeyDto[];
   rates?: Record<string, number> | null;
   localKeys?: Record<string, string>;
+  /**
+   * T177: quando true (e há chaves do usuário), restringe aos grupos das chaves do usuário
+   * (`user_list_api_keys -> group`), evitando grupos públicos sem chave (`Gratuito`, `testeOmni`, `OpenCode`).
+   */
+  onlyKeyedGroups?: boolean;
 }
 
 export function buildAccountGroupsFromApi(input: BuildAccountGroupsInput): AccountGroup[] {
   const keysList = Array.isArray(input.keys) ? input.keys : [];
   const ratesMap = input.rates && typeof input.rates === "object" ? input.rates : {};
   const localKeys = input.localKeys && typeof input.localKeys === "object" ? input.localKeys : {};
-
-  // Mescla /groups/available com grupos embutidos em /keys[].group (evita perder grupos exclusivos já com chave)
-  const mergedGroupById = new Map<number, GroupDto>();
-  for (const g of Array.isArray(input.groups) ? input.groups : []) {
-    if (g && typeof g.id === "number") {
-      mergedGroupById.set(g.id, g);
-    }
-  }
-  for (const k of keysList) {
-    if (k?.group && typeof k.group.id === "number" && !mergedGroupById.has(k.group.id)) {
-      mergedGroupById.set(k.group.id, k.group);
-    }
-  }
 
   // Indexa chaves ativas por group_id
   const activeKeyByGroupId = new Map<number, ApiKeyDto>();
@@ -324,6 +340,25 @@ export function buildAccountGroupsFromApi(input: BuildAccountGroupsInput): Accou
     if (!isKeyActive) continue;
     if (!activeKeyByGroupId.has(k.group_id)) {
       activeKeyByGroupId.set(k.group_id, k);
+    }
+  }
+
+  const restrictToKeyed = Boolean(input.onlyKeyedGroups) && activeKeyByGroupId.size > 0;
+
+  // Mescla /groups/available com grupos embutidos em /keys[].group (evita perder grupos exclusivos já com chave)
+  const mergedGroupById = new Map<number, GroupDto>();
+  for (const g of Array.isArray(input.groups) ? input.groups : []) {
+    if (g && typeof g.id === "number") {
+      if (restrictToKeyed && !activeKeyByGroupId.has(g.id)) continue;
+      mergedGroupById.set(g.id, g);
+    }
+  }
+  for (const k of keysList) {
+    if (k?.group && typeof k.group.id === "number") {
+      if (restrictToKeyed && !activeKeyByGroupId.has(k.group.id)) continue;
+      if (!mergedGroupById.has(k.group.id)) {
+        mergedGroupById.set(k.group.id, k.group);
+      }
     }
   }
 
@@ -351,8 +386,19 @@ export function buildAccountGroupsFromApi(input: BuildAccountGroupsInput): Accou
     const activeKey = activeKeyByGroupId.get(g.id) || null;
     const localKeyVal = typeof localKeys[providerId] === "string" ? localKeys[providerId].trim() : "";
     const apiKeyVal = typeof activeKey?.key === "string" ? activeKey.key.trim() : "";
-    const effectiveKey = apiKeyVal || localKeyVal;
-    const hasActiveKey = Boolean(activeKey || localKeyVal);
+    const effectiveKey = isUsableApiKeySecret(apiKeyVal)
+      ? apiKeyVal
+      : isUsableApiKeySecret(localKeyVal)
+      ? localKeyVal
+      : "";
+    const hasLocalSecret = Boolean(effectiveKey);
+    const hasActiveKey = Boolean(activeKey || hasLocalSecret);
+
+    const cleanName = String(g.name || presentation.label).trim() || presentation.label;
+    const missingSecretWarning =
+      hasActiveKey && !hasLocalSecret
+        ? `chave ${cleanName} sem segredo neste computador`
+        : null;
 
     const groupStatus = String(g.status || "active").toLowerCase();
     const isGroupActive = groupStatus === "active";
@@ -363,6 +409,8 @@ export function buildAccountGroupsFromApi(input: BuildAccountGroupsInput): Accou
       disabledReason = `Grupo inativo na conta (${groupStatus})`;
     } else if (!hasActiveKey) {
       disabledReason = "Sem chave ativa vinculada a este grupo";
+    } else if (missingSecretWarning) {
+      disabledReason = missingSecretWarning;
     }
 
     const overrideRate = ratesMap[String(g.id)];
@@ -373,7 +421,6 @@ export function buildAccountGroupsFromApi(input: BuildAccountGroupsInput): Accou
         ? g.rate_multiplier
         : 1;
 
-    const cleanName = String(g.name || presentation.label).trim() || presentation.label;
     const displayName = cleanName.toLowerCase().startsWith("nexusmind")
       ? cleanName
       : `NexusMind ${cleanName}`;
@@ -397,6 +444,8 @@ export function buildAccountGroupsFromApi(input: BuildAccountGroupsInput): Accou
       isExclusive: Boolean(g.is_exclusive),
       status: groupStatus,
       hasActiveKey,
+      hasLocalSecret,
+      missingSecretWarning,
       enabled,
       disabledReason,
       activeKeyId: activeKey?.id ?? null,
@@ -435,7 +484,7 @@ export function getOfflineFallbackGroups(localKeys: Record<string, string> = {})
   return seeds.map((seed) => {
     const pres = getPlatformPresentation(seed.platform, seed.name);
     const localKey = typeof localKeys[seed.id] === "string" ? localKeys[seed.id].trim() : "";
-    const hasKey = Boolean(localKey);
+    const hasKey = isUsableApiKeySecret(localKey);
     return {
       id: seed.id,
       groupId: null,
@@ -453,11 +502,13 @@ export function getOfflineFallbackGroups(localKeys: Record<string, string> = {})
       isExclusive: false,
       status: "offline",
       hasActiveKey: hasKey,
+      hasLocalSecret: hasKey,
+      missingSecretWarning: hasKey ? null : `chave ${seed.name} sem segredo neste computador`,
       enabled: hasKey,
       disabledReason: hasKey ? null : "Sem conexão e sem chave local em auth.json",
       activeKeyId: null,
       activeKeyName: null,
-      defaultKey: localKey,
+      defaultKey: hasKey ? localKey : "",
       defaultModel: pres.defaultModel,
       defaultCtx: pres.defaultCtx,
       defaultOut: pres.defaultOut,
@@ -490,6 +541,7 @@ export interface LoadAccountGroupsOptions {
   localKeys?: Record<string, string>;
   timeoutMs?: number;
   now?: () => Date;
+  onlyKeyedGroups?: boolean;
 }
 
 export async function loadAccountGroups(
@@ -504,7 +556,8 @@ export async function loadAccountGroups(
   let ratesRes: ResourceState<Record<string, number>> | null = null;
 
   if (useMcp) {
-    // T166: com token MCP, consulta exclusivamente /api/v1/mcp (zero chamadas REST /keys ou /groups/available)
+    // T166/T177: com token MCP, consulta user_list_api_keys (fonte dos grupos do usuário)
+    // e user_list_groups apenas para enriquecer descrição/rate_multiplier — nunca exibe grupos públicos sem chave.
     const mcpClient = createNexusMindMcpClient(ctx, {
       mcpUrl: options.mcpUrl,
       getToken: () => resolvedToken,
@@ -552,16 +605,21 @@ export async function loadAccountGroups(
       data: null,
       fetched_at: groupsRes.fetched_at || keysRes.fetched_at || null,
       source: groupsRes.source,
-      route: useMcp ? "mcp:user_list_groups" : "/groups/available",
+      route: useMcp ? "mcp:user_list_api_keys" : "/groups/available",
       error: groupsRes.error || keysRes.error,
     };
   }
+
+  // T177: quando há chaves do usuário, mostra/sincroniza apenas os grupos das chaves do usuário
+  // (nunca grupos públicos como Gratuito/testeOmni/OpenCode sem chave).
+  const onlyKeyedGroups = options.onlyKeyedGroups !== undefined ? options.onlyKeyedGroups : rawKeys.length > 0;
 
   const built = buildAccountGroupsFromApi({
     groups: rawGroups,
     keys: rawKeys,
     rates: rawRates,
     localKeys: options.localKeys,
+    onlyKeyedGroups,
   });
 
   const isAnyStale = groupsRes.status === "stale" || keysRes.status === "stale";
@@ -573,7 +631,7 @@ export async function loadAccountGroups(
     data: built,
     fetched_at: groupsRes.fetched_at || keysRes.fetched_at || (options.now ? options.now() : new Date()).toISOString(),
     source: groupsRes.source !== "none" ? groupsRes.source : keysRes.source,
-    route: useMcp ? "mcp:user_list_groups" : "/groups/available",
+    route: useMcp ? "mcp:user_list_api_keys" : "/groups/available",
     ...(groupsRes.error || keysRes.error ? { error: groupsRes.error || keysRes.error } : {}),
   };
 }
@@ -603,8 +661,10 @@ export function buildDynamicSyncProviders(groups: AccountGroup[]): Record<string
       pi_baseUrl: g.piBaseUrl,
       rate_multiplier: g.rateMultiplier,
       enabled: g.enabled,
+      has_active_key: g.hasActiveKey,
+      has_local_secret: g.hasLocalSecret,
+      missing_secret_warning: g.missingSecretWarning,
     };
   }
   return out;
 }
-

@@ -1495,6 +1495,8 @@ export function catalogGroupsToAccountGroups(
       apiKeyEnv: pres.apiKeyEnv,
       isGenericPlatform: pres.isGeneric,
       isOfflineFallback: false,
+      hasLocalSecret: Boolean(localKeyVal),
+      missingSecretWarning: g.needs_key_paste ? (g.warning || `chave ${g.name} sem segredo neste computador`) : null,
     };
   });
 }
