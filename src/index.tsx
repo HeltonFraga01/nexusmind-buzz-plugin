@@ -381,6 +381,16 @@ import {
   type CatalogSyncResult,
   type ModelCatalogService,
 } from "./services/model-catalog";
+import {
+  PERSIST_GROUP_SECRETS_PY,
+  extractActiveGroupSecrets,
+  diffNewLocalSecrets,
+  persistLocalGroupSecrets,
+  createAndPersistGroupKey,
+  type GroupKeyTarget,
+  type PersistSecretsResult,
+  type CreateGroupKeyResult,
+} from "./services/group-keys-sync";
 export { inferCanonicalGroupForModel } from "./services/model-ranking";
 
 export {
@@ -708,6 +718,14 @@ export {
   type CatalogModelPrice,
   type CatalogSyncResult,
   type ModelCatalogService,
+  PERSIST_GROUP_SECRETS_PY,
+  extractActiveGroupSecrets,
+  diffNewLocalSecrets,
+  persistLocalGroupSecrets,
+  createAndPersistGroupKey,
+  type GroupKeyTarget,
+  type PersistSecretsResult,
+  type CreateGroupKeyResult,
 };
 
 export const GOOSE_MAX_MODELS_PER_GROUP: number | null = null;
@@ -1534,12 +1552,50 @@ export function apply(ctx: Context) {
     );
     const [missingKeyDrafts, setMissingKeyDrafts] = React.useState<Record<string, string>>({});
     const [savingLocalSecretGroup, setSavingLocalSecretGroup] = React.useState<string | null>(null);
+    const [creatingKeyGroup, setCreatingKeyGroup] = React.useState<string | null>(null);
 
     const catalogService = React.useMemo<ModelCatalogService>(
       () =>
         createModelCatalogService(ctx, {
           getToken: () => loadPersistedAccountToken(ctx),
           getLocalKeys: () => readAllLocalGroupKeys(ctx).catch(() => ({})),
+          fetchAccountKeys: async () => {
+            const tok = await loadPersistedAccountToken(ctx).catch(() => null);
+            if (!tok) return [];
+            // T204: consulta /keys da conta logada (REST com fallback MCP) para sincronizar segredos ativos
+            if (!shouldUseMcp(tok)) {
+              const restRes = await createNexusMindApiClient(ctx as any, {
+                getToken: () => tok,
+                userAgent: "BuzzDesktop/2.3",
+              })
+                .listApiKeys({ page: 1, page_size: 100 })
+                .catch(() => null);
+              if (restRes?.data?.items && restRes.data.items.length > 0) {
+                return restRes.data.items;
+              }
+            }
+            const mcpRes = await createNexusMindMcpClient(ctx as any, {
+              getToken: () => tok,
+              sessionManager: getAccountSessionManager(ctx),
+              userAgent: "BuzzDesktop/2.3",
+            })
+              .listApiKeys({ page: 1, page_size: 100 }, { bypassCache: true })
+              .catch(() => null);
+            if (mcpRes?.data?.items && mcpRes.data.items.length > 0) {
+              return mcpRes.data.items;
+            }
+            const restFallback = await createNexusMindApiClient(ctx as any, {
+              getToken: () => tok,
+              userAgent: "BuzzDesktop/2.3",
+            })
+              .listApiKeys({ page: 1, page_size: 100 })
+              .catch(() => null);
+            return restFallback?.data?.items || [];
+          },
+          saveLocalKeys: async (map) => {
+            await persistLocalGroupSecrets(ctx, map);
+            _spawnedAuthCache = null;
+          },
         }),
       []
     );
@@ -1549,15 +1605,19 @@ export function apply(ctx: Context) {
         if (syncRes.snapshot) {
           setCatalogSnapshot(syncRes.snapshot);
           if (syncRes.snapshot.groups.length > 0) {
-            const mapped = catalogGroupsToAccountGroups(syncRes.snapshot.groups);
-            setActiveAccountGroups(mapped);
-            setAccountGroupsState({
-              status: "live",
-              data: mapped,
-              fetched_at: syncRes.snapshot.synced_at,
-              source: syncRes.snapshot.source === "cache" ? "cache" : "mcp",
-              route: "user_get_model_catalog",
-            });
+            void readAllLocalGroupKeys(ctx)
+              .catch(() => ({} as Record<string, string>))
+              .then((localKeys) => {
+                const mapped = catalogGroupsToAccountGroups(syncRes.snapshot!.groups, localKeys);
+                setActiveAccountGroups(mapped);
+                setAccountGroupsState({
+                  status: "live",
+                  data: mapped,
+                  fetched_at: syncRes.snapshot!.synced_at,
+                  source: syncRes.snapshot!.source === "cache" ? "cache" : "mcp",
+                  route: "user_get_model_catalog",
+                });
+              });
           }
         }
         if (syncRes.banner) {
@@ -1578,36 +1638,14 @@ export function apply(ctx: Context) {
     const handleSaveGroupLocalSecret = async (providerId: string, secretOverride?: string) => {
       const secret = String(secretOverride ?? missingKeyDrafts[providerId] ?? "").trim();
       if (!secret) {
-        setStatusMessage({ type: "error", text: "Cole a chave sk-... do grupo antes de salvar." });
+        setStatusMessage({ type: "error", text: "Informe a chave de API do grupo antes de salvar." });
         return;
       }
       setSavingLocalSecretGroup(providerId);
       try {
         if (ctx.host && ctx.host.spawn) {
-          const pyScript = `
-import json, os, sys
-provider_id = sys.argv[1]
-secret = sys.argv[2]
-auth_path = os.path.expanduser("~/.buzz/.pi/auth.json")
-os.makedirs(os.path.dirname(auth_path), exist_ok=True)
-data = {}
-if os.path.exists(auth_path):
-    try:
-        with open(auth_path, "r", encoding="utf-8") as f:
-            parsed = json.load(f)
-            if isinstance(parsed, dict):
-                data = parsed
-    except Exception:
-        data = {}
-data[provider_id] = {"type": "api_key", "key": secret}
-tmp_path = auth_path + ".tmp"
-with open(tmp_path, "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-os.chmod(tmp_path, 0o600)
-os.replace(tmp_path, auth_path)
-os.chmod(auth_path, 0o600)
-`;
-          await ctx.host.spawn("python", { args: [pyScript, providerId, secret] });
+          await persistLocalGroupSecrets(ctx, { [providerId]: secret });
+          _spawnedAuthCache = null;
         }
         setMissingKeyDrafts((prev) => {
           const next = { ...prev };
@@ -1627,6 +1665,48 @@ os.chmod(auth_path, 0o600)
         });
       } finally {
         setSavingLocalSecretGroup(null);
+      }
+    };
+
+    const handleCreateGroupKey = async (grp: CatalogGroupEntry) => {
+      setCreatingKeyGroup(grp.provider_id);
+      try {
+        const tok = await loadPersistedAccountToken(ctx).catch(() => null);
+        if (!tok) {
+          setStatusMessage({ type: "error", text: "Conecte sua conta NexusMind antes de criar uma chave." });
+          return;
+        }
+        const apiClient = createNexusMindApiClient(ctx as any, {
+          getToken: () => tok,
+          userAgent: "BuzzDesktop/2.3",
+        });
+        const created = await createAndPersistGroupKey({
+          apiClient,
+          group: { id: grp.id, provider_id: grp.provider_id, name: grp.name },
+          saveLocalKeys: async (map) => {
+            await persistLocalGroupSecrets(ctx, map);
+            _spawnedAuthCache = null;
+          },
+        });
+        if (!created.ok) {
+          setStatusMessage({
+            type: "error",
+            text: created.error || `Falha ao criar chave para ${grp.name}.`,
+          });
+          return;
+        }
+        const syncRes = await catalogService.notifyKeyChanged();
+        setStatusMessage({
+          type: "success",
+          text: syncRes.banner || `Chave criada para ${grp.name} e salva localmente com segurança (0600).`,
+        });
+      } catch (err: any) {
+        setStatusMessage({
+          type: "error",
+          text: `Erro ao criar chave para ${grp.name}: ${err?.message || "falha desconhecida"}`,
+        });
+      } finally {
+        setCreatingKeyGroup(null);
       }
     };
 
@@ -3209,10 +3289,10 @@ print("SYNC_SUCCESS", json.dumps(res))
                 )
               );
 
-              // 2. BARRA DE STATUS DISCRETA (logo abaixo da navegação) + aviso de chave sem segredo local (T181)
-              const missingSecretGroups = (catalogSnapshot?.groups || []).filter((g) => g.needs_key_paste);
+              // 2. BARRA DE STATUS DISCRETA (T204: conectado nunca pede colar chave; grupo sem chave oferece 'Criar chave para <grupo>')
+              const keylessGroups = (catalogSnapshot?.groups || []).filter((g) => !g.has_key);
               const statusBanner =
-                statusMessage || missingSecretGroups.length > 0
+                statusMessage || keylessGroups.length > 0
                   ? h(
                       "div",
                       { style: { display: "flex", flexDirection: "column", gap: "8px" } },
@@ -3242,44 +3322,35 @@ print("SYNC_SUCCESS", json.dumps(res))
                             )
                           )
                         : null,
-                      ...missingSecretGroups.map((grp) =>
+                      ...keylessGroups.map((grp) =>
                         h(
                           "div",
                           {
-                            key: `missing-secret-${grp.id}`,
+                            key: `keyless-group-${grp.id}`,
                             className: "nm-status-banner",
                             role: "status",
-                            "data-tone": "warn",
+                            "data-tone": "info",
+                            "data-keyless-banner": grp.provider_id,
                           },
                           h(
                             "span",
                             null,
-                            `${grp.name}: ${grp.warning || MISSING_LOCAL_SECRET_WARNING}`
+                            `${grp.name}: sem chave ativa na sua conta.`
                           ),
                           h(
-                            "div",
-                            { style: { display: "flex", alignItems: "center", gap: "6px" } },
-                            h("input", {
-                              type: "password",
-                              placeholder: "Colar chave sk-... (uma vez)",
-                              value: missingKeyDrafts[grp.provider_id] || "",
-                              onChange: (e: any) =>
-                                setMissingKeyDrafts((prev) => ({
-                                  ...prev,
-                                  [grp.provider_id]: e?.target?.value ?? "",
-                                })),
-                              style: { width: "200px", padding: "4px 8px", fontSize: "12px" },
-                            }),
-                            h(
-                              "button",
-                              {
-                                type: "button",
-                                disabled: savingLocalSecretGroup === grp.provider_id,
-                                onClick: () => void handleSaveGroupLocalSecret(grp.provider_id),
-                                style: { padding: "4px 10px", fontSize: "12px" },
-                              },
-                              savingLocalSecretGroup === grp.provider_id ? "Salvando..." : "Salvar chave"
-                            )
+                            "button",
+                            {
+                              type: "button",
+                              className: "nm-btn",
+                              "data-variant": "primary",
+                              "data-create-key-btn": grp.provider_id,
+                              disabled: creatingKeyGroup === grp.provider_id,
+                              onClick: () => void handleCreateGroupKey(grp),
+                              style: { padding: "4px 10px", fontSize: "12px" },
+                            },
+                            creatingKeyGroup === grp.provider_id
+                              ? "Criando chave..."
+                              : `Criar chave para ${grp.name}`
                           )
                         )
                       )
@@ -3427,6 +3498,9 @@ print("SYNC_SUCCESS", json.dumps(res))
                       onBatchDisableUnavailable: handleBatchDisableUnavailable,
                       onPullModels: handleSyncModelsToBuzz,
                       catalogSnapshot,
+                      isConnected,
+                      onCreateGroupKey: handleCreateGroupKey,
+                      creatingKeyGroup,
                       onSaveGroupLocalSecret: (pid: string, secret: string) =>
                         handleSaveGroupLocalSecret(pid, secret),
                       savingLocalSecretGroup,

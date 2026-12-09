@@ -36,6 +36,11 @@ import {
   getPlatformPresentation,
   normalizePlatformKey,
 } from "./account-groups";
+import {
+  diffNewLocalSecrets,
+  extractActiveGroupSecrets,
+  persistLocalGroupSecrets,
+} from "./group-keys-sync";
 
 export const MODEL_CATALOG_STORAGE_KEY = "nm_model_catalog_snapshot_v1";
 export const CATALOG_STALE_MS = 5 * 60 * 1000; // 5 minutos
@@ -257,6 +262,10 @@ export interface ModelCatalogServiceOptions {
     | Record<string, string>
     | LocalKeyEntry[]
     | Promise<Record<string, string> | LocalKeyEntry[]>;
+  /** T204: busca /keys da conta logada para sincronizar segredos automaticamente */
+  fetchAccountKeys?: () => Promise<Partial<ApiKeyDto>[] | null | undefined>;
+  /** T204: persiste segredos descobertos com permissão 0600 (nunca localStorage) */
+  saveLocalKeys?: (secretsByProvider: Record<string, string>) => Promise<unknown>;
   storage?: KeyValueStorage | null;
   targetWriter?: CatalogTargetWriter;
   piAgentDir?: string;
@@ -1224,7 +1233,10 @@ async function fetchFallbackCatalog(
   mcpClient: NexusMindMcpClient,
   localKeysRaw: Record<string, string> | LocalKeyEntry[] | null | undefined,
   nowIso: string
-): Promise<{ ok: true; snapshot: ModelCatalogSnapshot } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; snapshot: ModelCatalogSnapshot; discoveredSecrets: Record<string, string> }
+  | { ok: false; error: string }
+> {
   const [keysRes, groupsRes] = await Promise.all([
     mcpClient.listApiKeys({ page: 1, page_size: 100 }, { bypassCache: true }),
     mcpClient.listGroups({ bypassCache: true }),
@@ -1271,6 +1283,7 @@ async function fetchFallbackCatalog(
 
   const catalogKeys: CatalogKeySummary[] = [];
   const catalogGroups: CatalogGroupEntry[] = [];
+  const discoveredSecrets: Record<string, string> = {};
 
   for (const g of sortedGroups) {
     const platform = normalizePlatformKey(g.platform, g.name);
@@ -1282,10 +1295,15 @@ async function fetchFallbackCatalog(
       localIdx.byProviderId.get(providerId) || localIdx.byGroupId.get(g.id) || "";
 
     const groupKeySummaries: CatalogKeySummary[] = groupApiKeys.map((k) => {
+      const keyStatus = String(k.status || "active").toLowerCase();
+      const apiSecret = keyStatus === "active" && typeof k.key === "string" && k.key.trim() ? k.key.trim() : "";
       const secretForKey =
         localIdx.byKeyId.get(k.id) ||
-        (typeof k.key === "string" && k.key.trim() ? k.key.trim() : "") ||
+        apiSecret ||
         resolvedSecret;
+      if (apiSecret && !discoveredSecrets[providerId]) {
+        discoveredSecrets[providerId] = apiSecret;
+      }
       if (!resolvedSecret && secretForKey) {
         resolvedSecret = secretForKey;
       }
@@ -1388,7 +1406,7 @@ async function fetchFallbackCatalog(
     groups: catalogGroups,
   };
 
-  return { ok: true, snapshot };
+  return { ok: true, snapshot, discoveredSecrets };
 }
 
 // ── Seletores públicos (consumidos por Overview, ModelsTab e demais telas) ───
@@ -1570,9 +1588,48 @@ export function createModelCatalogService(
     }
 
     const nowIso = new Date(nowFn()).toISOString();
-    const localKeys = options.getLocalKeys
+    const rawLocalKeys = options.getLocalKeys
       ? await Promise.resolve(options.getLocalKeys()).catch(() => ({}))
       : {};
+    const localKeysRecord: Record<string, string> = Array.isArray(rawLocalKeys)
+      ? Object.fromEntries(
+          rawLocalKeys
+            .filter((e) => e?.providerId && e?.secret)
+            .map((e) => [String(e.providerId).trim(), String(e.secret).trim()])
+        )
+      : { ...(rawLocalKeys || {}) };
+
+    const persistDiffIfNeeded = async (
+      incomingSecrets: Record<string, string>
+    ): Promise<Record<string, string>> => {
+      const diff = diffNewLocalSecrets(localKeysRecord, incomingSecrets);
+      if (Object.keys(diff).length === 0) return localKeysRecord;
+      try {
+        if (options.saveLocalKeys) {
+          await options.saveLocalKeys(diff);
+        } else if (ctx?.host?.spawn) {
+          await persistLocalGroupSecrets(ctx, diff);
+        }
+        Object.assign(localKeysRecord, diff);
+      } catch {
+        // Falha ao persistir em disco não derruba o catálogo; mantém estado honesto
+      }
+      return localKeysRecord;
+    };
+
+    const hydrateAccountSecretsForGroups = async (
+      groups: readonly { id: number; provider_id: string }[]
+    ): Promise<boolean> => {
+      if (!options.fetchAccountKeys || !Array.isArray(groups) || groups.length === 0) return false;
+      const accountKeys = await options.fetchAccountKeys().catch(() => null);
+      if (!Array.isArray(accountKeys) || accountKeys.length === 0) return false;
+      const incoming = extractActiveGroupSecrets(accountKeys, groups);
+      const beforeCount = Object.keys(diffNewLocalSecrets(localKeysRecord, incoming)).length;
+      if (beforeCount === 0) return false;
+      await persistDiffIfNeeded(incoming);
+      return true;
+    };
+
     const prevSnapshot = currentSnapshot;
     const ifNoneMatch = !force && prevSnapshot?.hash ? prevSnapshot.hash : undefined;
 
@@ -1588,8 +1645,22 @@ export function createModelCatalogService(
       if (mcpRes.status === "live" && mcpRes.data) {
         const raw = mcpRes.data;
         if (raw && typeof raw === "object" && raw.unchanged === true && prevSnapshot) {
+          const hydrated = await hydrateAccountSecretsForGroups(prevSnapshot.groups);
+          const updatedGroups = hydrated
+            ? prevSnapshot.groups.map((g) => {
+                const hasSec = g.has_local_secret || Boolean(localKeysRecord[g.provider_id]);
+                const needsPaste = g.has_key && !hasSec;
+                return {
+                  ...g,
+                  has_local_secret: hasSec,
+                  needs_key_paste: needsPaste,
+                  warning: needsPaste ? MISSING_LOCAL_SECRET_WARNING : null,
+                };
+              })
+            : prevSnapshot.groups;
           const refreshed: ModelCatalogSnapshot = {
             ...prevSnapshot,
+            groups: updatedGroups,
             synced_at: nowIso,
           };
           currentSnapshot = refreshed;
@@ -1609,11 +1680,19 @@ export function createModelCatalogService(
           emit(result);
           return result;
         }
-        nextSnapshot = normalizeMcpCatalogPayload(raw, {
-          localKeys,
+        const preliminary = normalizeMcpCatalogPayload(raw, {
+          localKeys: rawLocalKeys,
           nowIso,
           source: "mcp",
         });
+        const hydrated = await hydrateAccountSecretsForGroups(preliminary.groups);
+        nextSnapshot = hydrated
+          ? normalizeMcpCatalogPayload(raw, {
+              localKeys: localKeysRecord,
+              nowIso,
+              source: "mcp",
+            })
+          : preliminary;
       } else if (
         mcpRes.status === "error" &&
         isMcpToolNotFoundError(mcpRes.error?.http_status, mcpRes.error?.message)
@@ -1640,7 +1719,7 @@ export function createModelCatalogService(
     }
 
     if (usedFallback) {
-      const fb = await fetchFallbackCatalog(ctx, mcpClient, localKeys, nowIso);
+      const fb = await fetchFallbackCatalog(ctx, mcpClient, rawLocalKeys, nowIso);
       if (!fb.ok) {
         const result: CatalogSyncResult = {
           status: "error",
@@ -1657,7 +1736,26 @@ export function createModelCatalogService(
         emit(result);
         return result;
       }
-      nextSnapshot = fb.snapshot;
+      // T204: persiste segredos descobertos no fallback e tenta /keys da conta
+      await persistDiffIfNeeded(fb.discoveredSecrets);
+      const hydrated = await hydrateAccountSecretsForGroups(fb.snapshot.groups);
+      if (hydrated || Object.keys(fb.discoveredSecrets).length > 0) {
+        nextSnapshot = {
+          ...fb.snapshot,
+          groups: fb.snapshot.groups.map((g) => {
+            const hasSec = g.has_local_secret || Boolean(localKeysRecord[g.provider_id]);
+            const needsPaste = g.has_key && !hasSec;
+            return {
+              ...g,
+              has_local_secret: hasSec,
+              needs_key_paste: needsPaste,
+              warning: needsPaste ? MISSING_LOCAL_SECRET_WARNING : null,
+            };
+          }),
+        };
+      } else {
+        nextSnapshot = fb.snapshot;
+      }
     }
 
     if (!nextSnapshot) {

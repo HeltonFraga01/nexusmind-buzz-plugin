@@ -1382,8 +1382,11 @@ export interface ModelsTabProps {
   onQuickProtectVips: () => void;
   onBatchDisableUnavailable: () => void;
   onPullModels?: () => void | Promise<void>;
-  // Catálogo dinâmico vivo (T181/T189)
+  // Catálogo dinâmico vivo (T181/T189/T204)
   catalogSnapshot?: ModelCatalogSnapshot | null;
+  isConnected?: boolean;
+  onCreateGroupKey?: (group: CatalogGroupEntry) => void | Promise<void>;
+  creatingKeyGroup?: string | null;
   onSaveGroupLocalSecret?: (providerId: string, secret: string) => void | Promise<void>;
   savingLocalSecretGroup?: string | null;
   // Opcionais para testes/vitrine determinísticos (nunca preenchidos com números fixos em produção)
@@ -1886,6 +1889,10 @@ export function createModelsTabComponent(ctx: any) {
       () => catalogGroups.filter((g: CatalogGroupEntry) => g.needs_key_paste),
       [catalogGroups]
     );
+    const keylessGroups: CatalogGroupEntry[] = React.useMemo(
+      () => catalogGroups.filter((g: CatalogGroupEntry) => !g.has_key),
+      [catalogGroups]
+    );
     const missingSecretSet: Set<string> = React.useMemo(
       () => new Set(missingSecretGroups.map((g: CatalogGroupEntry) => g.provider_id)),
       [missingSecretGroups]
@@ -2260,8 +2267,70 @@ export function createModelsTabComponent(ctx: any) {
         hostIcons,
       }),
 
-      // 1b. Aviso de grupos com chave sem segredo local neste computador (T181/T189)
-      missingSecretGroups.length > 0 &&
+      // 1b. T204: quando conectado, grupo sem chave oferece 'Criar chave para <grupo>' (sem campo de colar).
+      // Quando desconectado, colar chave manual fica recolhido dentro de 'Usar outra chave'.
+      props.isConnected &&
+        keylessGroups.length > 0 &&
+        h(
+          "div",
+          {
+            className: "nm-keyless-groups-list",
+            "data-keyless-groups-panel": "true",
+            style: { display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" },
+          },
+          ...keylessGroups.map((grp: CatalogGroupEntry) => {
+            const isCreating = props.creatingKeyGroup === grp.provider_id;
+            return h(
+              "div",
+              {
+                key: `keyless-${grp.provider_id}`,
+                className: "nm-status-banner",
+                "data-tone": "info",
+                "data-keyless-group": grp.provider_id,
+                style: {
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "10px",
+                  padding: "10px 12px",
+                  borderRadius: "var(--radius-md, 8px)",
+                  border: "1px solid var(--nm-border, currentColor)",
+                  background: "var(--nm-surface, transparent)",
+                },
+              },
+              h(
+                "div",
+                { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: "220px", flex: "1 1 240px" } },
+                h("strong", { style: { fontSize: "13px" } }, grp.name),
+                h(
+                  "span",
+                  { style: { fontSize: "12px", color: "var(--nm-fg-secondary)" } },
+                  "Este grupo ainda não tem uma chave ativa na sua conta."
+                )
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "nm-btn",
+                  "data-variant": "primary",
+                  "data-create-key-btn": grp.provider_id,
+                  disabled: isCreating,
+                  onClick: () => {
+                    if (props.onCreateGroupKey) {
+                      void props.onCreateGroupKey(grp);
+                    }
+                  },
+                },
+                isCreating ? "Criando chave..." : `Criar chave para ${grp.name}`
+              )
+            );
+          })
+        ),
+
+      !props.isConnected &&
+        missingSecretGroups.length > 0 &&
         h(
           "div",
           {
@@ -2287,8 +2356,8 @@ export function createModelsTabComponent(ctx: any) {
                   gap: "10px",
                   padding: "10px 12px",
                   borderRadius: "var(--radius-md, 8px)",
-                  border: "1px solid var(--border, currentColor)",
-                  background: "var(--surface-2, transparent)",
+                  border: "1px solid var(--nm-border, currentColor)",
+                  background: "var(--nm-surface, transparent)",
                 },
               },
               h(
@@ -2302,37 +2371,54 @@ export function createModelsTabComponent(ctx: any) {
                 )
               ),
               h(
-                "div",
-                { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-                h("input", {
-                  type: "password",
-                  className: "nm-input",
-                  "data-paste-secret-input": grp.provider_id,
-                  "aria-label": `Colar chave do grupo ${grp.name}`,
-                  placeholder: "sk-...",
-                  value: draft,
-                  onChange: (e: any) =>
-                    setKeyDrafts((prev: Record<string, string>) => ({
-                      ...prev,
-                      [grp.provider_id]: String(e?.target?.value ?? ""),
-                    })),
-                  style: { minWidth: "180px", padding: "6px 10px", fontSize: "12px" },
-                }),
+                "details",
+                { "data-manual-key-fallback": grp.provider_id },
                 h(
-                  "button",
+                  "summary",
                   {
-                    type: "button",
-                    className: "nm-btn",
-                    "data-variant": "primary",
-                    "data-save-secret-btn": grp.provider_id,
-                    disabled: isSaving || !draft.trim(),
-                    onClick: () => {
-                      if (props.onSaveGroupLocalSecret && draft.trim()) {
-                        void props.onSaveGroupLocalSecret(grp.provider_id, draft.trim());
-                      }
+                    style: {
+                      cursor: "pointer",
+                      fontSize: "12.5px",
+                      fontWeight: 500,
+                      color: "var(--nm-fg)",
+                      userSelect: "none",
                     },
                   },
-                  isSaving ? "Salvando..." : "Salvar chave"
+                  "Usar outra chave"
+                ),
+                h(
+                  "div",
+                  { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "8px" } },
+                  h("input", {
+                    type: "password",
+                    className: "nm-input",
+                    "data-paste-secret-input": grp.provider_id,
+                    "aria-label": `Colar chave do grupo ${grp.name}`,
+                    placeholder: "Chave de API",
+                    value: draft,
+                    onChange: (e: any) =>
+                      setKeyDrafts((prev: Record<string, string>) => ({
+                        ...prev,
+                        [grp.provider_id]: String(e?.target?.value ?? ""),
+                      })),
+                    style: { minWidth: "180px", padding: "6px 10px", fontSize: "12px" },
+                  }),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "nm-btn",
+                      "data-variant": "primary",
+                      "data-save-secret-btn": grp.provider_id,
+                      disabled: isSaving || !draft.trim(),
+                      onClick: () => {
+                        if (props.onSaveGroupLocalSecret && draft.trim()) {
+                          void props.onSaveGroupLocalSecret(grp.provider_id, draft.trim());
+                        }
+                      },
+                    },
+                    isSaving ? "Salvando..." : "Salvar chave"
+                  )
                 )
               )
             );

@@ -545,6 +545,19 @@ export interface ApiKeysListParams {
   group_id?: number;
 }
 
+export interface CreateApiKeyRequestDto {
+  name: string;
+  group_id?: number | null;
+  custom_key?: string | null;
+  ip_whitelist?: string[];
+  ip_blacklist?: string[];
+  quota?: number | null;
+  expires_in_days?: number | null;
+  rate_limit_5h?: number | null;
+  rate_limit_1d?: number | null;
+  rate_limit_7d?: number | null;
+}
+
 export interface ChannelMonitorV2Params {
   range?: "90m" | "24h" | "7d" | "30d";
   platform?: string | string[];
@@ -878,13 +891,15 @@ export function createNexusMindApiClient(
     query?: Record<string, unknown>;
     body?: unknown;
     cacheKey: string;
+    skipCache?: boolean;
+    sanitizeForCache?: (data: T) => T;
     isEmpty?: (data: T) => boolean;
     mcpFallback?: McpFallbackSpec;
   }): Promise<ResourceState<T>> {
     const qs = buildQueryString(params.query);
     const route = `${params.path}${qs}`;
     const fullUrl = `${baseUrl}${route}`;
-    const cached = readCacheEntry<T>(storage, params.cacheKey);
+    const cached = params.skipCache ? null : readCacheEntry<T>(storage, params.cacheKey);
 
     const buildFailureState = (error: ResourceError): ResourceState<T> => {
       if (cached) {
@@ -909,7 +924,10 @@ export function createNexusMindApiClient(
 
     const buildSuccessState = (data: T, source: "rest" | "mcp"): ResourceState<T> => {
       const fetched_at = nowFn().toISOString();
-      writeCacheEntry<T>(storage, params.cacheKey, { data, fetched_at, source });
+      if (!params.skipCache) {
+        const toStore = params.sanitizeForCache ? params.sanitizeForCache(data) : data;
+        writeCacheEntry<T>(storage, params.cacheKey, { data: toStore, fetched_at, source });
+      }
       const empty = data === null || data === undefined || (params.isEmpty ? params.isEmpty(data) : false);
       return {
         status: empty ? "empty" : "live",
@@ -1124,7 +1142,24 @@ export function createNexusMindApiClient(
         path: "/keys",
         query: params as Record<string, unknown>,
         cacheKey: `api_keys:${qs || "default"}`,
+        // T204: nunca persistir segredo `key` em localStorage
+        sanitizeForCache: (d) => ({
+          ...d,
+          items: Array.isArray(d?.items)
+            ? d.items.map(({ key: _secret, ...rest }) => rest)
+            : [],
+        }),
         isEmpty: (d) => !Array.isArray(d?.items) || d.items.length === 0,
+      });
+    },
+
+    createApiKey(payload: CreateApiKeyRequestDto): Promise<ResourceState<ApiKeyDto>> {
+      return requestResource<ApiKeyDto>({
+        method: "POST",
+        path: "/keys",
+        body: payload,
+        cacheKey: "api_keys_create",
+        skipCache: true,
       });
     },
 
