@@ -68,9 +68,11 @@ export {
   renderBrandIcon,
   createBrandIconComponent,
   BRAND_DISPLAY_NAMES,
+  OFFICIAL_ARTWORK,
   type BrandKey,
   type BrandIconProps,
   type HostBrandIconsRegistry,
+  type OfficialArtworkRenderer,
 } from "./brand-icons";
 export {
   ICON_ACTION_CSS,

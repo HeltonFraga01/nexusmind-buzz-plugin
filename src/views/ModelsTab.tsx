@@ -8,7 +8,7 @@
 // - Colunas: Modelo (+ "Usado por N agentes" / "Ainda não usado"), Grupo,
 //   Gasto 30 dias (/usage/dashboard/models, pt-BR tabular-nums), Latência p50, Estado.
 // - Ações em massa consolidadas num único menu "Ações" com confirmação em ações destrutivas.
-// - Ações por linha no menu "…" (Testar, Qualificar, Auto/VIP/Bloq., Ativar/Desativar).
+// - Ações diretas por linha em ícones (Testar, Qualificar, Auto/VIP/Bloq., Ativar/Desativar).
 // - 100% tokens do host Buzz, zero CAIXA ALTA, zero monospace fora de IDs.
 // ─────────────────────────────────────────────────────────────────────────────
 

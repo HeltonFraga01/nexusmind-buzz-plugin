@@ -10,6 +10,8 @@ import {
   resolveBrandFromModelOrPlatform,
   detectHostBrandIcons,
   renderBrandIcon,
+  OFFICIAL_ARTWORK,
+  BRAND_DISPLAY_NAMES,
   renderIconAction,
   ICON_ACTION_CSS,
   getModelGroups,
@@ -97,6 +99,7 @@ test("T167: probe de icones do host e renderBrandIcon usa componente do host ou 
 
   const fallbackNode = renderBrandIcon(React, { model: "gemini-2.5-flash", hostIcons, size: 16 });
   assert.equal(fallbackNode.props["data-host-icon"], "false");
+  assert.equal(fallbackNode.props["data-official-artwork"], "false");
   assert.equal(fallbackNode.props["data-brand"], "gemini");
 });
 
@@ -229,4 +232,68 @@ test("T167: zero cores hex não-semânticas em brand-icons.ts, IconAction.tsx e 
   assert.match(MODELS_TAB_CSS, /flex-wrap:\s*nowrap/);
   assert.match(MODELS_TAB_CSS, /overflow-x:\s*auto/);
   assert.match(MODELS_TAB_CSS, /white-space:\s*nowrap/);
+});
+
+test("T167b: artworks oficiais do Buzz (HarnessLogos.tsx + claude.png + kimi.png) portadas fielmente", () => {
+  const React = createFakeReact();
+  const marcasDir = "/Users/heltonfraga/.buzz/PLANS/nexusmind-v3/marcas";
+  const harnessSrc = fs.readFileSync(path.join(marcasDir, "HarnessLogos.tsx"), "utf8");
+  const claudeB64 = fs.readFileSync(path.join(marcasDir, "claude.png")).toString("base64").slice(0, 48);
+  const kimiB64 = fs.readFileSync(path.join(marcasDir, "kimi.png")).toString("base64").slice(0, 48);
+
+  const expectedSlices = {
+    openai: "M508.749 317.399C516.777 287.314 508.991 253.884",
+    deepseek: "M27.501 8.46875C27.249 8.3457 27.1406 8.58008",
+    grok: "M13.2371 21.0407L24.3186 12.8506C24.8619 12.4491",
+    glm: "M24.51,28.51H5.49c-2.21,0-4-1.79-4-4V5.49",
+    goose: "M43.2098 39.2492L39.8118 36.4522C37.9646 34.9318",
+    pi: "M165.29 165.29 H517.36 V400 H400 V517.36",
+  };
+
+  for (const [brand, slice] of Object.entries(expectedSlices)) {
+    assert.ok(harnessSrc.includes(slice), `Fatia oficial ausente em HarnessLogos.tsx para ${brand}`);
+    assert.equal(typeof OFFICIAL_ARTWORK[brand], "function", `OFFICIAL_ARTWORK deve conter ${brand}`);
+    const node = renderBrandIcon(React, { brand, size: 24 });
+    assert.equal(node.props["data-official-artwork"], "true");
+    const paths = collectNodes(node, (n) => n.type === "path");
+    assert.ok(paths.length >= 1, `${brand} deve renderizar <path> oficial`);
+    const joinedD = paths.map((p) => String(p.props?.d || "")).join(" ");
+    assert.ok(joinedD.includes(slice), `${brand} deve conter exatamente a geometria oficial`);
+  }
+
+  for (const [brand, b64Slice] of [["claude", claudeB64], ["kimi", kimiB64]]) {
+    assert.equal(typeof OFFICIAL_ARTWORK[brand], "function", `OFFICIAL_ARTWORK deve conter ${brand}`);
+    const node = renderBrandIcon(React, { brand, size: 24 });
+    assert.equal(node.props["data-official-artwork"], "true");
+    const imgs = collectNodes(node, (n) => n.type === "image");
+    assert.equal(imgs.length, 1, `${brand} deve renderizar <image> oficial`);
+    assert.ok(String(imgs[0].props?.href || "").includes(`data:image/png;base64,${b64Slice}`));
+  }
+});
+
+test("T167b: marcas sem arquivo oficial renderizam monograma neutro sem <path>", () => {
+  const React = createFakeReact();
+  const unported = ["gemini", "nvidia", "minimax", "qwen", "mistral", "llama", "antigravity", "unknown"];
+  for (const brand of unported) {
+    assert.equal(OFFICIAL_ARTWORK[brand], undefined, `${brand} não deve ter artwork desenhada à mão`);
+    const node = renderBrandIcon(React, { brand, size: 20 });
+    assert.equal(node.props["data-official-artwork"], "false");
+    assert.equal(node.props.title, BRAND_DISPLAY_NAMES[brand]);
+    assert.equal(node.props["aria-label"], BRAND_DISPLAY_NAMES[brand]);
+    assert.equal(collectNodes(node, (n) => n.type === "path").length, 0, `${brand} não deve renderizar <path>`);
+    assert.equal(collectNodes(node, (n) => n.type === "svg").length, 0, `${brand} não deve renderizar <svg>`);
+    assert.equal(collectNodes(node, (n) => n.props?.["data-monogram"] === "true").length, 1);
+  }
+});
+
+test("T167b: NOTICE.md existe com proveniencia e ModelsTab sem comentario obsoleto", () => {
+  const notice = fs.readFileSync(path.resolve("NOTICE.md"), "utf8");
+  assert.match(notice, /block\/buzz-app/);
+  assert.match(notice, /Apache-2\.0/);
+  assert.match(notice, /1ee78872a/);
+  for (const brandName of ["Goose", "Pi", "Claude", "OpenAI", "DeepSeek", "Grok", "GLM", "Kimi"]) {
+    assert.ok(notice.includes(brandName), `NOTICE.md deve citar ${brandName}`);
+  }
+  const modelsTabSrc = fs.readFileSync(path.resolve("src/views/ModelsTab.tsx"), "utf8");
+  assert.doesNotMatch(modelsTabSrc, /menu\s*"…"/);
 });
