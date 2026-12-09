@@ -528,7 +528,7 @@ test("T189.5: Visão geral e Roteamento consomem src/services/model-catalog.ts",
     catalogSnapshot: snapshot,
   });
 
-  const providersInRanking = new Set(ranking.models.map((m) => m.provider || m.groupId));
+  const providersInRanking = new Set(ranking.models.map((m) => m.group || m.provider || m.groupId));
   for (const expectedProvider of [
     "nexusmind_gemini",
     "nexusmind_grok",
