@@ -27,7 +27,11 @@ import type { CanonicalGroupDef } from "./smart-router";
 
 export type PlatformLogoKey = "openai" | "claude" | "gemini" | "grok" | "generic";
 
-export type PiApiKind = "openai-completions" | "openai-responses" | "anthropic-messages";
+export type PiApiKind =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
 
 export interface PlatformPresentation {
   platformKey: string;
@@ -120,13 +124,15 @@ function resolveGatewayOrigin(): string {
 export const GATEWAY_ANTHROPIC_BASE_URL = resolveGatewayOrigin();
 export const GATEWAY_OPENAI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1`;
 export const GATEWAY_GEMINI_NATIVE_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1beta`;
+export const GATEWAY_ANTIGRAVITY_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/antigravity`;
+export const GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/antigravity/v1beta`;
 
 function envVarFor(prefix: string): string {
   return `${prefix}_API_KEY`;
 }
 
 // Mapa de apresentação por platform — 100% tokens do host Buzz (--accent-*), ZERO cores hex.
-// APIs e baseUrls validados contra Pi 1.8.0 (pi-ai/types/types.d.ts:22 e dist/api/*.js).
+// APIs e baseUrls validados contra Pi 1.8.0 + contrato v1.1 (pi-package/README.md + gateway.go).
 export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresentation>> = Object.freeze({
   openai: {
     platformKey: "openai",
@@ -137,7 +143,7 @@ export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresenta
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-completions",
+    piApi: "openai-responses",
     piBaseUrl: GATEWAY_OPENAI_BASE_URL,
     apiKeyEnv: envVarFor("OPENAI"),
     defaultModel: "gpt-6.1-terra",
@@ -172,8 +178,8 @@ export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresenta
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
     nativeBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
-    piApi: "openai-completions",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "google-generative-ai",
+    piBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
     apiKeyEnv: envVarFor("GEMINI"),
     defaultModel: "gemini-2.5-flash",
     defaultCtx: 1048576,
@@ -189,8 +195,9 @@ export const PLATFORM_PRESENTATION_MAP: Readonly<Record<string, PlatformPresenta
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-completions",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    nativeBaseUrl: GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL,
+    piApi: "google-generative-ai",
+    piBaseUrl: GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL,
     apiKeyEnv: envVarFor("ANTIGRAVITY"),
     defaultModel: "gemini-2.5-flash",
     defaultCtx: 1048576,

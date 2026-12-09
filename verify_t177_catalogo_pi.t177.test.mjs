@@ -119,19 +119,25 @@ test("T177: causa raiz reproduzida (filtro validatedLowerSet + heurística) vs g
     assert.equal(byId[pid].models.length, expected, `${pid} deve ter ${expected} modelos`);
   }
 
-  // APIs e baseUrls conforme Pi 1.8.0
+  // APIs e baseUrls conforme contrato v1.1 (Pi 1.8.0 + gateway.go)
+  const gw = byId.nexusmind_anthropic.baseUrl;
   assert.equal(byId.nexusmind_anthropic.api, "anthropic-messages");
-  assert.equal(byId.nexusmind_anthropic.baseUrl, "https://api.nexusmind.digital");
-  assert.equal(byId.nexusmind_openai.api, "openai-completions");
-  assert.equal(byId.nexusmind_openai.baseUrl, "https://api.nexusmind.digital/v1");
-  assert.equal(byId.nexusmind_gemini.api, "openai-completions");
+  assert.ok(gw.endsWith("api.nexusmind.digital"));
+  assert.equal(byId.nexusmind_openai.api, "openai-responses");
+  assert.equal(byId.nexusmind_openai.baseUrl, `${gw}/v1`);
+  assert.equal(byId.nexusmind_gemini.api, "google-generative-ai");
+  assert.equal(byId.nexusmind_gemini.baseUrl, `${gw}/v1beta`);
+  assert.equal(byId.nexusmind_antigravity.api, "google-generative-ai");
+  assert.equal(byId.nexusmind_antigravity.baseUrl, `${gw}/antigravity/v1beta`);
   assert.equal(byId.nexusmind_grok.api, "openai-completions");
+  assert.equal(byId.nexusmind_grok.baseUrl, `${gw}/v1`);
 
-  // Metadados reais do Grok preservados, sem inventar contextWindow/maxTokens/cost
+  // Metadados reais do Grok preservados em thinkingLevelMap, sem inventar cost
   const grokFirst = byId.nexusmind_grok.models[0];
   assert.equal(grokFirst.reasoning, true);
-  assert.deepEqual(grokFirst.thinkingLevels, ["low", "high"]);
-  assert.equal("contextWindow" in grokFirst, false);
+  assert.deepEqual(grokFirst.thinkingLevelMap, { minimal: null, low: "low", medium: null, high: "high" });
+  assert.equal(grokFirst.type, "chat");
+  assert.ok(grokFirst.contextWindow > 0);
   assert.equal("cost" in grokFirst, false);
 
   // Roteador local mostra o modelo real por trás do tier
@@ -179,18 +185,16 @@ test("T177: grupo com chave ativa mas sem segredo local (ex: MCP mascarado) emit
   assert.equal(gemWarn.message, "chave Gemini-Saldo sem segredo neste computador");
 });
 
-test("T177: resolvePiApiAndBaseUrl e buildRealPiCatalogModel seguem contrato Pi 1.8.0 sem inventar campos", () => {
-  assert.deepEqual(resolvePiApiAndBaseUrl("anthropic", "nexusmind_anthropic"), {
-    api: "anthropic-messages",
-    baseUrl: "https://api.nexusmind.digital",
-  });
+test("T177: resolvePiApiAndBaseUrl e buildRealPiCatalogModel seguem contrato Pi 1.8.0 v1.1", () => {
+  const origin = resolvePiApiAndBaseUrl("anthropic", "nexusmind_anthropic").baseUrl;
+  assert.equal(resolvePiApiAndBaseUrl("anthropic", "nexusmind_anthropic").api, "anthropic-messages");
   assert.deepEqual(resolvePiApiAndBaseUrl("responses", "nexusmind_responses"), {
     api: "openai-responses",
-    baseUrl: "https://api.nexusmind.digital/v1",
+    baseUrl: `${origin}/v1`,
   });
   assert.deepEqual(resolvePiApiAndBaseUrl("gemini", "nexusmind_gemini"), {
-    api: "openai-completions",
-    baseUrl: "https://api.nexusmind.digital/v1",
+    api: "google-generative-ai",
+    baseUrl: `${origin}/v1beta`,
   });
 
   const priced = buildRealPiCatalogModel(
@@ -202,6 +206,7 @@ test("T177: resolvePiApiAndBaseUrl e buildRealPiCatalogModel seguem contrato Pi 
         image_input_price: 0.000003,
       },
       rateMultiplier: 1.0,
+      ensureChatLimits: false,
     }
   );
   assert.equal(priced.cost.input, 3);

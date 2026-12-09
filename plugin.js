@@ -18457,6 +18457,7 @@ function resolveGatewayOrigin() {
 const GATEWAY_ANTHROPIC_BASE_URL = resolveGatewayOrigin();
 const GATEWAY_OPENAI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1`;
 const GATEWAY_GEMINI_NATIVE_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/v1beta`;
+const GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL = `${GATEWAY_ANTHROPIC_BASE_URL}/antigravity/v1beta`;
 function envVarFor(prefix) {
   return `${prefix}_API_KEY`;
 }
@@ -18470,7 +18471,7 @@ const PLATFORM_PRESENTATION_MAP = Object.freeze({
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-completions",
+    piApi: "openai-responses",
     piBaseUrl: GATEWAY_OPENAI_BASE_URL,
     apiKeyEnv: envVarFor("OPENAI"),
     defaultModel: "gpt-6.1-terra",
@@ -18505,8 +18506,8 @@ const PLATFORM_PRESENTATION_MAP = Object.freeze({
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
     nativeBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
-    piApi: "openai-completions",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    piApi: "google-generative-ai",
+    piBaseUrl: GATEWAY_GEMINI_NATIVE_BASE_URL,
     apiKeyEnv: envVarFor("GEMINI"),
     defaultModel: "gemini-2.5-flash",
     defaultCtx: 1048576,
@@ -18522,8 +18523,9 @@ const PLATFORM_PRESENTATION_MAP = Object.freeze({
     accentBorderToken: "var(--accent-7)",
     engine: "openai",
     baseUrl: GATEWAY_OPENAI_BASE_URL,
-    piApi: "openai-completions",
-    piBaseUrl: GATEWAY_OPENAI_BASE_URL,
+    nativeBaseUrl: GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL,
+    piApi: "google-generative-ai",
+    piBaseUrl: GATEWAY_ANTIGRAVITY_GEMINI_BASE_URL,
     apiKeyEnv: envVarFor("ANTIGRAVITY"),
     defaultModel: "gemini-2.5-flash",
     defaultCtx: 1048576,
@@ -18882,9 +18884,25 @@ function buildDynamicSyncProviders(groups) {
   }
   return out;
 }
-const CATALOG_SCHEMA_VERSION = 1;
+const CATALOG_SCHEMA_VERSION = "1.1";
 const LOCAL_ROUTER_PROVIDER_ID = "nexusmind_router";
 const LOCAL_ROUTER_DEFAULT_BASE_URL = `${LOCAL_ROUTER_BASE_URL.replace(/\/+$/, "")}/v1`;
+const ALLOWED_MODEL_TYPES = /* @__PURE__ */ new Set([
+  "chat",
+  "image",
+  "video",
+  "audio",
+  "embedding",
+  "classifier"
+]);
+const STANDARD_THINKING_LEVELS = ["minimal", "low", "medium", "high"];
+const OPT_IN_THINKING_LEVELS = ["xhigh", "max"];
+const ALLOWED_THINKING_KEYS = /* @__PURE__ */ new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const VIDEO_MODEL_RE = /(?:^|[/_-])(veo|sora|kling|runway|video)(?:[/_.\d-]|$)/i;
+const IMAGE_MODEL_RE = /(?:^|[/_-])(imagen|dall-?e|gpt-image|flux|stable-diffusion|midjourney|nano-banana|grok-imagine|image)(?:[/_.\d-]|$)/i;
+const AUDIO_MODEL_RE = /(?:^|[/_-])(tts|whisper|transcribe|transcription|speech|audio|lyria|music|chirp|voice)(?:[/_.\d-]|$)/i;
+const EMBEDDING_MODEL_RE = /(?:^|[/_-])(embed|embedding|embeddings|bge|e5)(?:[/_.\d-]|$)/i;
+const CLASSIFIER_MODEL_RE = /(?:^|[/_-])(safety-guard|guard|moderation|moderator|classifier|shieldgemma|llama-guard)(?:[/_.\d-]|$)/i;
 const VIRTUAL_TIER_SPECS = Object.freeze([
   { id: "tier/vip-iris", tier: "vip-iris", controlPlaneGroup: "group/vip-iris", contextWindow: 131072, maxTokens: 8192 },
   { id: "tier/diretoria", tier: "diretoria", controlPlaneGroup: "group/vip-leadership", contextWindow: 2e5, maxTokens: 8192 },
@@ -18893,9 +18911,42 @@ const VIRTUAL_TIER_SPECS = Object.freeze([
   { id: "tier/code", tier: "code", controlPlaneGroup: "group/code", contextWindow: 1048576, maxTokens: 65536 },
   { id: "tier/fast", tier: "fast", controlPlaneGroup: "group/fast", contextWindow: 1048576, maxTokens: 65536 }
 ]);
+function classifyModelType(raw) {
+  const item = typeof raw === "string" ? { id: raw } : raw;
+  if (typeof (item == null ? void 0 : item.type) === "string") {
+    const normalized = item.type.trim().toLowerCase();
+    if (ALLOWED_MODEL_TYPES.has(normalized)) {
+      return normalized;
+    }
+  }
+  const id = String((item == null ? void 0 : item.id) || "").trim().toLowerCase();
+  if (!id) return "chat";
+  if (VIDEO_MODEL_RE.test(id)) return "video";
+  if (IMAGE_MODEL_RE.test(id)) return "image";
+  if (AUDIO_MODEL_RE.test(id)) return "audio";
+  if (EMBEDDING_MODEL_RE.test(id)) return "embedding";
+  if (CLASSIFIER_MODEL_RE.test(id)) return "classifier";
+  return "chat";
+}
+function isChatCatalogModel(model) {
+  if (!model) return false;
+  return !model.type || model.type === "chat";
+}
+function buildAuthEnvVars(groupName, providerId) {
+  const source = String(groupName || providerId || "").trim();
+  const segment = source.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/^nexusmind[\s_-]*/i, "").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase();
+  if (!segment) {
+    return ["NEXUSMIND_API_KEY"];
+  }
+  const groupVar = `NEXUSMIND_${segment}_API_KEY`;
+  return groupVar === "NEXUSMIND_API_KEY" ? [groupVar] : [groupVar, "NEXUSMIND_API_KEY"];
+}
 function resolvePiApiAndBaseUrl(platform, providerId, gatewayOrigin = GATEWAY_ANTHROPIC_BASE_URL) {
   const pid = String(providerId || "").trim().toLowerCase();
-  const origin = String(gatewayOrigin || GATEWAY_ANTHROPIC_BASE_URL).replace(/\/+$/, "");
+  let origin = String(gatewayOrigin || GATEWAY_ANTHROPIC_BASE_URL).replace(/\/+$/, "");
+  if (origin.endsWith("/v1")) {
+    origin = origin.slice(0, -3);
+  }
   if (pid === LOCAL_ROUTER_PROVIDER_ID) {
     return { api: "openai-completions", baseUrl: LOCAL_ROUTER_DEFAULT_BASE_URL };
   }
@@ -18903,10 +18954,65 @@ function resolvePiApiAndBaseUrl(platform, providerId, gatewayOrigin = GATEWAY_AN
     return { api: "openai-responses", baseUrl: `${origin}/v1` };
   }
   const norm = normalizePlatformKey(platform, pid);
+  if (norm === "gemini") {
+    return { api: "google-generative-ai", baseUrl: `${origin}/v1beta` };
+  }
+  if (norm === "antigravity") {
+    return { api: "google-generative-ai", baseUrl: `${origin}/antigravity/v1beta` };
+  }
   if (norm === "anthropic") {
     return { api: "anthropic-messages", baseUrl: origin };
   }
+  if (norm === "openai") {
+    return { api: "openai-responses", baseUrl: `${origin}/v1` };
+  }
+  if (norm === "grok") {
+    return { api: "openai-completions", baseUrl: `${origin}/v1` };
+  }
   return { api: "openai-completions", baseUrl: `${origin}/v1` };
+}
+function resolveModelApiOverride(modelId, platform, providerId, gatewayOrigin = GATEWAY_ANTHROPIC_BASE_URL) {
+  const norm = normalizePlatformKey(platform, providerId);
+  if (norm !== "antigravity") return null;
+  let origin = String(gatewayOrigin || GATEWAY_ANTHROPIC_BASE_URL).replace(/\/+$/, "");
+  if (origin.endsWith("/v1")) {
+    origin = origin.slice(0, -3);
+  }
+  if (String(modelId || "").trim().toLowerCase().includes("claude")) {
+    return { api: "anthropic-messages", baseUrl: `${origin}/antigravity` };
+  }
+  return null;
+}
+function buildThinkingLevelMapFromMetadata(item) {
+  if (item.thinkingLevelMap && typeof item.thinkingLevelMap === "object" && !Array.isArray(item.thinkingLevelMap)) {
+    const out = {};
+    for (const [k, v] of Object.entries(item.thinkingLevelMap)) {
+      const key = String(k || "").trim().toLowerCase();
+      if (!ALLOWED_THINKING_KEYS.has(key)) continue;
+      if (v === null || typeof v === "string") {
+        out[key] = v;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : void 0;
+  }
+  const rawLevels = Array.isArray(item.reasoningEfforts) ? item.reasoningEfforts : Array.isArray(item.thinkingLevels) ? item.thinkingLevels : null;
+  if (!rawLevels || rawLevels.length === 0) {
+    return void 0;
+  }
+  const supported = new Set(
+    rawLevels.map((l) => String(l || "").trim().toLowerCase()).filter((l) => ALLOWED_THINKING_KEYS.has(l))
+  );
+  if (supported.size === 0) return void 0;
+  const map = {};
+  for (const lvl of STANDARD_THINKING_LEVELS) {
+    map[lvl] = supported.has(lvl) ? lvl : null;
+  }
+  for (const lvl of OPT_IN_THINKING_LEVELS) {
+    if (supported.has(lvl)) {
+      map[lvl] = lvl;
+    }
+  }
+  return Object.keys(map).length > 0 ? map : void 0;
 }
 function roundUsd(value) {
   return Number(value.toFixed(6));
@@ -18917,35 +19023,81 @@ function normalizePricePerMillion(raw, rateMultiplier) {
   const perMillion = raw > 0 && raw < 0.01 ? raw * 1e6 : raw;
   return roundUsd(perMillion * mult);
 }
+function resolveDefaultLimits(platform, providerId) {
+  const key = normalizePlatformKey(platform, providerId);
+  const pres = PLATFORM_PRESENTATION_MAP[key];
+  if (pres) {
+    return { ctx: pres.defaultCtx, out: pres.defaultOut };
+  }
+  return { ctx: 131072, out: 8192 };
+}
 function buildRealPiCatalogModel(raw, options) {
   const item = typeof raw === "string" ? { id: raw } : raw;
   const id = String((item == null ? void 0 : item.id) || "").trim();
   if (!id) return null;
   const displayName = String(item.display_name || item.name || id).trim() || id;
+  const modelType = classifyModelType(item);
   const out = {
     id,
-    name: displayName
+    name: displayName,
+    type: modelType
   };
-  const ctxVal = typeof item.contextWindow === "number" ? item.contextWindow : item.context_window;
-  if (typeof ctxVal === "number" && Number.isFinite(ctxVal) && ctxVal > 0) {
-    out.contextWindow = Math.floor(ctxVal);
-  }
-  const maxVal = typeof item.maxTokens === "number" ? item.maxTokens : item.max_tokens;
-  if (typeof maxVal === "number" && Number.isFinite(maxVal) && maxVal > 0) {
-    out.maxTokens = Math.floor(maxVal);
-  }
-  if (typeof item.supportsReasoningEffort === "boolean") {
-    out.reasoning = item.supportsReasoningEffort;
-  }
-  if (Array.isArray(item.reasoningEfforts) && item.reasoningEfforts.length > 0) {
-    const levels = item.reasoningEfforts.map((l) => String(l || "").trim()).filter(Boolean);
-    if (levels.length > 0) {
-      out.thinkingLevels = levels;
-      if (out.reasoning === void 0) out.reasoning = true;
+  if (item.api && item.baseUrl) {
+    out.api = item.api;
+    out.baseUrl = item.baseUrl;
+  } else if ((options == null ? void 0 : options.platform) || (options == null ? void 0 : options.providerId)) {
+    const override = resolveModelApiOverride(id, options.platform, options.providerId, options.gatewayOrigin);
+    if (override) {
+      out.api = override.api;
+      out.baseUrl = override.baseUrl;
     }
   }
-  const pricing = options == null ? void 0 : options.pricing;
-  if (pricing && typeof pricing === "object") {
+  const ctxVal = typeof item.contextWindow === "number" ? item.contextWindow : item.context_window;
+  const maxVal = typeof item.maxTokens === "number" ? item.maxTokens : item.max_tokens;
+  const ensureLimits = (options == null ? void 0 : options.ensureChatLimits) !== false;
+  if (typeof ctxVal === "number" && Number.isFinite(ctxVal) && ctxVal > 0) {
+    out.contextWindow = Math.floor(ctxVal);
+  } else if (modelType === "chat" && ensureLimits) {
+    const fallback = resolveDefaultLimits(options == null ? void 0 : options.platform, options == null ? void 0 : options.providerId);
+    const defCtx = typeof (options == null ? void 0 : options.defaultCtx) === "number" && options.defaultCtx > 0 ? options.defaultCtx : fallback.ctx;
+    out.contextWindow = Math.floor(defCtx);
+  }
+  if (typeof maxVal === "number" && Number.isFinite(maxVal) && maxVal > 0) {
+    out.maxTokens = Math.floor(maxVal);
+  } else if (modelType === "chat" && ensureLimits) {
+    const fallback = resolveDefaultLimits(options == null ? void 0 : options.platform, options == null ? void 0 : options.providerId);
+    const defOut = typeof (options == null ? void 0 : options.defaultOut) === "number" && options.defaultOut > 0 ? options.defaultOut : fallback.out;
+    out.maxTokens = Math.floor(defOut);
+  }
+  if (typeof item.reasoning === "boolean") {
+    out.reasoning = item.reasoning;
+  } else if (typeof item.supportsReasoningEffort === "boolean") {
+    out.reasoning = item.supportsReasoningEffort;
+  }
+  const levelMap = buildThinkingLevelMapFromMetadata(item);
+  if (levelMap) {
+    out.thinkingLevelMap = levelMap;
+    if (out.reasoning === void 0) out.reasoning = true;
+  }
+  if (Array.isArray(item.input)) {
+    const validIn = item.input.filter((x) => x === "text" || x === "image");
+    if (validIn.length > 0) {
+      out.input = Array.from(new Set(validIn));
+    }
+  }
+  if (item.cost && typeof item.cost === "object") {
+    const cleanCost = {};
+    for (const k of ["input", "output", "cacheRead", "cacheWrite"]) {
+      const v = item.cost[k];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        cleanCost[k] = roundUsd(v);
+      }
+    }
+    if (Object.keys(cleanCost).length > 0) {
+      out.cost = cleanCost;
+    }
+  } else if ((options == null ? void 0 : options.pricing) && typeof options.pricing === "object") {
+    const pricing = options.pricing;
     const mult = (options == null ? void 0 : options.rateMultiplier) ?? 1;
     const cost = {};
     const inp = normalizePricePerMillion(pricing.input_price, mult);
@@ -18959,12 +19111,13 @@ function buildRealPiCatalogModel(raw, options) {
     if (Object.keys(cost).length > 0) {
       out.cost = cost;
     }
-    if (typeof pricing.image_input_price === "number" && Number.isFinite(pricing.image_input_price)) {
+    if (typeof pricing.image_input_price === "number" && Number.isFinite(pricing.image_input_price) && !out.input) {
       out.input = ["text", "image"];
     }
   }
-  if ((options == null ? void 0 : options.tier) && String(options.tier).trim()) {
-    out.tier = String(options.tier).trim();
+  const effTier = (options == null ? void 0 : options.tier) || item.tier;
+  if (effTier && String(effTier).trim()) {
+    out.tier = String(effTier).trim();
   }
   return out;
 }
@@ -18993,9 +19146,11 @@ function buildRouterCatalogProvider(tiers, routerBaseUrl = LOCAL_ROUTER_DEFAULT_
     name: "NexusMind Local Router",
     api: "openai-completions",
     baseUrl: routerBaseUrl,
+    authEnvVars: ["NEXUSMIND_ROUTER_API_KEY", "NEXUSMIND_API_KEY"],
     models: tiers.map((t) => ({
       id: t.id,
       name: t.underlyingModel ? `${t.id} (${t.underlyingModel})` : t.id,
+      type: "chat",
       contextWindow: t.contextWindow,
       maxTokens: t.maxTokens,
       tier: t.tier
@@ -19006,11 +19161,14 @@ function buildPiCatalog(input) {
   const providers = [];
   for (const g of input.groups) {
     if (!g.providerId || g.models.length === 0) continue;
+    const hasChatModel = g.models.some((m) => isChatCatalogModel(m));
+    if (!hasChatModel) continue;
     providers.push({
       id: g.providerId,
       name: g.displayName || g.groupName || g.providerId,
       api: g.api,
       baseUrl: g.baseUrl,
+      authEnvVars: Array.isArray(g.authEnvVars) && g.authEnvVars.length > 0 ? [...g.authEnvVars] : buildAuthEnvVars(g.groupName, g.providerId),
       models: g.models.map((m) => ({ ...m }))
     });
   }
@@ -19028,17 +19186,20 @@ function buildGooseProviderConfigs(catalog, specsById = {}) {
   const out = {};
   for (const prov of catalog.providers || []) {
     if (!(prov == null ? void 0 : prov.id) || !Array.isArray(prov.models) || prov.models.length === 0) continue;
+    const chatModels = prov.models.filter((m) => isChatCatalogModel(m));
+    if (chatModels.length === 0) continue;
     const spec = specsById[prov.id] || {};
     const engine = spec.engine === "anthropic" || prov.api === "anthropic-messages" ? "anthropic" : "openai";
     const apiKeyEnv = spec.api_key_env || (prov.id === LOCAL_ROUTER_PROVIDER_ID ? "OPENAI_API_KEY" : engine === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY");
+    const gooseBaseUrl = spec.base_url || (prov.api === "google-generative-ai" ? GATEWAY_OPENAI_BASE_URL : prov.baseUrl);
     out[prov.id] = {
       name: prov.id,
       engine,
       display_name: spec.display_name || prov.name || prov.id,
       description: spec.description || `Provedor ${prov.name || prov.id} via NexusMind`,
-      base_url: spec.base_url || prov.baseUrl,
+      base_url: gooseBaseUrl,
       api_key_env: apiKeyEnv,
-      models: prov.models.map((m) => {
+      models: chatModels.map((m) => {
         const entry = { name: m.id };
         if (typeof m.contextWindow === "number" && m.contextWindow > 0) {
           entry.context_limit = m.contextWindow;
@@ -19067,6 +19228,7 @@ async function getGroupCatalog(ctx, options) {
     (options.groups || []).map(async (grp) => {
       var _a;
       const { api, baseUrl } = resolvePiApiAndBaseUrl(grp.platformKey, grp.id, gatewayOrigin);
+      const authEnvVars = buildAuthEnvVars(grp.groupName, grp.id);
       const candidateKey = (isUsableApiKeySecret(grp.defaultKey) ? grp.defaultKey.trim() : "") || (isUsableApiKeySecret(localKeys[grp.id]) ? localKeys[grp.id].trim() : "");
       if (!candidateKey) {
         const isMissingSecret = Boolean(grp.hasActiveKey);
@@ -19091,6 +19253,7 @@ async function getGroupCatalog(ctx, options) {
           platform: grp.platformKey,
           api,
           baseUrl,
+          authEnvVars,
           rateMultiplier: grp.rateMultiplier,
           status: isMissingSecret ? "missing_secret" : "missing_key",
           warning,
@@ -19116,6 +19279,7 @@ async function getGroupCatalog(ctx, options) {
           platform: grp.platformKey,
           api,
           baseUrl,
+          authEnvVars,
           rateMultiplier: grp.rateMultiplier,
           status: "error",
           warning,
@@ -19152,6 +19316,7 @@ async function getGroupCatalog(ctx, options) {
             platform: grp.platformKey,
             api,
             baseUrl,
+            authEnvVars,
             rateMultiplier: grp.rateMultiplier,
             status: "error",
             warning,
@@ -19174,7 +19339,12 @@ async function getGroupCatalog(ctx, options) {
           const pricing = pricingByModel[mid] || pricingByModel[mid.toLowerCase()] || null;
           const catalogModel = buildRealPiCatalogModel(rawItem, {
             pricing,
-            rateMultiplier: grp.rateMultiplier
+            rateMultiplier: grp.rateMultiplier,
+            platform: grp.platformKey,
+            providerId: grp.id,
+            gatewayOrigin,
+            defaultCtx: grp.defaultCtx,
+            defaultOut: grp.defaultOut
           });
           if (catalogModel) {
             groupModels.push(catalogModel);
@@ -19184,6 +19354,7 @@ async function getGroupCatalog(ctx, options) {
             aggregatedFlat.set(mid, {
               ...rawItem,
               id: mid,
+              type: (catalogModel == null ? void 0 : catalogModel.type) || "chat",
               groups: [grp.id],
               primaryGroup: grp.id
             });
@@ -19191,7 +19362,7 @@ async function getGroupCatalog(ctx, options) {
             existingFlat.groups.push(grp.id);
           }
         }
-        modelsByProvider[grp.id] = groupModels.map((m) => m.id);
+        modelsByProvider[grp.id] = groupModels.filter((m) => isChatCatalogModel(m)).map((m) => m.id);
         return {
           providerId: grp.id,
           groupId: grp.groupId,
@@ -19200,6 +19371,7 @@ async function getGroupCatalog(ctx, options) {
           platform: grp.platformKey,
           api,
           baseUrl,
+          authEnvVars,
           rateMultiplier: grp.rateMultiplier,
           status: "ok",
           warning: null,
@@ -19225,6 +19397,7 @@ async function getGroupCatalog(ctx, options) {
           platform: grp.platformKey,
           api,
           baseUrl,
+          authEnvVars,
           rateMultiplier: grp.rateMultiplier,
           status: "error",
           warning,
@@ -22294,6 +22467,7 @@ export {
   applyQuickVipPreset,
   applyVipLaddersToControlPlane,
   buildAccountGroupsFromApi,
+  buildAuthEnvVars,
   buildChannelModelMatrixGrid,
   buildChannelMonitorQuery,
   buildDynamicSyncProviders,
@@ -22303,9 +22477,11 @@ export {
   buildPiCatalog,
   buildRealPiCatalogModel,
   buildRouterCatalogProvider,
+  buildThinkingLevelMapFromMetadata,
   buildV3ShellTabs,
   buildVirtualTierEntries,
   classifyGatewayError,
+  classifyModelType,
   computeAverageDailySpend,
   computeBalanceRunway,
   computePercentile,
@@ -22386,6 +22562,7 @@ export {
   hydrateCanonicalGroupKeys,
   inferCanonicalGroupForModel,
   inject,
+  isChatCatalogModel,
   isDevShowcaseEnabled,
   isLocalRouterTierModel,
   isMcpToken,
@@ -22440,6 +22617,7 @@ export {
   resolveGroupKey,
   resolveHostUI,
   resolveLocalTimezone,
+  resolveModelApiOverride,
   resolveModelRowStatus,
   resolvePiApiAndBaseUrl,
   resolveQualityProbeEndpoint,

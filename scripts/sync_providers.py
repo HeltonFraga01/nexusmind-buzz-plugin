@@ -1,37 +1,78 @@
 #!/usr/bin/env python3
 """
-T177 — Catálogo unificado e instalação do pacote Pi 1.8.0 + paridade Goose.
+T177 + T190 — Catálogo unificado v1.1 e instalação do pacote Pi 1.8.0 + paridade Goose.
 
-Contrato fechado com T176 (`<pi_dir>/packages/nexusmind/catalog.json`):
+Contrato v1.1 (`pi-package/README.md` + `gateway.go`):
   - Diretório alvo do Pi: PI_CODING_AGENT_DIR ou ~/.pi/agent (buzz-pi/host.mjs:946-951).
   - Copia `pi-package/` (quando presente no repositório) para `<pi_dir>/packages/nexusmind/`.
   - Remove symlink obsoleto `node_modules` dentro do pacote (host faz hook de @earendil-works/*).
-  - Grava `catalog.json` v1 atomicamente dentro de `<pi_dir>/packages/nexusmind/` SEM chaves de API.
+  - Grava `catalog.json` v1.1 atomicamente dentro de `<pi_dir>/packages/nexusmind/` SEM chaves de API:
+      * Gemini-Saldo      -> google-generative-ai, <origin>/v1beta (gateway.go:324, 335-338)
+      * Antigravity-Saldo -> Gemini: google-generative-ai, <origin>/antigravity/v1beta (gateway.go:462, 473-475)
+                             Claude (override por modelo): anthropic-messages, <origin>/antigravity (gateway.go:445, 456)
+      * Saldo Claude      -> anthropic-messages, <origin> (gateway.go:200, 213)
+      * Saldo OpenAI      -> openai-responses, <origin>/v1 (gateway.go:200, 232-235)
+      * Grok              -> openai-completions, <origin>/v1 (gateway.go:200, 243)
+  - Classifica `type` por modelo (`chat`, `image`, `video`, `audio`, `embedding`, `classifier`).
+  - Emite `authEnvVars` por provedor (`["NEXUSMIND_<GRUPO>_API_KEY", "NEXUSMIND_API_KEY"]`).
+  - Emite `thinkingLevelMap` apenas a partir de metadados reais (nunca de sufixos -low/-medium/-high).
   - Garante `"./packages/nexusmind"` em `<pi_dir>/settings.json` preservando todas as demais entradas.
   - Repara `defaultModel` inválido em `settings.json` quando `defaultProvider` for `nexusmind_*`.
   - Grava chaves SOMENTE em `<pi_dir>/auth.json` (0600, `{ "type": "api_key", "key": "..." }`).
   - Migra `<pi_dir>/models.json`: remove `nexusmind_*` com backup datado preservando terceiros.
-  - Paridade Goose: gera `custom_providers/<pid>.json` a partir do MESMO catálogo, sem corte de 40 modelos.
+  - Paridade Goose: gera `custom_providers/<pid>.json` com os MESMOS modelos `chat` por grupo, sem corte de 40.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-CATALOG_SCHEMA_VERSION = 1
+CATALOG_SCHEMA_VERSION = "1.1"
+SUPPORTED_CATALOG_VERSIONS = {1, 1.1, "1", "1.1"}
 PACKAGE_REL_ENTRY = "./packages/nexusmind"
 LOCAL_ROUTER_PROVIDER_ID = "nexusmind_router"
 LOCAL_ROUTER_HOST = ".".join(["127", "0", "0", "1"])
 LOCAL_ROUTER_BASE_URL = f"http://{LOCAL_ROUTER_HOST}:4199/v1"
 GATEWAY_ORIGIN_DEFAULT = "https://api.nexusmind.digital"
+
+ALLOWED_MODEL_TYPES = {"chat", "image", "video", "audio", "embedding", "classifier"}
+STANDARD_THINKING_LEVELS = ("minimal", "low", "medium", "high")
+OPT_IN_THINKING_LEVELS = ("xhigh", "max")
+ALLOWED_THINKING_KEYS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+VIDEO_MODEL_RE = re.compile(r"(?:^|[/_-])(veo|sora|kling|runway|video)(?:[/_.\d-]|$)", re.IGNORECASE)
+IMAGE_MODEL_RE = re.compile(
+    r"(?:^|[/_-])(imagen|dall-?e|gpt-image|flux|stable-diffusion|midjourney|nano-banana|grok-imagine|image)(?:[/_.\d-]|$)",
+    re.IGNORECASE,
+)
+AUDIO_MODEL_RE = re.compile(
+    r"(?:^|[/_-])(tts|whisper|transcribe|transcription|speech|audio|lyria|music|chirp|voice)(?:[/_.\d-]|$)",
+    re.IGNORECASE,
+)
+EMBEDDING_MODEL_RE = re.compile(r"(?:^|[/_-])(embed|embedding|embeddings|bge|e5)(?:[/_.\d-]|$)", re.IGNORECASE)
+CLASSIFIER_MODEL_RE = re.compile(
+    r"(?:^|[/_-])(safety-guard|guard|moderation|moderator|classifier|shieldgemma|llama-guard)(?:[/_.\d-]|$)",
+    re.IGNORECASE,
+)
+
+PLATFORM_DEFAULT_LIMITS: Dict[str, Tuple[int, int]] = {
+    "openai": (131072, 8192),
+    "anthropic": (200000, 8192),
+    "claude": (200000, 8192),
+    "gemini": (1048576, 65536),
+    "antigravity": (1048576, 65536),
+    "grok": (131072, 8192),
+}
 
 # T177: limite arbitrário de 40 modelos removido (era do commit 4f0cf1c, não do Goose).
 GOOSE_MAX_MODELS_PER_GROUP: Optional[int] = None
@@ -56,6 +97,80 @@ def is_usable_secret(raw: Any) -> bool:
     if "***" in s or "..." in s or "••" in s:
         return False
     return True
+
+
+def normalize_platform_key(raw_platform: Optional[str], group_name_or_id: Optional[str] = None) -> str:
+    p = str(raw_platform or "").strip().lower()
+    if p == "claude":
+        return "anthropic"
+    if p == "xai":
+        return "grok"
+    if p in ("google", "google-ai", "vertex-gemini"):
+        return "gemini"
+    if p:
+        return p
+
+    n = str(group_name_or_id or "").strip().lower()
+    if "antigravity" in n:
+        return "antigravity"
+    if "gemini" in n:
+        return "gemini"
+    if "claude" in n or "anthropic" in n:
+        return "anthropic"
+    if "grok" in n or "xai" in n:
+        return "grok"
+    if "openai" in n or "gpt" in n:
+        return "openai"
+    return "custom"
+
+
+def classify_model_type(raw: Any) -> str:
+    """Classifica o tipo do modelo (`chat`, `image`, `video`, `audio`, `embedding`, `classifier`)."""
+    if isinstance(raw, dict):
+        raw_type = raw.get("type")
+        if isinstance(raw_type, str):
+            norm = raw_type.strip().lower()
+            if norm in ALLOWED_MODEL_TYPES:
+                return norm
+        mid = str(raw.get("id") or raw.get("name") or "").strip().lower()
+    else:
+        mid = str(raw or "").strip().lower()
+
+    if not mid:
+        return "chat"
+    if VIDEO_MODEL_RE.search(mid):
+        return "video"
+    if IMAGE_MODEL_RE.search(mid):
+        return "image"
+    if AUDIO_MODEL_RE.search(mid):
+        return "audio"
+    if EMBEDDING_MODEL_RE.search(mid):
+        return "embedding"
+    if CLASSIFIER_MODEL_RE.search(mid):
+        return "classifier"
+    return "chat"
+
+
+def is_chat_model(model: Any) -> bool:
+    if isinstance(model, dict):
+        mtype = model.get("type")
+        if isinstance(mtype, str) and mtype.strip():
+            return mtype.strip().lower() == "chat"
+        return classify_model_type(model) == "chat"
+    return classify_model_type(model) == "chat"
+
+
+def build_auth_env_vars(group_name: Optional[str], provider_id: Optional[str] = None) -> List[str]:
+    """Deriva `authEnvVars` conforme `pi-package/README.md`: ['NEXUSMIND_<GRUPO>_API_KEY', 'NEXUSMIND_API_KEY']."""
+    source = str(group_name or provider_id or "").strip()
+    nfd = unicodedata.normalize("NFD", source)
+    ascii_str = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+    stripped = re.sub(r"^nexusmind[\s_-]*", "", ascii_str, flags=re.IGNORECASE)
+    segment = re.sub(r"[^a-zA-Z0-9]+", "_", stripped).strip("_").upper()
+    if not segment:
+        return ["NEXUSMIND_API_KEY"]
+    group_var = f"NEXUSMIND_{segment}_API_KEY"
+    return [group_var] if group_var == "NEXUSMIND_API_KEY" else [group_var, "NEXUSMIND_API_KEY"]
 
 
 def resolve_pi_dir(explicit_pi_dir: Optional[str] = None) -> str:
@@ -216,33 +331,109 @@ def merge_goose_secrets(path: str, updates: Dict[str, str]) -> Dict[str, str]:
         return parsed
 
 
+def _strip_gateway_origin(gateway_origin: str) -> str:
+    origin = str(gateway_origin or GATEWAY_ORIGIN_DEFAULT).strip().rstrip("/")
+    for suffix in ("/antigravity/v1beta", "/antigravity/v1", "/antigravity", "/v1beta", "/v1"):
+        if origin.endswith(suffix):
+            origin = origin[: -len(suffix)]
+            break
+    return origin or GATEWAY_ORIGIN_DEFAULT
+
+
 def resolve_pi_api_and_base_url(
     platform: Optional[str],
     provider_id: Optional[str] = None,
     gateway_origin: str = GATEWAY_ORIGIN_DEFAULT,
     explicit_base_url: Optional[str] = None,
 ) -> Tuple[str, str]:
-    """Mapeia família -> (api, baseUrl) conforme @earendil-works/pi-ai 1.8.0 (types.d.ts:22 e dist/api/*.js)."""
+    """Mapeia grupo/plataforma -> (api, baseUrl) conforme contrato v1.1 (`pi-package/README.md` + `gateway.go`)."""
     pid = str(provider_id or "").strip().lower()
-    plat = str(platform or "").strip().lower()
-    origin = str(gateway_origin or GATEWAY_ORIGIN_DEFAULT).rstrip("/")
-    if origin.endswith("/v1"):
-        origin = origin[:-3]
-
+    plat = normalize_platform_key(platform, pid)
+    origin = _strip_gateway_origin(gateway_origin)
     exp = str(explicit_base_url or "").strip().rstrip("/")
+
     if pid == LOCAL_ROUTER_PROVIDER_ID:
         return ("openai-completions", exp or LOCAL_ROUTER_BASE_URL)
-    if pid == "nexusmind_responses" or plat == "responses":
-        if exp and not exp.endswith("/responses"):
+    if pid == "nexusmind_responses" or str(platform or "").strip().lower() == "responses":
+        if exp and exp.endswith("/v1"):
             return ("openai-responses", exp)
         return ("openai-responses", f"{origin}/v1")
-    if plat in ("anthropic", "claude") or pid == "nexusmind_anthropic":
+    if plat == "gemini":
+        if exp and exp.endswith("/v1beta") and not exp.endswith("/antigravity/v1beta"):
+            return ("google-generative-ai", exp)
+        return ("google-generative-ai", f"{origin}/v1beta")
+    if plat == "antigravity":
+        if exp and exp.endswith("/antigravity/v1beta"):
+            return ("google-generative-ai", exp)
+        return ("google-generative-ai", f"{origin}/antigravity/v1beta")
+    if plat == "anthropic" or pid == "nexusmind_anthropic":
         if exp:
             return ("anthropic-messages", exp[:-3] if exp.endswith("/v1") else exp)
         return ("anthropic-messages", origin)
+    if plat == "openai" or pid == "nexusmind_openai":
+        if exp and exp.endswith("/v1"):
+            return ("openai-responses", exp)
+        return ("openai-responses", f"{origin}/v1")
+    if plat == "grok" or pid == "nexusmind_grok":
+        if exp and exp.endswith("/v1"):
+            return ("openai-completions", exp)
+        return ("openai-completions", f"{origin}/v1")
     if exp:
         return ("openai-completions", exp)
     return ("openai-completions", f"{origin}/v1")
+
+
+def resolve_model_api_override(
+    model_id: str,
+    platform: Optional[str],
+    provider_id: Optional[str] = None,
+    gateway_origin: str = GATEWAY_ORIGIN_DEFAULT,
+) -> Optional[Tuple[str, str]]:
+    """Override por modelo em grupos mistos: Claude em Antigravity-Saldo usa anthropic-messages em <origin>/antigravity."""
+    plat = normalize_platform_key(platform, provider_id)
+    if plat != "antigravity":
+        return None
+    if "claude" in str(model_id or "").strip().lower():
+        origin = _strip_gateway_origin(gateway_origin)
+        return ("anthropic-messages", f"{origin}/antigravity")
+    return None
+
+
+def build_thinking_level_map_from_metadata(item: Dict[str, Any]) -> Optional[Dict[str, Optional[str]]]:
+    """
+    Constrói `thinkingLevelMap` apenas a partir de metadados reais (`thinkingLevelMap`, `reasoningEfforts`, `thinkingLevels`).
+    NUNCA infere níveis a partir de sufixos `-low`/`-medium`/`-high`/`-xhigh` no ID do modelo.
+    """
+    raw_map = item.get("thinkingLevelMap")
+    if isinstance(raw_map, dict):
+        out: Dict[str, Optional[str]] = {}
+        for k, v in raw_map.items():
+            key = str(k or "").strip().lower()
+            if key not in ALLOWED_THINKING_KEYS:
+                continue
+            if v is None or isinstance(v, str):
+                out[key] = v
+        return out or None
+
+    raw_levels = item.get("reasoningEfforts") if isinstance(item.get("reasoningEfforts"), list) else item.get("thinkingLevels")
+    if not isinstance(raw_levels, list) or not raw_levels:
+        return None
+
+    supported = {
+        str(x or "").strip().lower()
+        for x in raw_levels
+        if str(x or "").strip().lower() in ALLOWED_THINKING_KEYS
+    }
+    if not supported:
+        return None
+
+    level_map: Dict[str, Optional[str]] = {}
+    for lvl in STANDARD_THINKING_LEVELS:
+        level_map[lvl] = lvl if lvl in supported else None
+    for lvl in OPT_IN_THINKING_LEVELS:
+        if lvl in supported:
+            level_map[lvl] = lvl
+    return level_map or None
 
 
 def _normalize_models_url(base_url: str) -> str:
@@ -302,14 +493,25 @@ def _normalize_price_per_million(raw: Any, rate_multiplier: float = 1.0) -> Opti
     return round(per_million * mult, 6)
 
 
+def _resolve_default_limits(platform: Optional[str], provider_id: Optional[str]) -> Tuple[int, int]:
+    plat = normalize_platform_key(platform, provider_id)
+    return PLATFORM_DEFAULT_LIMITS.get(plat, (131072, 8192))
+
+
 def build_real_catalog_model(
     raw: Any,
     *,
     pricing: Optional[Dict[str, Any]] = None,
     rate_multiplier: float = 1.0,
     tier: Optional[str] = None,
+    platform: Optional[str] = None,
+    provider_id: Optional[str] = None,
+    gateway_origin: str = GATEWAY_ORIGIN_DEFAULT,
+    default_ctx: Optional[int] = None,
+    default_out: Optional[int] = None,
+    ensure_chat_limits: bool = True,
 ) -> Optional[Dict[str, Any]]:
-    """Extrai SOMENTE metadados reais do modelo; omite qualquer campo sem fonte real."""
+    """Constrói entrada de modelo v1.1 com `type`, override de API/baseUrl e metadados reais."""
     if isinstance(raw, str):
         item: Dict[str, Any] = {"id": raw}
     elif isinstance(raw, dict):
@@ -322,18 +524,37 @@ def build_real_catalog_model(
         return None
 
     display_name = str(item.get("display_name") or item.get("name") or mid).strip() or mid
+    model_type = classify_model_type(item)
     model_obj: Dict[str, Any] = {
         "id": mid,
         "name": display_name,
+        "type": model_type,
     }
 
+    # Override por modelo (ex.: Claude em Antigravity-Saldo)
+    if isinstance(item.get("api"), str) and item["api"].strip() and isinstance(item.get("baseUrl"), str) and item["baseUrl"].strip():
+        model_obj["api"] = item["api"].strip()
+        model_obj["baseUrl"] = item["baseUrl"].strip()
+    elif platform or provider_id:
+        override = resolve_model_api_override(mid, platform, provider_id, gateway_origin)
+        if override:
+            model_obj["api"], model_obj["baseUrl"] = override
+
     ctx_val = item.get("contextWindow") if item.get("contextWindow") is not None else item.get("context_window")
+    max_val = item.get("maxTokens") if item.get("maxTokens") is not None else item.get("max_tokens")
+    fallback_ctx, fallback_out = _resolve_default_limits(platform, provider_id)
+
     if isinstance(ctx_val, (int, float)) and ctx_val > 0:
         model_obj["contextWindow"] = int(ctx_val)
+    elif model_type == "chat" and ensure_chat_limits:
+        eff_ctx = int(default_ctx) if isinstance(default_ctx, (int, float)) and default_ctx > 0 else fallback_ctx
+        model_obj["contextWindow"] = eff_ctx
 
-    max_val = item.get("maxTokens") if item.get("maxTokens") is not None else item.get("max_tokens")
     if isinstance(max_val, (int, float)) and max_val > 0:
         model_obj["maxTokens"] = int(max_val)
+    elif model_type == "chat" and ensure_chat_limits:
+        eff_out = int(default_out) if isinstance(default_out, (int, float)) and default_out > 0 else fallback_out
+        model_obj["maxTokens"] = eff_out
 
     # Campos reais do gateway Grok (gateway_handler.go:1553-1556) ou pré-construídos no TS
     if isinstance(item.get("reasoning"), bool):
@@ -341,17 +562,16 @@ def build_real_catalog_model(
     elif isinstance(item.get("supportsReasoningEffort"), bool):
         model_obj["reasoning"] = item["supportsReasoningEffort"]
 
-    efforts = item.get("thinkingLevels") or item.get("reasoningEfforts")
-    if isinstance(efforts, list):
-        levels = [str(x).strip() for x in efforts if str(x).strip()]
-        if levels:
-            model_obj["thinkingLevels"] = levels
-            model_obj.setdefault("reasoning", True)
+    # thinkingLevelMap apenas quando houver níveis reais de metadados
+    level_map = build_thinking_level_map_from_metadata(item)
+    if level_map:
+        model_obj["thinkingLevelMap"] = level_map
+        model_obj.setdefault("reasoning", True)
 
     if isinstance(item.get("input"), list):
         in_modes = [str(x).strip() for x in item["input"] if str(x).strip() in ("text", "image")]
         if in_modes:
-            model_obj["input"] = in_modes
+            model_obj["input"] = list(dict.fromkeys(in_modes))
 
     if isinstance(item.get("cost"), dict) and item["cost"]:
         clean_cost = {
@@ -379,6 +599,10 @@ def build_real_catalog_model(
             model_obj["cost"] = cost_map
         if isinstance(pricing.get("image_input_price"), (int, float)):
             model_obj.setdefault("input", ["text", "image"])
+
+    for extra_key in ("compat", "promptCache", "inputLimits", "headers"):
+        if isinstance(item.get(extra_key), dict) and item[extra_key]:
+            model_obj[extra_key] = dict(item[extra_key])
 
     eff_tier = tier or item.get("tier")
     if isinstance(eff_tier, str) and eff_tier.strip():
@@ -440,7 +664,7 @@ def build_virtual_tiers(
 
 
 def _sanitize_catalog_no_keys(catalog: Dict[str, Any]) -> Dict[str, Any]:
-    """Garante invariante absoluta: ZERO apiKey/key dentro de catalog.json."""
+    """Garante invariante absoluta: ZERO apiKey/key dentro de catalog.json e formato v1.1 válido."""
     clean_providers: List[Dict[str, Any]] = []
     for prov in catalog.get("providers") or []:
         if not isinstance(prov, dict):
@@ -448,20 +672,39 @@ def _sanitize_catalog_no_keys(catalog: Dict[str, Any]) -> Dict[str, Any]:
         pid = str(prov.get("id") or "").strip()
         if not pid:
             continue
+        prov_name = str(prov.get("name") or pid)
+        prov_api = str(prov.get("api") or "openai-completions")
+        prov_base = str(prov.get("baseUrl") or "")
+        plat = normalize_platform_key(None, pid)
         clean_models: List[Dict[str, Any]] = []
         for m in prov.get("models") or []:
-            cm = build_real_catalog_model(m)
+            cm = build_real_catalog_model(m, platform=plat, provider_id=pid)
             if cm:
                 clean_models.append(cm)
-        clean_providers.append(
-            {
-                "id": pid,
-                "name": str(prov.get("name") or pid),
-                "api": str(prov.get("api") or "openai-completions"),
-                "baseUrl": str(prov.get("baseUrl") or ""),
-                "models": clean_models,
+        if not any(is_chat_model(m) for m in clean_models):
+            continue
+
+        raw_env = prov.get("authEnvVars")
+        if isinstance(raw_env, list) and all(isinstance(x, str) and x.strip() for x in raw_env) and raw_env:
+            auth_env_vars = list(dict.fromkeys(x.strip() for x in raw_env))
+        else:
+            auth_env_vars = build_auth_env_vars(prov_name, pid)
+
+        entry: Dict[str, Any] = {
+            "id": pid,
+            "name": prov_name,
+            "api": prov_api,
+            "baseUrl": prov_base,
+            "authEnvVars": auth_env_vars,
+            "models": clean_models,
+        }
+        if isinstance(prov.get("headers"), dict) and prov["headers"]:
+            entry["headers"] = {
+                str(k).strip(): str(v)
+                for k, v in prov["headers"].items()
+                if str(k).strip().lower() not in ("authorization", "x-api-key", "api-key")
             }
-        )
+        clean_providers.append(entry)
     return {
         "version": CATALOG_SCHEMA_VERSION,
         "generatedAt": str(catalog.get("generatedAt") or datetime.now(timezone.utc).isoformat()),
@@ -475,7 +718,7 @@ def build_goose_provider_config(
     models_or_ids: List[Any],
     max_models: Optional[int] = GOOSE_MAX_MODELS_PER_GROUP,
 ) -> Dict[str, Any]:
-    """Gera custom_providers/<pid>.json do Goose sem api_key em texto puro e sem corte arbitrário de 40 modelos."""
+    """Gera custom_providers/<pid>.json do Goose com os MESMOS modelos `chat` do Pi, sem corte arbitrário de 40."""
     pid = str(spec["id"])
     default_ctx = spec.get("default_ctx")
     default_out = spec.get("default_out")
@@ -483,6 +726,8 @@ def build_goose_provider_config(
     normalized: List[Dict[str, Any]] = []
     seen = set()
     for item in models_or_ids or []:
+        if not is_chat_model(item):
+            continue
         if isinstance(item, dict):
             mid = str(item.get("id") or item.get("name") or "").strip()
             ctx = item.get("contextWindow") or item.get("context_limit")
@@ -508,12 +753,16 @@ def build_goose_provider_config(
     if max_models is not None and max_models > 0:
         normalized = normalized[:max_models]
 
+    base_url = str(spec.get("base_url") or spec.get("baseUrl") or "")
+    if not spec.get("base_url") and (base_url.endswith("/v1beta") or base_url.endswith("/antigravity/v1beta")):
+        base_url = f"{_strip_gateway_origin(base_url)}/v1"
+
     return {
         "name": pid,
         "engine": str(spec.get("engine") or "openai"),
         "display_name": str(spec.get("display_name") or spec.get("name") or pid),
         "description": str(spec.get("description") or f"Provedor {pid} via NexusMind"),
-        "base_url": str(spec.get("base_url") or spec.get("baseUrl") or ""),
+        "base_url": base_url,
         "api_key_env": str(spec.get("api_key_env") or "NEXUSMIND_API_KEY"),
         "models": normalized,
     }
@@ -574,7 +823,11 @@ def update_pi_settings(
 
     repairs: List[Dict[str, str]] = []
     catalog_by_id = {
-        str(p.get("id")): [str(m.get("id")) for m in (p.get("models") or []) if m.get("id")]
+        str(p.get("id")): [
+            str(m.get("id"))
+            for m in (p.get("models") or [])
+            if isinstance(m, dict) and m.get("id") and is_chat_model(m)
+        ]
         for p in (catalog.get("providers") or [])
         if isinstance(p, dict) and p.get("id")
     }
@@ -691,8 +944,8 @@ def sync_providers_to_disk(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
-    Sincroniza catálogo unificado para Pi 1.8.0 (`packages/nexusmind/catalog.json` + `settings.json` + `auth.json` 0600 + migração `models.json`)
-    e Goose (`custom_providers/<pid>.json` sem corte de 40 modelos + `secrets.yaml` 0600).
+    Sincroniza catálogo unificado v1.1 para Pi 1.8.0 (`packages/nexusmind/catalog.json` + `settings.json` + `auth.json` 0600 + migração `models.json`)
+    e Goose (`custom_providers/<pid>.json` com os mesmos modelos `chat` por grupo, sem corte de 40 modelos + `secrets.yaml` 0600).
     """
     # Compatibilidade com chamadores antigos que passavam pi_auth_paths/pi_models_paths sem pi_dir
     if pi_dir:
@@ -735,9 +988,13 @@ def sync_providers_to_disk(
     warnings: List[Dict[str, str]] = list(payload.get("warnings") or [])
     seen_warning_keys = {(w.get("code"), w.get("provider_id") or w.get("providerId")) for w in warnings if isinstance(w, dict)}
 
-    # Constrói ou usa o catálogo unificado
+    # Constrói ou usa o catálogo unificado v1.1
     prebuilt_catalog = payload.get("catalog")
-    if isinstance(prebuilt_catalog, dict) and prebuilt_catalog.get("version") == CATALOG_SCHEMA_VERSION and isinstance(prebuilt_catalog.get("providers"), list):
+    if (
+        isinstance(prebuilt_catalog, dict)
+        and prebuilt_catalog.get("version") in SUPPORTED_CATALOG_VERSIONS
+        and isinstance(prebuilt_catalog.get("providers"), list)
+    ):
         catalog = _sanitize_catalog_no_keys(prebuilt_catalog)
     else:
         cat_providers: List[Dict[str, Any]] = []
@@ -748,13 +1005,13 @@ def sync_providers_to_disk(
             if not pid:
                 continue
             group_name = str(spec.get("groupName") or spec.get("display_name") or pid).strip()
-            platform = str(spec.get("platform") or "").strip().lower()
+            platform = normalize_platform_key(spec.get("platform"), pid)
             rate_mult = float(spec.get("rate_multiplier") or 1.0)
             api_kind, pi_base_url = resolve_pi_api_and_base_url(
                 platform,
                 pid,
                 gateway_origin=gateway_origin,
-                explicit_base_url=spec.get("pi_baseUrl") or spec.get("base_url"),
+                explicit_base_url=spec.get("pi_baseUrl"),
             )
             prov_key = effective_keys.get(pid, "")
             has_active_key = bool(spec.get("has_active_key", True if prov_key else spec.get("enabled", False)))
@@ -808,17 +1065,33 @@ def sync_providers_to_disk(
                     continue
                 seen_ids.add(rmid)
                 pricing = pricing_by_model.get(rmid) or pricing_by_model.get(rmid.lower())
-                cm = build_real_catalog_model(r, pricing=pricing, rate_multiplier=rate_mult)
+                cm = build_real_catalog_model(
+                    r,
+                    pricing=pricing,
+                    rate_multiplier=rate_mult,
+                    platform=platform,
+                    provider_id=pid,
+                    gateway_origin=gateway_origin,
+                    default_ctx=spec.get("default_ctx"),
+                    default_out=spec.get("default_out"),
+                )
                 if cm:
                     built_models.append(cm)
 
-            if built_models:
+            if built_models and any(is_chat_model(m) for m in built_models):
+                raw_env = spec.get("authEnvVars")
+                auth_env_vars = (
+                    list(dict.fromkeys(str(x).strip() for x in raw_env if str(x).strip()))
+                    if isinstance(raw_env, list) and raw_env
+                    else build_auth_env_vars(group_name, pid)
+                )
                 cat_providers.append(
                     {
                         "id": pid,
                         "name": str(spec.get("display_name") or group_name),
                         "api": api_kind,
                         "baseUrl": pi_base_url,
+                        "authEnvVars": auth_env_vars,
                         "models": built_models,
                     }
                 )
@@ -832,10 +1105,12 @@ def sync_providers_to_disk(
                     "name": "NexusMind Local Router",
                     "api": "openai-completions",
                     "baseUrl": LOCAL_ROUTER_BASE_URL,
+                    "authEnvVars": ["NEXUSMIND_ROUTER_API_KEY", "NEXUSMIND_API_KEY"],
                     "models": [
                         {
                             "id": t["id"],
                             "name": f"{t['id']} ({t['underlying_model']})" if t["underlying_model"] else t["id"],
+                            "type": "chat",
                             "contextWindow": t["contextWindow"],
                             "maxTokens": t["maxTokens"],
                             "tier": t["tier"],
@@ -852,7 +1127,7 @@ def sync_providers_to_disk(
             "providers": cat_providers,
         }
 
-    # 1. Instala pacote Pi + grava catalog.json atomicamente (ZERO chaves)
+    # 1. Instala pacote Pi + grava catalog.json v1.1 atomicamente (ZERO chaves)
     pkg_info = install_pi_package(target_pi_dir, catalog, package_source_dir=package_source_dir)
 
     # 2. Atualiza settings.json preservando demais entradas + repara defaultModel inválido
@@ -866,14 +1141,11 @@ def sync_providers_to_disk(
     for pid, secret in effective_keys.items():
         if secret:
             auth_data[pid] = {"type": "api_key", "key": secret}
-        elif pid not in auth_data:
-            # Não sobrescreve chave existente com vazio
-            pass
     if any(p.get("id") == LOCAL_ROUTER_PROVIDER_ID for p in catalog.get("providers") or []):
         auth_data.setdefault(LOCAL_ROUTER_PROVIDER_ID, {"type": "api_key", "key": "local-router-key"})
     write_private(auth_path, json.dumps(auth_data, indent=2, ensure_ascii=False) + "\n")
 
-    # 5. Paridade Goose: gera custom_providers/<pid>.json a partir do MESMO catálogo, SEM corte de 40 modelos
+    # 5. Paridade Goose: gera custom_providers/<pid>.json com os MESMOS modelos `chat` do Pi, SEM corte de 40 modelos
     os.makedirs(goose_dir, exist_ok=True)
     written_goose: List[str] = []
     secrets_map: Dict[str, str] = {}
@@ -888,11 +1160,15 @@ def sync_providers_to_disk(
             "id": pid,
             "display_name": prov.get("name") or pid,
             "engine": "anthropic" if prov.get("api") == "anthropic-messages" else "openai",
-            "base_url": prov.get("baseUrl") or "",
+            "base_url": f"{_strip_gateway_origin(str(prov.get('baseUrl') or GATEWAY_ORIGIN_DEFAULT))}/v1"
+            if prov.get("api") == "google-generative-ai"
+            else (prov.get("baseUrl") or ""),
             "api_key_env": "ANTHROPIC_API_KEY" if prov.get("api") == "anthropic-messages" else "OPENAI_API_KEY",
         }
         models_list = prov.get("models") or []
-        goose_cfg = build_goose_provider_config(spec, models_list, max_models=None)
+        chat_models = [m for m in models_list if is_chat_model(m)]
+        non_chat_models = [m for m in models_list if not is_chat_model(m)]
+        goose_cfg = build_goose_provider_config(spec, chat_models, max_models=None)
         out_path = os.path.join(goose_dir, f"{pid}.json")
         write_private(out_path, json.dumps(goose_cfg, indent=2, ensure_ascii=False) + "\n")
         written_goose.append(out_path)
@@ -901,7 +1177,7 @@ def sync_providers_to_disk(
         env_name = str(spec.get("api_key_env") or "").strip()
         if env_name and prov_key:
             secrets_map[env_name] = prov_key
-        platform = str(spec.get("platform") or "").strip().lower()
+        platform = normalize_platform_key(spec.get("platform"), pid)
         if platform == "grok" and prov_key:
             secrets_map.setdefault("XAI_API_KEY", prov_key)
         elif platform == "gemini" and prov_key:
@@ -914,7 +1190,9 @@ def sync_providers_to_disk(
             "name": prov.get("name") or pid,
             "api": prov.get("api"),
             "baseUrl": prov.get("baseUrl"),
-            "pi_models": len(models_list),
+            "authEnvVars": prov.get("authEnvVars") or [],
+            "pi_models": len(chat_models),
+            "non_chat_models": len(non_chat_models),
             "goose_models": len(goose_cfg["models"]),
             "has_secret": bool(prov_key) or pid == LOCAL_ROUTER_PROVIDER_ID,
         }
@@ -927,7 +1205,9 @@ def sync_providers_to_disk(
                 "name": spec.get("display_name") or spec.get("groupName") or pid,
                 "api": api_kind,
                 "baseUrl": pi_base_url,
+                "authEnvVars": build_auth_env_vars(spec.get("groupName"), pid),
                 "pi_models": 0,
+                "non_chat_models": 0,
                 "goose_models": 0,
                 "has_secret": bool(effective_keys.get(pid)),
             }

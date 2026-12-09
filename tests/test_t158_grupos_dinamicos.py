@@ -108,8 +108,8 @@ class TestT158GruposDinamicosSync(unittest.TestCase):
                         "default_ctx": 1048576,
                         "default_out": 8192,
                         "default_model": "gemini-2.5-pro",
-                        "pi_api": "openai-compatible",
-                        "pi_baseUrl": "http://fixture.local/v1",
+                        "pi_api": "google-generative-ai",
+                        "pi_baseUrl": "http://fixture.local/v1beta",
                         "enabled": True,
                     }
                 ],
@@ -149,8 +149,8 @@ class TestT158GruposDinamicosSync(unittest.TestCase):
             self.assertTrue(pi_catalog_path.exists())
             pi_catalog = json.loads(pi_catalog_path.read_text(encoding="utf-8"))
             gem_pi = next(p for p in pi_catalog["providers"] if p["id"] == "nexusmind_gemini")
-            self.assertEqual(gem_pi["api"], "openai-completions")
-            self.assertEqual(gem_pi["baseUrl"], "http://fixture.local/v1")
+            self.assertEqual(gem_pi["api"], "google-generative-ai")
+            self.assertEqual(gem_pi["baseUrl"], "http://fixture.local/v1beta")
             self.assertEqual(
                 sorted(m["id"] for m in gem_pi["models"]),
                 ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"],

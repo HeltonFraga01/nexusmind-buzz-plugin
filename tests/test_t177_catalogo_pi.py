@@ -19,12 +19,13 @@ import sync_providers  # noqa: E402
 
 # Fixture baseada na verdade medida em VERDADE_POR_GRUPO.json:
 # 5 grupos da conta do usuário (Gemini-Saldo 51, Grok 25, Saldo Claude 18, Antigravity-Saldo 66, Saldo OpenAI 51)
+GW = sync_providers.GATEWAY_ORIGIN_DEFAULT
 FIVE_GROUPS_COUNTS = {
-    "nexusmind_gemini": ("Gemini-Saldo", "gemini", 51, "openai-completions", "https://api.nexusmind.digital/v1"),
-    "nexusmind_grok": ("Grok", "grok", 25, "openai-completions", "https://api.nexusmind.digital/v1"),
-    "nexusmind_anthropic": ("Saldo Claude", "anthropic", 18, "anthropic-messages", "https://api.nexusmind.digital"),
-    "nexusmind_antigravity": ("Antigravity-Saldo", "antigravity", 66, "openai-completions", "https://api.nexusmind.digital/v1"),
-    "nexusmind_openai": ("Saldo OpenAI", "openai", 51, "openai-completions", "https://api.nexusmind.digital/v1"),
+    "nexusmind_gemini": ("Gemini-Saldo", "gemini", 51, "google-generative-ai", f"{GW}/v1beta"),
+    "nexusmind_grok": ("Grok", "grok", 25, "openai-completions", f"{GW}/v1"),
+    "nexusmind_anthropic": ("Saldo Claude", "anthropic", 18, "anthropic-messages", GW),
+    "nexusmind_antigravity": ("Antigravity-Saldo", "antigravity", 66, "google-generative-ai", f"{GW}/antigravity/v1beta"),
+    "nexusmind_openai": ("Saldo OpenAI", "openai", 51, "openai-responses", f"{GW}/v1"),
 }
 
 
@@ -95,7 +96,7 @@ def test_five_groups_full_catalog_pi_and_goose_parity(tmp_path, monkeypatch):
     catalog_path = pi_dir / "packages" / "nexusmind" / "catalog.json"
     assert catalog_path.exists()
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert catalog["version"] == 1
+    assert catalog["version"] == "1.1"
     assert catalog["source"].startswith("nexusmind-buzz-plugin@")
     assert "generatedAt" in catalog
 
@@ -108,10 +109,11 @@ def test_five_groups_full_catalog_pi_and_goose_parity(tmp_path, monkeypatch):
         assert len(prov["models"]) == expected_count
         # Garante que não houve mistura de grupos
         assert all(m["id"].startswith(f"{platform}-model-") for m in prov["models"])
-        # Sem campos inventados quando não há fonte real
+        # Limites positivos para durable.mjs e sem cost inventado
         for m in prov["models"]:
-            assert "contextWindow" not in m
-            assert "maxTokens" not in m
+            assert m["type"] == "chat"
+            assert m["contextWindow"] > 0
+            assert m["maxTokens"] > 0
             assert "cost" not in m
 
     # Roteador local com tiers virtuais mostrando modelo real
