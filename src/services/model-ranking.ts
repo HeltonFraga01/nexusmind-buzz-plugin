@@ -25,6 +25,12 @@ import {
 } from "./vip-policy";
 import type { QualityProbeResult } from "./quality-bench";
 import type { QuarantineEntry } from "./agentic-failover";
+import {
+  catalogGroupsToAccountGroups,
+  groupsWithModels,
+  modelsByGroup,
+  type ModelCatalogSnapshot,
+} from "./model-catalog";
 
 export type RankingTier = "geral" | NexusTier;
 export type RoutingStrategy = "balanced" | "speed" | "quality" | "cost";
@@ -523,6 +529,7 @@ export function buildModelRankingSnapshot(params: {
   quarantines?: Record<string, QuarantineEntry>;
   controlPlaneModels?: ControlPlaneModelRow[];
   controlPlaneTierLadders?: Record<string, ControlPlaneTierEntry[]>;
+  catalogSnapshot?: ModelCatalogSnapshot | null;
 }): ModelRankingSnapshot {
   const tier: RankingTier = params.tier || "geral";
   const policy: RoutingPolicy = {
@@ -552,6 +559,28 @@ export function buildModelRankingSnapshot(params: {
       (cm.provider && params.groups[cm.provider]) ||
       inferCanonicalGroupForModel(mid, params.groups);
     pool.set(mid, { id: mid, group: grp });
+  }
+  if (params.catalogSnapshot) {
+    const catGroups = groupsWithModels(params.catalogSnapshot);
+    for (const g of catGroups) {
+      const mapped = catalogGroupsToAccountGroups([g])[0];
+      const grpDef: CanonicalGroupDef =
+        params.groups[g.provider_id] || {
+          id: g.provider_id,
+          platformKey: mapped?.platformKey || g.platform || "openai",
+          groupName: mapped?.groupName || g.name,
+          displayName: mapped?.displayName || g.name,
+          defaultKey: mapped?.defaultKey || "",
+          defaultModel: g.models[0]?.id || "",
+          defaultCtx: mapped?.defaultCtx || 128000,
+          defaultOut: mapped?.defaultOut || 8192,
+        };
+      for (const cm of modelsByGroup(g.provider_id, params.catalogSnapshot)) {
+        const mid = String(cm?.id || "").trim();
+        if (!mid || isUnsupportedAgentModel(mid) || pool.has(mid)) continue;
+        pool.set(mid, { id: mid, group: grpDef });
+      }
+    }
   }
   for (const m of params.catalogModels || []) {
     const mid = String(m?.id || "").trim();

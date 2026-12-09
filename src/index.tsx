@@ -50,6 +50,7 @@ import {
   prepareModelsList,
   formatModelUsageSubtext,
   formatModelSpend30dPtBr,
+  formatModelCostPerMillionPtBr,
   formatModelLatencyP50PtBr,
   formatHiddenDisabledNotice,
   resolveModelRowStatus,
@@ -499,6 +500,7 @@ export {
   prepareModelsList,
   formatModelUsageSubtext,
   formatModelSpend30dPtBr,
+  formatModelCostPerMillionPtBr,
   formatModelLatencyP50PtBr,
   formatHiddenDisabledNotice,
   resolveModelRowStatus,
@@ -1502,8 +1504,8 @@ export function apply(ctx: Context) {
       };
     }, [catalogService, isConnected]);
 
-    const handleSaveGroupLocalSecret = async (providerId: string) => {
-      const secret = String(missingKeyDrafts[providerId] || "").trim();
+    const handleSaveGroupLocalSecret = async (providerId: string, secretOverride?: string) => {
+      const secret = String(secretOverride ?? missingKeyDrafts[providerId] ?? "").trim();
       if (!secret) {
         setStatusMessage({ type: "error", text: "Cole a chave sk-... do grupo antes de salvar." });
         return;
@@ -1662,8 +1664,9 @@ os.chmod(auth_path, 0o600)
         vipPolicy,
         qualityBench,
         quarantines,
+        catalogSnapshot,
       });
-    }, [models, activeGroupsMap, usageByModelCache, usageSampleSizeCache, modelTests, disabledModels, vipPolicy, qualityBench, quarantines]);
+    }, [models, activeGroupsMap, usageByModelCache, usageSampleSizeCache, modelTests, disabledModels, vipPolicy, qualityBench, quarantines, catalogSnapshot]);
 
     const handleUpdateVipPolicy = (next: VipPolicyConfig) => {
       setVipPolicy(next);
@@ -3262,6 +3265,7 @@ print("SYNC_SUCCESS", json.dumps(res))
                         qualityBench,
                         onUpdateQualityBench: setQualityBench,
                         quarantines,
+                        catalogSnapshot,
                         hostUI,
                       }),
                       routerElement: h(LocalRouterTab, {
@@ -3375,7 +3379,11 @@ print("SYNC_SUCCESS", json.dumps(res))
                       onBatchQualifyVisible: handleBatchQualifyVisible,
                       onQuickProtectVips: handleQuickProtectVips,
                       onBatchDisableUnavailable: handleBatchDisableUnavailable,
-                      onPullModels: handlePullModelsFromNexusMind,
+                      onPullModels: handleSyncModelsToBuzz,
+                      catalogSnapshot,
+                      onSaveGroupLocalSecret: (pid: string, secret: string) =>
+                        handleSaveGroupLocalSecret(pid, secret),
+                      savingLocalSecretGroup,
                     });
 
                             return renderAppShell(React, {

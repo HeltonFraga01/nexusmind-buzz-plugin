@@ -13,6 +13,15 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { AccountGroup } from "../services/account-groups";
+import {
+  catalogGroupsToAccountGroups,
+  groupsWithModels,
+  MISSING_LOCAL_SECRET_WARNING,
+  modelsByGroup,
+  priceOf,
+  type CatalogGroupEntry,
+  type ModelCatalogSnapshot,
+} from "../services/model-catalog";
 import { fetchChannelMonitorModels } from "../services/channel-monitor";
 import { getRouterMetrics } from "../services/local-router";
 import { createNexusMindApiClient } from "../services/nexusmind-api";
@@ -355,6 +364,12 @@ export function formatModelSpend30dPtBr(usd: number | null | undefined): string 
   return formatUsdPtBr(usd);
 }
 
+export function formatModelCostPerMillionPtBr(usd: number | null | undefined): string {
+  if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return "—";
+  if (usd === 0) return "Grátis";
+  return `${formatUsdPtBr(usd)}/M`;
+}
+
 export function formatModelLatencyP50PtBr(ms: number | null | undefined): string {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "—";
   if (ms < 1000) return `${Math.round(ms)} ms`;
@@ -410,11 +425,25 @@ export function countAgentsByModelFromSnapshot(ctx: any): Record<string, number>
 
 export function resolveModelCostPerMillionUsd(
   item: ModelCatalogItem,
-  cachedUsage?: any
+  cachedUsage?: any,
+  catalogSnapshot?: ModelCatalogSnapshot | null,
+  groupId?: string
 ): number | null {
   const mid = String(item?.id || "").trim().toLowerCase();
   if (mid.includes(":free") || mid.endsWith("-free") || mid.endsWith("/free")) {
     return 0;
+  }
+
+  if (catalogSnapshot) {
+    const p = priceOf(item.id, groupId || item.primaryGroup, catalogSnapshot);
+    if (p) {
+      if (p.source === "none" || p.input_per_mtok === null) {
+        return null;
+      }
+      return p.output_per_mtok !== null
+        ? p.input_per_mtok * 0.7 + p.output_per_mtok * 0.3
+        : p.input_per_mtok;
+    }
   }
 
   const direct = [item.costPerMillion, item.price_per_m, item.pricing?.per_million];
@@ -583,6 +612,7 @@ export interface PrepareModelsListInput {
   qualityBench?: Record<string, QualityProbeResult>;
   quarantines?: Record<string, QuarantineEntry>;
   vipPolicy?: VipPolicyConfig;
+  catalogSnapshot?: ModelCatalogSnapshot | null;
 }
 
 function comparePreparedRows(a: PreparedModelRow, b: PreparedModelRow, sortBy: ModelsSortOption): number {
@@ -639,23 +669,58 @@ export function prepareModelsList(input: PrepareModelsListInput): PreparedModels
   const costFilter: ModelsCostFilter = input.costFilter ?? "all";
   const sortBy: ModelsSortOption = input.sortBy ?? "most_used_30d";
 
+  // Quando o catálogo dinâmico vivo (T181/T189) está presente, deriva grupos e modelos dele.
+  const catGroups = input.catalogSnapshot ? groupsWithModels(input.catalogSnapshot) : [];
+  const hasLiveCatalog = catGroups.length > 0;
+  const effectiveActiveGroups: readonly AccountGroup[] = hasLiveCatalog
+    ? catalogGroupsToAccountGroups(catGroups)
+    : input.activeGroups;
+  const effectiveActiveGroupsMap: Record<string, AccountGroup> = hasLiveCatalog
+    ? Object.fromEntries(effectiveActiveGroups.map((g) => [g.id, g]))
+    : input.activeGroupsMap;
+  let effectiveModels: readonly ModelCatalogItem[] = input.models || [];
+  if (hasLiveCatalog && input.catalogSnapshot) {
+    const byId = new Map<string, ModelCatalogItem>();
+    for (const g of catGroups) {
+      for (const cm of modelsByGroup(g.provider_id, input.catalogSnapshot)) {
+        const existing = byId.get(cm.id);
+        if (existing) {
+          const grps = Array.isArray(existing.groups) ? [...existing.groups] : [];
+          if (!grps.includes(g.provider_id)) grps.push(g.provider_id);
+          existing.groups = grps;
+        } else {
+          byId.set(cm.id, {
+            id: cm.id,
+            name: cm.name,
+            primaryGroup: g.provider_id,
+            groups: [g.provider_id],
+          });
+        }
+      }
+    }
+    effectiveModels = Array.from(byId.values());
+  }
+
   // 1. Constrói todos os registros enriquecidos uma única vez (O(N))
   const allRows: PreparedModelRow[] = [];
   const providerTotals: Record<string, number> = {};
 
-  for (const item of input.models || []) {
+  for (const item of effectiveModels) {
     const mid = String(item?.id || "").trim();
     if (!mid) continue;
 
-    const grps = input.getModelGroups(item, input.activeGroupsMap);
+    const grps =
+      hasLiveCatalog && Array.isArray(item.groups) && item.groups.length > 0
+        ? item.groups
+        : input.getModelGroups(item, effectiveActiveGroupsMap);
     const isDisabled = disabledSet.has(mid);
     const primaryGroupId =
       (input.selectedGroup !== "all" && grps.includes(input.selectedGroup) ? input.selectedGroup : null) ||
-      (item.primaryGroup && input.activeGroupsMap[item.primaryGroup] ? item.primaryGroup : null) ||
+      (item.primaryGroup && effectiveActiveGroupsMap[item.primaryGroup] ? item.primaryGroup : null) ||
       grps[0] ||
       "nexusmind_openai";
-    const groupLabel = resolveShortGroupLabel(primaryGroupId, input.activeGroupsMap);
-    const primaryGroupObj = input.activeGroupsMap[primaryGroupId];
+    const groupLabel = resolveShortGroupLabel(primaryGroupId, effectiveActiveGroupsMap);
+    const primaryGroupObj = effectiveActiveGroupsMap[primaryGroupId];
 
     const brand = resolveBrandFromModelOrPlatform({
       model: mid,
@@ -677,7 +742,12 @@ export function prepareModelsList(input: PrepareModelsListInput): PreparedModels
         : null;
     const spend30dUsd = typeof rawSpend === "number" && Number.isFinite(rawSpend) && rawSpend > 0 ? rawSpend : null;
 
-    const costPerMillionUsd = resolveModelCostPerMillionUsd(item, cachedUsage);
+    const costPerMillionUsd = resolveModelCostPerMillionUsd(
+      item,
+      cachedUsage,
+      input.catalogSnapshot,
+      primaryGroupId
+    );
     const costBucket = classifyModelCostBucket(costPerMillionUsd);
 
     const testRes = tests[mid];
@@ -763,7 +833,7 @@ export function prepareModelsList(input: PrepareModelsListInput): PreparedModels
     quality: { all: 0, approved: 0, rejected: 0, unmeasured: 0 },
     cost: { all: 0, free: 0, up_to_1: 0, up_to_5: 0, above_5: 0 },
   };
-  for (const g of input.activeGroups) {
+  for (const g of effectiveActiveGroups) {
     facetCounts.groups[g.id] = 0;
   }
 
@@ -1312,6 +1382,10 @@ export interface ModelsTabProps {
   onQuickProtectVips: () => void;
   onBatchDisableUnavailable: () => void;
   onPullModels?: () => void | Promise<void>;
+  // Catálogo dinâmico vivo (T181/T189)
+  catalogSnapshot?: ModelCatalogSnapshot | null;
+  onSaveGroupLocalSecret?: (providerId: string, secret: string) => void | Promise<void>;
+  savingLocalSecretGroup?: string | null;
   // Opcionais para testes/vitrine determinísticos (nunca preenchidos com números fixos em produção)
   initialSpendByModel?: Record<string, number>;
   initialMonitorByModel?: Record<string, ModelMonitorMetric>;
@@ -1351,6 +1425,7 @@ function areModelRowPropsEqual(prev: ModelRowProps, next: ModelRowProps): boolea
     a.groupLabel === b.groupLabel &&
     a.agentCount === b.agentCount &&
     a.spend30dUsd === b.spend30dUsd &&
+    a.costPerMillionUsd === b.costPerMillionUsd &&
     a.latencyP50Ms === b.latencyP50Ms &&
     a.status.state === b.status.state &&
     a.status.label === b.status.label &&
@@ -1388,6 +1463,7 @@ export function createModelsTabComponent(ctx: any) {
         "data-model-disabled": row.isDisabled ? "true" : "false",
         "data-model-state": row.status.state,
         "data-model-brand": row.brand,
+        "data-model-price": formatModelCostPerMillionPtBr(row.costPerMillionUsd),
       },
       // Coluna 1: BrandIcon (SVG em cache) + Modelo + linha secundária ("Usado por N agentes")
       h(
@@ -1800,14 +1876,39 @@ export function createModelsTabComponent(ctx: any) {
       };
     }, [props.token]);
 
+    const [keyDrafts, setKeyDrafts] = React.useState({} as Record<string, string>);
+
+    const catalogGroups: CatalogGroupEntry[] = React.useMemo(
+      () => (props.catalogSnapshot ? groupsWithModels(props.catalogSnapshot) : []),
+      [props.catalogSnapshot]
+    );
+    const missingSecretGroups: CatalogGroupEntry[] = React.useMemo(
+      () => catalogGroups.filter((g: CatalogGroupEntry) => g.needs_key_paste),
+      [catalogGroups]
+    );
+    const missingSecretSet: Set<string> = React.useMemo(
+      () => new Set(missingSecretGroups.map((g: CatalogGroupEntry) => g.provider_id)),
+      [missingSecretGroups]
+    );
+    const effectiveActiveGroups: AccountGroup[] = React.useMemo(
+      () => (catalogGroups.length > 0 ? catalogGroupsToAccountGroups(catalogGroups) : props.activeGroups),
+      [catalogGroups, props.activeGroups]
+    );
+    const effectiveActiveGroupsMap: Record<string, AccountGroup> = React.useMemo(() => {
+      if (catalogGroups.length === 0) return props.activeGroupsMap;
+      const out: Record<string, AccountGroup> = {};
+      for (const g of effectiveActiveGroups) out[g.id] = g;
+      return out;
+    }, [catalogGroups.length, effectiveActiveGroups, props.activeGroupsMap]);
+
     // Filtragem e ordenação 100% em memória com useMemo
     const prepared: PreparedModelsResult = React.useMemo(
       () =>
         prepareModelsList({
           models: props.models,
           disabledModels: props.disabledModels,
-          activeGroups: props.activeGroups,
-          activeGroupsMap: props.activeGroupsMap,
+          activeGroups: effectiveActiveGroups,
+          activeGroupsMap: effectiveActiveGroupsMap,
           getModelGroups: props.getModelGroups,
           selectedGroup: filters.group,
           searchQuery: filters.search,
@@ -1827,12 +1928,13 @@ export function createModelsTabComponent(ctx: any) {
           qualityBench: props.qualityBench,
           quarantines: props.quarantines,
           vipPolicy: props.vipPolicy,
+          catalogSnapshot: props.catalogSnapshot,
         }),
       [
         props.models,
         props.disabledModels,
-        props.activeGroups,
-        props.activeGroupsMap,
+        effectiveActiveGroups,
+        effectiveActiveGroupsMap,
         props.getModelGroups,
         filters,
         spendByModel,
@@ -1844,6 +1946,7 @@ export function createModelsTabComponent(ctx: any) {
         props.qualityBench,
         props.quarantines,
         props.vipPolicy,
+        props.catalogSnapshot,
       ]
     );
 
@@ -1973,18 +2076,23 @@ export function createModelsTabComponent(ctx: any) {
 
     const groupTabs: FilterChipOption[] = [
       { value: "all", label: "Todos", count: prepared.facetCounts.groups.all ?? 0 },
-      ...props.activeGroups.map((g) => ({
-        value: g.id,
-        label: resolveShortGroupLabel(g.id, props.activeGroupsMap),
-        brand: resolveBrandFromModelOrPlatform({
-          platform: g.platformKey,
-          groupId: g.id,
-          groupLabel: g.groupName,
-        }),
-        count: prepared.facetCounts.groups[g.id] ?? 0,
-        disabled: !g.enabled,
-        title: !g.enabled && g.disabledReason ? g.disabledReason : resolveShortGroupLabel(g.id, props.activeGroupsMap),
-      })),
+      ...effectiveActiveGroups.map((g: AccountGroup) => {
+        const isMissingLocalSecret = missingSecretSet.has(g.id);
+        return {
+          value: g.id,
+          label: resolveShortGroupLabel(g.id, effectiveActiveGroupsMap),
+          brand: resolveBrandFromModelOrPlatform({
+            platform: g.platformKey,
+            groupId: g.id,
+            groupLabel: g.groupName,
+          }),
+          count: prepared.facetCounts.groups[g.id] ?? 0,
+          disabled: !g.enabled && !isMissingLocalSecret,
+          title: !g.enabled && g.disabledReason
+            ? g.disabledReason
+            : resolveShortGroupLabel(g.id, effectiveActiveGroupsMap),
+        };
+      }),
     ];
 
     const facets: FilterSelectFacet[] = [
@@ -2151,6 +2259,85 @@ export function createModelsTabComponent(ctx: any) {
         trailingActions,
         hostIcons,
       }),
+
+      // 1b. Aviso de grupos com chave sem segredo local neste computador (T181/T189)
+      missingSecretGroups.length > 0 &&
+        h(
+          "div",
+          {
+            className: "nm-missing-secrets-list",
+            "data-missing-secrets-panel": "true",
+            style: { display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" },
+          },
+          ...missingSecretGroups.map((grp: CatalogGroupEntry) => {
+            const draft = keyDrafts[grp.provider_id] || "";
+            const isSaving = props.savingLocalSecretGroup === grp.provider_id;
+            return h(
+              "div",
+              {
+                key: grp.provider_id,
+                className: "nm-status-banner",
+                "data-tone": "warn",
+                "data-missing-secret-group": grp.provider_id,
+                style: {
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "10px",
+                  padding: "10px 12px",
+                  borderRadius: "var(--radius-md, 8px)",
+                  border: "1px solid var(--border, currentColor)",
+                  background: "var(--surface-2, transparent)",
+                },
+              },
+              h(
+                "div",
+                { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: "220px", flex: "1 1 240px" } },
+                h("strong", { style: { fontSize: "13px" } }, grp.name),
+                h(
+                  "span",
+                  { style: { fontSize: "12px", opacity: 0.9 } },
+                  `${grp.warning || MISSING_LOCAL_SECRET_WARNING} · ${grp.models.length} modelos no catálogo`
+                )
+              ),
+              h(
+                "div",
+                { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                h("input", {
+                  type: "password",
+                  className: "nm-input",
+                  "data-paste-secret-input": grp.provider_id,
+                  "aria-label": `Colar chave do grupo ${grp.name}`,
+                  placeholder: "sk-...",
+                  value: draft,
+                  onChange: (e: any) =>
+                    setKeyDrafts((prev: Record<string, string>) => ({
+                      ...prev,
+                      [grp.provider_id]: String(e?.target?.value ?? ""),
+                    })),
+                  style: { minWidth: "180px", padding: "6px 10px", fontSize: "12px" },
+                }),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "nm-btn",
+                    "data-variant": "primary",
+                    "data-save-secret-btn": grp.provider_id,
+                    disabled: isSaving || !draft.trim(),
+                    onClick: () => {
+                      if (props.onSaveGroupLocalSecret && draft.trim()) {
+                        void props.onSaveGroupLocalSecret(grp.provider_id, draft.trim());
+                      }
+                    },
+                  },
+                  isSaving ? "Salvando..." : "Salvar chave"
+                )
+              )
+            );
+          })
+        ),
 
       // 2. Confirmação explícita para ações destrutivas em massa
       pendingDef &&

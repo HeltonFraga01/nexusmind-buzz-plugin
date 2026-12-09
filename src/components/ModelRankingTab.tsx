@@ -49,6 +49,7 @@ import {
 } from "../ui/IconAction";
 import { formatRelativeAge, toEpochMs } from "../ui/DataAge";
 import { resolveHostUI, type HostUIRegistry } from "../ui/host-ui";
+import type { ModelCatalogSnapshot } from "../services/model-catalog";
 
 export const CONTROL_PLANE_CACHE_KEY = "nexusmind_routing_control_plane_cache_v1";
 export const USAGE_SUMMARY_CACHE_KEY = "nexusmind_routing_usage_cache_v1";
@@ -1248,6 +1249,7 @@ export function createModelRankingTabComponent(
     onUpdateQualityBench,
     quarantines,
     initialControlPlane,
+    catalogSnapshot,
     hostUI: propHostUI,
     nowMs: propNowMs,
   }: {
@@ -1263,6 +1265,7 @@ export function createModelRankingTabComponent(
     onUpdateQualityBench?: (next: Record<string, QualityProbeResult>) => void;
     quarantines?: Record<string, QuarantineEntry>;
     initialControlPlane?: any;
+    catalogSnapshot?: ModelCatalogSnapshot | null;
     hostUI?: HostUIRegistry | null;
     nowMs?: number;
   }) {
@@ -1425,6 +1428,7 @@ export function createModelRankingTabComponent(
           controlPlane?.tierFallbackGroups && typeof controlPlane.tierFallbackGroups === "object"
             ? controlPlane.tierFallbackGroups
             : undefined,
+        catalogSnapshot,
       });
     }, [
       models,
@@ -1438,6 +1442,7 @@ export function createModelRankingTabComponent(
       qualityBench,
       quarantines,
       controlPlane,
+      catalogSnapshot,
     ]);
 
     React.useEffect(() => {
