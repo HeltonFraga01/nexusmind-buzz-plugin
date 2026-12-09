@@ -8,7 +8,7 @@
 // - Colunas: Modelo (+ "Usado por N agentes" / "Ainda não usado"), Grupo,
 //   Gasto 30 dias (/usage/dashboard/models, pt-BR tabular-nums), Latência p50, Estado.
 // - Ações em massa consolidadas num único menu "Ações" com confirmação em ações destrutivas.
-// - Ações por linha no menu "…" (Testar, Qualificar, Auto/VIP/Bloq., Ativar/Desativar).
+// - Ações diretas por linha em ícones (Testar, Qualificar, Auto/VIP/Bloq., Ativar/Desativar).
 // - 100% tokens do host Buzz, zero CAIXA ALTA, zero monospace fora de IDs.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -23,6 +23,16 @@ import type { QuarantineEntry } from "../services/agentic-failover";
 import { getModelAccessMode, type ModelAccessMode, type VipPolicyConfig } from "../services/vip-policy";
 import { formatUsdPtBr } from "../ui/shell-v3";
 import type { HostUIRegistry, HostUITabItem } from "../ui/host-ui";
+import {
+  detectHostBrandIcons,
+  renderBrandIcon,
+  type BrandKey,
+} from "../ui/brand-icons";
+import {
+  ICON_ACTION_CSS,
+  renderIconAction,
+  renderIconActionGroup,
+} from "../ui/IconAction";
 
 export interface ModelCatalogItem {
   id: string;
@@ -266,9 +276,12 @@ export function resolveShortGroupLabel(
   activeGroupsMap: Record<string, AccountGroup>
 ): string {
   const grp = activeGroupsMap[groupId];
-  if (grp?.groupName) return grp.groupName;
-  if (grp?.platformLabel) return grp.platformLabel;
-  return groupId.replace(/^nexusmind_/, "") || "Geral";
+  const raw = String(grp?.groupName || grp?.platformLabel || groupId.replace(/^nexusmind_/, "") || "Geral").trim();
+  const stripped = raw
+    .replace(/^saldo\s+/i, "")
+    .replace(/[-\s]+saldo$/i, "")
+    .trim();
+  return stripped || grp?.platformLabel || raw || "Geral";
 }
 
 export interface PrepareModelsListInput {
@@ -480,15 +493,29 @@ export const MODELS_TAB_CSS = `
   border-color: var(--nm-primary-border);
 }
 
+[data-nexusmind-root="true"] .nm-models-seg-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-scroll::-webkit-scrollbar {
+  display: none;
+}
+
 [data-nexusmind-root="true"] .nm-models-seg {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
   background: var(--nm-inset);
   border-radius: 10px;
   padding: 3px;
   gap: 2px;
   max-width: 100%;
   overflow-x: auto;
+  white-space: nowrap;
   scrollbar-width: none;
 }
 
@@ -497,6 +524,9 @@ export const MODELS_TAB_CSS = `
 }
 
 [data-nexusmind-root="true"] .nm-models-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: 0;
   background: transparent;
   padding: 5px 10px;
@@ -508,6 +538,17 @@ export const MODELS_TAB_CSS = `
   white-space: nowrap;
   flex-shrink: 0;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-count {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--nm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-btn[aria-pressed="true"] .nm-models-seg-count {
+  color: var(--nm-fg-secondary);
 }
 
 [data-nexusmind-root="true"] .nm-models-seg-btn:hover:not(:disabled) {
@@ -659,10 +700,10 @@ export const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.5rem 6.8rem 5.5rem 7.5rem 2.25rem;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem auto;
+  gap: 10px;
   align-items: center;
-  padding: 11px 16px;
+  padding: 10px 14px;
   border-top: 1px solid var(--nm-border);
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
@@ -679,6 +720,13 @@ export const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-row.is-disabled {
   opacity: 0.62;
+}
+
+[data-nexusmind-root="true"] .nm-models-name-wrap {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 [data-nexusmind-root="true"] .nm-models-name-col {
@@ -739,54 +787,22 @@ export const MODELS_TAB_CSS = `
 [data-nexusmind-root="true"] .nm-models-row-actions {
   position: relative;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-[data-nexusmind-root="true"] .nm-models-dots-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--nm-fg-secondary);
-  cursor: pointer;
+[data-nexusmind-root="true"] .nm-models-row-confirm {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  line-height: 1;
-}
-
-[data-nexusmind-root="true"] .nm-models-dots-btn:hover {
-  background: var(--nm-surface);
-  border-color: var(--nm-border);
-  color: var(--nm-fg);
-}
-
-[data-nexusmind-root="true"] .nm-models-mode-row {
-  display: flex;
-  gap: 4px;
-  padding: 4px 6px 6px;
-}
-
-[data-nexusmind-root="true"] .nm-models-mode-opt {
-  flex: 1;
-  border: 1px solid var(--nm-border);
-  background: var(--nm-inset);
-  color: var(--nm-fg-secondary);
-  border-radius: 7px;
-  padding: 4px 6px;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  background: var(--nm-danger-soft);
+  border: 1px solid var(--nm-danger-border);
   font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: center;
-}
-
-[data-nexusmind-root="true"] .nm-models-mode-opt[data-selected="true"] {
-  background: var(--nm-primary-soft);
-  border-color: var(--nm-primary-border);
-  color: var(--nm-primary-text);
-  font-weight: 600;
+  color: var(--nm-fg);
 }
 
 [data-nexusmind-root="true"] .nm-models-footer {
@@ -837,10 +853,10 @@ export const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-skel-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.5rem 6.8rem 5.5rem 7.5rem 2.25rem;
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem 8.5rem;
+  gap: 10px;
   align-items: center;
-  padding: 13px 16px;
+  padding: 13px 14px;
   border-top: 1px solid var(--nm-border);
 }
 
@@ -879,7 +895,7 @@ export const MODELS_TAB_CSS = `
     display: none;
   }
 }
-`;
+` + ICON_ACTION_CSS;
 
 export interface ModelsTabProps {
   models: ModelCatalogItem[];
@@ -936,10 +952,11 @@ export function createModelsTabComponent(ctx: any) {
       boolean,
       (v: boolean | ((prev: boolean) => boolean)) => void
     ];
-    const [openRowMenuId, setOpenRowMenuId] = React.useState(props.initialOpenRowMenuId ?? null) as [
-      string | null,
-      (v: string | null | ((prev: string | null) => string | null)) => void
+    const [pendingRowConfirm, setPendingRowConfirm] = React.useState(null) as [
+      { modelId: string; action: "toggle" | "block" } | null,
+      (v: { modelId: string; action: "toggle" | "block" } | null) => void
     ];
+    const hostIcons = React.useMemo(() => detectHostBrandIcons(ctx), []);
     const [pendingConfirm, setPendingConfirm] = React.useState(
       props.initialPendingConfirmAction ?? null
     ) as [BulkActionId | null, (v: BulkActionId | null) => void];
@@ -1175,57 +1192,61 @@ export function createModelsTabComponent(ctx: any) {
       executeBulkAction(action.id);
     };
 
-    const HostTabs = props.hostUI?.Tabs;
-    const groupTabItems: HostUITabItem<string>[] = [
-      { value: "all", label: "Todos" },
+    const groupTabItems: Array<{ value: string; label: string; brand?: BrandKey; count: number; disabled?: boolean }> = [
+      { value: "all", label: "Todos", count: prepared.groupCounts.all ?? 0 },
       ...props.activeGroups.map((g) => ({
         value: g.id,
-        label: g.groupName,
+        label: resolveShortGroupLabel(g.id, props.activeGroupsMap),
+        brand: (g.platformKey || g.id) as BrandKey,
+        count: prepared.groupCounts[g.id] ?? 0,
         disabled: !g.enabled,
       })),
     ];
 
-    const groupTabsNode =
-      typeof HostTabs === "function"
-        ? h(HostTabs, {
-            value: selectedGroup,
-            items: groupTabItems,
-            label: "Grupo",
-            onValueChange: (val: string) => setSelectedGroup(val),
-            variant: "segmented",
-          })
-        : h(
-            "div",
+    const groupTabsNode = h(
+      "div",
+      { className: "nm-models-seg-scroll" },
+      h(
+        "div",
+        {
+          className: "nm-models-seg",
+          role: "group",
+          "aria-label": "Grupo",
+          "data-models-group-tabs": "true",
+        },
+        groupTabItems.map((item) => {
+          const active = selectedGroup === item.value;
+          const grpObj = item.value === "all" ? null : props.activeGroupsMap[item.value];
+          return h(
+            "button",
             {
-              className: "nm-models-seg",
-              role: "group",
-              "aria-label": "Grupo",
-              "data-models-group-tabs": "true",
+              key: item.value,
+              type: "button",
+              className: "nm-models-seg-btn",
+              "aria-pressed": active ? "true" : "false",
+              disabled: Boolean(item.disabled),
+              title:
+                item.disabled && grpObj?.disabledReason
+                  ? grpObj.disabledReason
+                  : item.label,
+              onClick: () => {
+                if (item.disabled) return;
+                setSelectedGroup(item.value);
+              },
             },
-            groupTabItems.map((item) => {
-              const active = selectedGroup === item.value;
-              const grpObj = item.value === "all" ? null : props.activeGroupsMap[item.value];
-              return h(
-                "button",
-                {
-                  key: item.value,
-                  type: "button",
-                  className: "nm-models-seg-btn",
-                  "aria-pressed": active ? "true" : "false",
-                  disabled: Boolean(item.disabled),
-                  title:
-                    item.disabled && grpObj?.disabledReason
-                      ? grpObj.disabledReason
-                      : item.label,
-                  onClick: () => {
-                    if (item.disabled) return;
-                    setSelectedGroup(item.value);
-                  },
-                },
-                item.label
-              );
-            })
+            item.brand
+              ? renderBrandIcon(React, {
+                  platform: item.brand,
+                  hostIcons,
+                  size: 16,
+                })
+              : null,
+            h("span", null, item.label),
+            h("span", { className: "nm-models-seg-count" }, String(item.count))
           );
+        })
+      )
+    );
 
     const pendingDef = pendingConfirm
       ? MODELS_TAB_BULK_ACTIONS.find((a) => a.id === pendingConfirm) || null
@@ -1273,7 +1294,7 @@ export function createModelsTabComponent(ctx: any) {
               "aria-expanded": bulkMenuOpen ? "true" : "false",
               "data-models-bulk-trigger": "true",
               onClick: () => {
-                setOpenRowMenuId(null);
+                setPendingRowConfirm(null);
                 setBulkMenuOpen((v: boolean) => !v);
               },
             },
@@ -1441,7 +1462,8 @@ export function createModelsTabComponent(ctx: any) {
               )
             )
           : prepared.visibleRows.map((row) => {
-              const rowMenuOpen = openRowMenuId === row.id;
+              const rowConfirm =
+                pendingRowConfirm && pendingRowConfirm.modelId === row.id ? pendingRowConfirm : null;
               const spendLabel = formatModelSpend30dPtBr(row.spend30dUsd);
               const latencyLabel = formatModelLatencyP50PtBr(row.latencyP50Ms);
               const ledTone =
@@ -1462,19 +1484,29 @@ export function createModelsTabComponent(ctx: any) {
                   "data-model-disabled": row.isDisabled ? "true" : "false",
                   "data-model-state": row.status.state,
                 },
-                // Coluna 1: Modelo + linha secundária ("Usado por N agentes" / "Ainda não usado")
+                // Coluna 1: BrandIcon + Modelo + linha secundária ("Usado por N agentes" / "Ainda não usado")
                 h(
                   "div",
-                  { className: "nm-models-name-col" },
+                  { className: "nm-models-name-wrap" },
+                  renderBrandIcon(React, {
+                    model: row.id,
+                    platform: row.groupLabel,
+                    hostIcons,
+                    size: 18,
+                  }),
                   h(
                     "div",
-                    { className: "nm-models-name-line" },
-                    h("span", { className: "nm-models-name", title: row.id }, row.id),
-                    row.accessMode === "vip" &&
-                      !row.isDisabled &&
-                      h("span", { className: "nm-pill", "data-tone": "warn" }, "VIP")
-                  ),
-                  h("span", { className: "nm-models-sub" }, row.usageSubtext)
+                    { className: "nm-models-name-col" },
+                    h(
+                      "div",
+                      { className: "nm-models-name-line" },
+                      h("span", { className: "nm-models-name", title: row.id }, row.id),
+                      row.accessMode === "vip" &&
+                        !row.isDisabled &&
+                        h("span", { className: "nm-pill", "data-tone": "warn" }, "VIP")
+                    ),
+                    h("span", { className: "nm-models-sub" }, row.usageSubtext)
+                  )
                 ),
 
                 // Coluna 2: Grupo
@@ -1497,109 +1529,143 @@ export function createModelsTabComponent(ctx: any) {
                   h("span", null, row.status.label)
                 ),
 
-                // Coluna 6: Menu de linha "…"
+                // Coluna 6: Ações diretas em ícone (Testar, Qualificar, Auto/VIP/Bloq., Ativar/Desativar)
                 h(
                   "div",
                   { className: "nm-models-row-actions" },
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "nm-models-dots-btn",
-                      "aria-label": `Ações do modelo ${row.id}`,
-                      "aria-haspopup": "menu",
-                      "aria-expanded": rowMenuOpen ? "true" : "false",
-                      "data-row-menu-trigger": row.id,
-                      onClick: () => {
-                        setBulkMenuOpen(false);
-                        setOpenRowMenuId((curr: string | null) => (curr === row.id ? null : row.id));
-                      },
-                    },
-                    "…"
-                  ),
-                  rowMenuOpen &&
-                    h(
-                      "div",
-                      {
-                        className: "nm-models-popover",
-                        role: "menu",
-                        "aria-label": `Menu de ${row.id}`,
-                        "data-row-menu": row.id,
-                      },
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "menuitem",
-                          className: "nm-models-menu-item",
-                          "data-row-action": "test",
-                          disabled: row.testRes?.status === "testing",
-                          onClick: () => {
-                            setOpenRowMenuId(null);
-                            void props.onTestSingleModel(row.id);
-                          },
-                        },
-                        row.testRes?.status === "testing" ? "Testando..." : "Testar"
-                      ),
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "menuitem",
-                          className: "nm-models-menu-item",
-                          "data-row-action": "qualify",
-                          disabled: row.qualRes?.status === "testing",
-                          onClick: () => {
-                            setOpenRowMenuId(null);
-                            void props.onQualifySingleModel(row.id);
-                          },
-                        },
-                        row.qualRes?.status === "testing" ? "Qualificando..." : "Qualificar"
-                      ),
-                      h("div", { className: "nm-models-menu-sep" }),
-                      h("div", { className: "nm-models-menu-section-label" }, "Modo de acesso"),
-                      h(
+                  rowConfirm
+                    ? h(
                         "div",
-                        { className: "nm-models-mode-row" },
-                        ([
-                          { id: "auto", label: "Auto" },
-                          { id: "vip", label: "VIP" },
-                          { id: "blocked", label: "Bloq." },
-                        ] as Array<{ id: ModelAccessMode; label: string }>).map((opt) =>
-                          h(
-                            "button",
-                            {
-                              key: opt.id,
-                              type: "button",
-                              className: "nm-models-mode-opt",
-                              "data-row-mode": opt.id,
-                              "data-selected": row.accessMode === opt.id ? "true" : "false",
-                              onClick: () => {
-                                setOpenRowMenuId(null);
-                                props.onSetModelAccessMode(row.id, opt.id);
-                              },
-                            },
-                            opt.label
-                          )
-                        )
-                      ),
-                      h("div", { className: "nm-models-menu-sep" }),
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "menuitem",
-                          className: "nm-models-menu-item",
-                          "data-row-action": "toggle",
-                          "data-destructive": !row.isDisabled ? "true" : undefined,
-                          onClick: () => {
-                            setOpenRowMenuId(null);
-                            props.onToggleModel(row.id);
+                        { className: "nm-models-row-confirm", "data-row-confirm": row.id },
+                        h(
+                          "span",
+                          null,
+                          rowConfirm.action === "block" ? "Bloquear?" : "Desativar?"
+                        ),
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "nm-btn",
+                            "data-row-confirm-cancel": "true",
+                            onClick: () => setPendingRowConfirm(null),
                           },
-                        },
-                        row.isDisabled ? "Ativar modelo" : "Desativar modelo"
+                          "Cancelar"
+                        ),
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "nm-btn",
+                            "data-variant": "danger",
+                            "data-row-confirm-accept": rowConfirm.action,
+                            onClick: () => {
+                              const act = rowConfirm.action;
+                              setPendingRowConfirm(null);
+                              if (act === "block") {
+                                props.onSetModelAccessMode(row.id, "blocked");
+                              } else {
+                                props.onToggleModel(row.id);
+                              }
+                            },
+                          },
+                          "Confirmar"
+                        )
                       )
-                    )
+                    : h(
+                        React.Fragment,
+                        null,
+                        renderIconAction(React, {
+                          kind: "test",
+                          "aria-label": row.testRes?.status === "testing" ? "Testando modelo" : "Testar modelo",
+                          title:
+                            row.testRes?.status === "ok" && typeof row.testRes.latency === "number"
+                              ? `Testado (${row.testRes.latency} ms)`
+                              : row.testRes?.status === "error"
+                              ? row.testRes.errorMsg || "Falha no teste"
+                              : "Testar modelo",
+                          active: row.testRes?.status === "ok",
+                          busy: row.testRes?.status === "testing",
+                          hostUI: props.hostUI,
+                          dataAttrs: { "data-row-action": "test", "data-model-id": row.id },
+                          onClick: () => void props.onTestSingleModel(row.id),
+                        }),
+                        renderIconAction(React, {
+                          kind: "qualify",
+                          "aria-label":
+                            row.qualRes?.status === "testing"
+                              ? "Qualificando modelo"
+                              : "Qualificar modelo",
+                          title:
+                            row.qualRes?.status === "approved"
+                              ? `Qualificado (${row.qualRes.score ?? 100} pts)`
+                              : row.qualRes?.status === "rejected"
+                              ? row.qualRes.error || "Não qualificado"
+                              : "Qualificar para Tiers",
+                          active: row.qualRes?.status === "approved",
+                          busy: row.qualRes?.status === "testing",
+                          hostUI: props.hostUI,
+                          dataAttrs: { "data-row-action": "qualify", "data-model-id": row.id },
+                          onClick: () => void props.onQualifySingleModel(row.id),
+                        }),
+                        renderIconActionGroup(React, `Modo de acesso de ${row.id}`, [
+                          renderIconAction(React, {
+                            kind: "auto",
+                            "aria-label": "Modo Automático",
+                            title: "Modo Automático",
+                            active: row.accessMode === "auto",
+                            hostUI: props.hostUI,
+                            dataAttrs: { "data-row-mode": "auto", "data-model-id": row.id },
+                            onClick: () => {
+                              setPendingRowConfirm(null);
+                              props.onSetModelAccessMode(row.id, "auto");
+                            },
+                          }),
+                          renderIconAction(React, {
+                            kind: "vip",
+                            "aria-label": "Modo VIP",
+                            title: "Modo VIP",
+                            active: row.accessMode === "vip",
+                            hostUI: props.hostUI,
+                            dataAttrs: { "data-row-mode": "vip", "data-model-id": row.id },
+                            onClick: () => {
+                              setPendingRowConfirm(null);
+                              props.onSetModelAccessMode(row.id, "vip");
+                            },
+                          }),
+                          renderIconAction(React, {
+                            kind: "block",
+                            "aria-label": "Bloquear modelo",
+                            title: "Bloquear modelo",
+                            active: row.accessMode === "blocked",
+                            destructive: true,
+                            hostUI: props.hostUI,
+                            dataAttrs: { "data-row-mode": "blocked", "data-model-id": row.id },
+                            onClick: () => {
+                              if (row.accessMode === "blocked") return;
+                              setBulkMenuOpen(false);
+                              setPendingRowConfirm({ modelId: row.id, action: "block" });
+                            },
+                          }),
+                        ]),
+                        renderIconAction(React, {
+                          kind: "power",
+                          "aria-label": row.isDisabled ? "Ativar modelo" : "Desativar modelo",
+                          title: row.isDisabled ? "Ativar modelo" : "Desativar modelo",
+                          active: !row.isDisabled,
+                          destructive: !row.isDisabled,
+                          hostUI: props.hostUI,
+                          dataAttrs: { "data-row-action": "toggle", "data-model-id": row.id },
+                          onClick: () => {
+                            setBulkMenuOpen(false);
+                            if (row.isDisabled) {
+                              props.onToggleModel(row.id);
+                            } else {
+                              setPendingRowConfirm({ modelId: row.id, action: "toggle" });
+                            }
+                          },
+                        })
+                      )
                 ),
 
                 // Resumo compacto para telas <= 760 px
