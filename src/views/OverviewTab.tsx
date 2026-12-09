@@ -660,7 +660,11 @@ export function createOverviewTabComponent(ctx: Context) {
     sourceLabel: string;
     nowMs: number;
   }) {
-    const status = props.block?.status ?? "empty";
+    const rawStatus = props.block?.status ?? "empty";
+    const status =
+      props.block?.source === "cache" && (rawStatus === "live" || rawStatus === "empty")
+        ? "stale"
+        : rawStatus;
     const tone = status === "live" ? "ok" : status === "stale" ? "warn" : status === "error" ? "err" : "neutral";
     const stateText =
       status === "live"
@@ -673,7 +677,12 @@ export function createOverviewTabComponent(ctx: Context) {
 
     return h(
       "span",
-      { className: "ov-meta-line", "data-block-status": status, title: props.sourceLabel },
+      {
+        className: "ov-meta-line",
+        "data-block-status": status,
+        "data-block-source": props.block?.source ?? "none",
+        title: props.sourceLabel,
+      },
       h(
         "span",
         { className: "ov-meta-status" },
@@ -901,6 +910,12 @@ export function createOverviewTabComponent(ctx: Context) {
                 sourceLabel: "NexusMind API",
                 nowMs,
               }),
+              trendBlock?.data?.average7d?.hasHistory &&
+                h(
+                  "span",
+                  { className: "ov-hint" },
+                  "Média de 7 dias completos (exclui hoje parcial)"
+                ),
               (balanceBlock?.status === "stale" || trendBlock?.status === "stale") &&
                 h(
                   "span",
@@ -921,7 +936,12 @@ export function createOverviewTabComponent(ctx: Context) {
       h(
         "div",
         { className: "ov-today-head" },
-        h("h2", { className: "ov-section-title" }, "Hoje"),
+        h(
+          "div",
+          { style: { display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap" } },
+          h("h2", { className: "ov-section-title" }, "Hoje"),
+          h("span", { className: "ov-hint" }, "Total real do servidor (hoje, parcial)")
+        ),
         h(BlockMeta, { block: todayBlock, sourceLabel: "dashboard/stats", nowMs })
       ),
       showSkeleton

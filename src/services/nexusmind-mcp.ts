@@ -110,7 +110,17 @@ export interface PaginatedUsageLogsResult {
   notice: string | null;
   byModel: UserModelStatDto[];
   byGroup: UsageGroupBreakdownItem[];
-  byApiKey: Record<number, { requests: number; tokens: number; cost: number; actual_cost: number }>;
+  byApiKey: Record<
+    number,
+    {
+      requests: number;
+      tokens: number;
+      cost: number;
+      actual_cost: number;
+      today_requests: number;
+      today_actual_cost: number;
+    }
+  >;
   byAgent: UsageByAgentReport;
 }
 
@@ -617,14 +627,42 @@ export function aggregateUsageLogsByGroup(
  * Agrega registros individuais de `user_list_usage` por `api_key_id`.
  */
 export function aggregateUsageLogsByApiKey(
-  items: readonly UsageLogEntry[]
-): Record<number, { requests: number; tokens: number; cost: number; actual_cost: number }> {
-  const out: Record<number, { requests: number; tokens: number; cost: number; actual_cost: number }> = {};
+  items: readonly UsageLogEntry[],
+  todayDateKey: string = getTodayDateKey()
+): Record<
+  number,
+  {
+    requests: number;
+    tokens: number;
+    cost: number;
+    actual_cost: number;
+    today_requests: number;
+    today_actual_cost: number;
+  }
+> {
+  const out: Record<
+    number,
+    {
+      requests: number;
+      tokens: number;
+      cost: number;
+      actual_cost: number;
+      today_requests: number;
+      today_actual_cost: number;
+    }
+  > = {};
   for (const item of items || []) {
     const keyId = Number((item as any)?.api_key_id);
     if (!Number.isFinite(keyId) || keyId <= 0) continue;
     if (!out[keyId]) {
-      out[keyId] = { requests: 0, tokens: 0, cost: 0, actual_cost: 0 };
+      out[keyId] = {
+        requests: 0,
+        tokens: 0,
+        cost: 0,
+        actual_cost: 0,
+        today_requests: 0,
+        today_actual_cost: 0,
+      };
     }
     const input = toFiniteNumber((item as any)?.input_tokens);
     const output = toFiniteNumber((item as any)?.output_tokens);
@@ -636,6 +674,18 @@ export function aggregateUsageLogsByApiKey(
     out[keyId].tokens += total;
     out[keyId].cost += cost;
     out[keyId].actual_cost += actualCost;
+
+    const createdRaw = String((item as any)?.created_at || "").trim();
+    if (createdRaw && todayDateKey) {
+      const parsedMs = Date.parse(createdRaw);
+      const itemDay = Number.isFinite(parsedMs)
+        ? getTodayDateKey(parsedMs)
+        : createdRaw.slice(0, 10);
+      if (itemDay === todayDateKey) {
+        out[keyId].today_requests += 1;
+        out[keyId].today_actual_cost += actualCost;
+      }
+    }
   }
   return out;
 }
@@ -1462,7 +1512,7 @@ export function createNexusMindMcpClient(
         notice: truncated && allItems.length > 0 ? formatTruncationNotice(allItems.length) : null,
         byModel: aggregateUsageLogsByModel(allItems),
         byGroup: aggregateUsageLogsByGroup(allItems, groupNameById),
-        byApiKey: aggregateUsageLogsByApiKey(allItems),
+        byApiKey: aggregateUsageLogsByApiKey(allItems, getTodayDateKey(nowFn())),
         byAgent: aggregateUsageByAgent(allItems),
       };
 

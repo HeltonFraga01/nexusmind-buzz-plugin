@@ -310,6 +310,8 @@ export async function runModelQualityProbe(
     };
   }
 
+  const trimmedKey = String(group?.defaultKey || "").trim();
+
   const headers: Record<string, string> = isLocalRouter
     ? {
         Authorization: "Bearer local-router",
@@ -420,6 +422,10 @@ export async function runModelQualityProbe(
 
     if (!status || status < 200 || status >= 300) {
       const errKind = classifyGatewayError(rawBody, status || undefined);
+      const missingLocalKey =
+        !isLocalRouter &&
+        (!trimmedKey || /api_key_required/i.test(rawBody)) &&
+        (status === 401 || errKind === "auth_error");
       return {
         model: modelId,
         group: groupId,
@@ -433,8 +439,10 @@ export async function runModelQualityProbe(
         endpoint: url,
         resolvedModel,
         resolvedProvider,
-        errorKind: errKind,
-        errorMsg: `HTTP ${status || "err"} · ${rawBody.slice(0, 140)}`,
+        errorKind: missingLocalKey ? "auth_error" : errKind,
+        errorMsg: missingLocalKey
+          ? "Chave local ausente para este grupo (cole a chave na aba Modelos)"
+          : `HTTP ${status || "err"} · ${rawBody.slice(0, 140)}`,
       };
     }
 

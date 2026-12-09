@@ -58,6 +58,7 @@ import {
 import {
   createNexusMindMcpClient,
   loadLocalGroupHealth,
+  resolveLocalTimezone,
   shouldUseMcp,
   isMcpUnauthorizedError,
   MCP_SESSION_EXPIRED_MESSAGE,
@@ -964,6 +965,7 @@ async function loadOverviewDataViaMcp(
     userAgent: "BuzzDesktop/3.0",
   });
 
+  const localTz = resolveLocalTimezone();
   // Todas as leituras em paralelo via MCP + telemetria local (ZERO chamadas REST)
   const [profileRes, dashboardRes, curveRes, groupsRes, keysRes, logsRes, localHealthRes] = await Promise.all([
     mcp.getProfile().catch((e) => toBlockError<UserProfileDto>("mcp:user_get_profile", e)),
@@ -972,6 +974,7 @@ async function loadOverviewDataViaMcp(
       .fetchDailyUsageCurve({
         start_date: startDate30d,
         end_date: todayDateKey,
+        timezone: localTz,
         todayDateKey,
       })
       .catch((e) => toBlockError<any>("mcp:user_get_usage_stats", e)),
@@ -981,6 +984,7 @@ async function loadOverviewDataViaMcp(
       .fetchPaginatedUsageLogs({
         start_date: startDate30d,
         end_date: todayDateKey,
+        timezone: localTz,
         maxPages: opts.usageMaxPages ?? 5,
         pageSize: 100,
       })

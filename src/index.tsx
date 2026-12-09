@@ -27,7 +27,7 @@ import {
 } from "./components/NexusMindAgentsTab";
 import { createAutopilotFailoverTabComponent } from "./components/AutopilotFailoverTab";
 import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
-import { createQualityTabComponent } from "./views/QualityTab";
+import { createQualityTabComponent, resolveAggregateStatus } from "./views/QualityTab";
 import { createRoutingTabComponent, renderRoutingSubnav, ROUTING_SUBSECTIONS, type RoutingSubsection } from "./views/RoutingTab";
 import { createOverviewTabComponent, OVERVIEW_TAB_CSS, OVERVIEW_SEMANTIC_COLORS } from "./views/OverviewTab";
 import {
@@ -95,6 +95,7 @@ import {
   formatUsagePeriodLabelPtBr,
   formatUsageErrorTag,
   mapResourceStateToDataAge,
+  computeCostBarValue,
   groupUsageErrorsByStatus,
   mergeApiKeysWithUsage,
   extractTrendPoints,
@@ -569,6 +570,7 @@ export {
   formatPercentPtBr,
   formatDayMonthLongPtBr,
   createQualityTabComponent,
+  resolveAggregateStatus,
   createRoutingTabComponent,
   createModelRankingTabComponent,
   sanitizeDisplayModelName,
@@ -596,6 +598,7 @@ export {
   formatUsagePeriodLabelPtBr,
   formatUsageErrorTag,
   mapResourceStateToDataAge,
+  computeCostBarValue,
   groupUsageErrorsByStatus,
   mergeApiKeysWithUsage,
   extractTrendPoints,
@@ -3425,16 +3428,53 @@ print("SYNC_SUCCESS", json.dumps(res))
                       qualityBench,
                       onNotify: setStatusMessage,
                       onMeasureNow: async (onProgress: (msg: string) => void) => {
-                        const candidates = (liveRankingSnapshot?.models || [])
-                          .filter((r) => !r.isDisabled)
+                        await hydrateCanonicalGroupKeys(ctx).catch(() => {});
+                        const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({} as Record<string, string>));
+                        const resolveGroupWithKey = (groupId?: string) => {
+                          const base = (groupId && (activeGroupsMap as any)[groupId]) || activeGroups[0] || CANONICAL_GROUPS.nexusmind_openai;
+                          const hydratedKey = localKeys[base.id] || base.defaultKey || "";
+                          return { ...base, defaultKey: hydratedKey };
+                        };
+
+                        let candidates = (liveRankingSnapshot?.models || [])
+                          .filter((r) => !r.isDisabled && r.model)
                           .slice(0, 8)
                           .map((r) => ({
                             model: r.model,
-                            group:
-                              (activeGroupsMap as any)[r.group] ||
-                              activeGroups[0],
+                            group: resolveGroupWithKey(r.group),
                           }));
-                        if (candidates.length === 0) return;
+
+                        if (candidates.length === 0 && Array.isArray(models) && models.length > 0) {
+                          candidates = models
+                            .filter((m: any) => m?.id && !disabledModels.includes(m.id))
+                            .slice(0, 8)
+                            .map((m: any) => {
+                              const grps = getModelGroups(m, activeGroupsMap);
+                              return {
+                                model: m.id,
+                                group: resolveGroupWithKey(grps[0]),
+                              };
+                            });
+                        }
+
+                        if (candidates.length === 0) {
+                          candidates = activeGroups
+                            .filter((g) => g?.defaultModel)
+                            .slice(0, 8)
+                            .map((g) => ({
+                              model: g.defaultModel,
+                              group: resolveGroupWithKey(g.id),
+                            }));
+                        }
+
+                        if (candidates.length === 0) {
+                          setStatusMessage({
+                            type: "error",
+                            text: "Nenhum modelo ativo encontrado para medir. Sincronize o catálogo primeiro.",
+                          });
+                          return;
+                        }
+
                         onProgress(`Medindo 0/${candidates.length}...`);
                         const updated = await runBatchQualityBench(
                           ctx,
@@ -3442,9 +3482,15 @@ print("SYNC_SUCCESS", json.dumps(res))
                           (done, total) => onProgress(`Medindo ${done}/${total}...`)
                         );
                         setQualityBench(updated);
+                        const testedResults = candidates.map((c) => updated[c.model]).filter(Boolean);
+                        const passed = testedResults.filter((r) => r.online && r.toolCallOk).length;
+                        const missingKeyCount = testedResults.filter((r) => r.errorKind === "auth_error").length;
                         setStatusMessage({
-                          type: "success",
-                          text: `Medição concluída para ${candidates.length} modelos.`,
+                          type: passed > 0 ? "success" : "info",
+                          text:
+                            missingKeyCount > 0
+                              ? `Medição concluída (${candidates.length} modelos): ${passed} aprovados, ${missingKeyCount} sem chave local.`
+                              : `Medição concluída para ${candidates.length} modelos (${passed} aprovados).`,
                         });
                       },
                     })

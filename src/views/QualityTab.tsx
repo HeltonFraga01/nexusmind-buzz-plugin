@@ -53,16 +53,19 @@ function healthLabelPt(band?: string | null): string {
   return "Sem amostra";
 }
 
-function statusToTone(status: ChannelMonitorDataStatus): SemanticTone {
-  if (status === "live") return "ok";
+export type QualityAggregateStatus = ChannelMonitorDataStatus | "local_bench";
+
+function statusToTone(status: QualityAggregateStatus): SemanticTone {
+  if (status === "live" || status === "local_bench") return "ok";
   if (status === "stale") return "warn";
   if (status === "error") return "error";
   return "neutral";
 }
 
-function statusLabelPt(status: ChannelMonitorDataStatus): string {
+function statusLabelPt(status: QualityAggregateStatus): string {
   if (status === "live") return "Ao vivo";
-  if (status === "stale") return "Desatualizado";
+  if (status === "local_bench") return "Benchmark local";
+  if (status === "stale") return "Em cache";
   if (status === "error") return "Erro";
   return "Sem dados";
 }
@@ -96,13 +99,34 @@ export interface QualityTabProps {
   onMeasureNow?: (onProgress: (text: string) => void) => Promise<void>;
 }
 
-function resolveAggregateStatus(bundle: ChannelMonitorBundle | null): {
-  status: ChannelMonitorDataStatus;
+export function resolveAggregateStatus(
+  bundle: ChannelMonitorBundle | null,
+  qualityBench?: Record<string, QualityProbeResult> | null
+): {
+  status: QualityAggregateStatus;
   fetched_at: string | null;
   error?: string;
   http_status?: number;
 } {
-  if (!bundle) return { status: "empty", fetched_at: null };
+  const benchEntries = qualityBench && typeof qualityBench === "object" ? Object.values(qualityBench).filter(Boolean) : [];
+  let latestBenchIso: string | null = null;
+  let latestBenchMs = 0;
+  for (const b of benchEntries) {
+    if (b?.testedAt) {
+      const ms = Date.parse(b.testedAt);
+      if (Number.isFinite(ms) && ms > latestBenchMs) {
+        latestBenchMs = ms;
+        latestBenchIso = b.testedAt;
+      }
+    }
+  }
+
+  if (!bundle) {
+    if (benchEntries.length > 0) {
+      return { status: "local_bench", fetched_at: latestBenchIso };
+    }
+    return { status: "empty", fetched_at: null };
+  }
   const primary: Array<ChannelMonitorState<any>> = [
     bundle.models,
     bundle.snapshot,
@@ -130,6 +154,9 @@ function resolveAggregateStatus(bundle: ChannelMonitorBundle | null): {
       error: errItem.error,
       http_status: errItem.http_status,
     };
+  }
+  if (benchEntries.length > 0) {
+    return { status: "local_bench", fetched_at: latestBenchIso || bundle.models.fetched_at || bundle.snapshot.fetched_at };
   }
   return { status: "empty", fetched_at: bundle.models.fetched_at || bundle.snapshot.fetched_at };
 }
@@ -226,13 +253,20 @@ export function createQualityTabComponent(ctx: Context) {
           h(SemanticBadge, {
             tone,
             label: statusLabelPt(aggStatus.status),
-            title: aggStatus.error || "Fonte: /api/v1/channel-monitor-v2",
+            title:
+              aggStatus.error ||
+              (aggStatus.status === "local_bench"
+                ? "Fonte: benchmark local de tool-calling (channel-monitor-v2 indisponível via token MCP)"
+                : "Fonte: /api/v1/channel-monitor-v2"),
           }),
           h(
             "span",
             {
               "data-quality-summary-meta": "true",
-              title: "Fonte: /api/v1/channel-monitor-v2",
+              title:
+                aggStatus.status === "local_bench"
+                  ? "Fonte: benchmark local de tool-calling"
+                  : "Fonte: /api/v1/channel-monitor-v2",
               style: {
                 fontSize: "11.5px",
                 color: "var(--text-secondary)",
@@ -316,7 +350,7 @@ export function createQualityTabComponent(ctx: Context) {
             {
               type: "button",
               "data-quality-measure-now": "true",
-              disabled: props.measuring || props.loading,
+              disabled: props.measuring,
               onClick: props.onMeasureNow,
               style: {
                 fontFamily: "inherit",
@@ -327,8 +361,8 @@ export function createQualityTabComponent(ctx: Context) {
                 border: "1px solid var(--affordance-accent-prominent, var(--border-primary))",
                 backgroundColor: "var(--affordance-accent-prominent, var(--affordance-selected))",
                 color: "var(--text-on-accent, var(--text-primary))",
-                cursor: props.measuring || props.loading ? "not-allowed" : "pointer",
-                opacity: props.measuring || props.loading ? 0.65 : 1,
+                cursor: props.measuring ? "not-allowed" : "pointer",
+                opacity: props.measuring ? 0.65 : 1,
                 whiteSpace: "nowrap",
               },
             },
@@ -377,7 +411,10 @@ export function createQualityTabComponent(ctx: Context) {
     );
   }
 
-  function QualityKpiStrip(props: { snapshot: ChannelMonitorState<ChannelMonitorV2Snapshot> | null }) {
+  function QualityKpiStrip(props: {
+    snapshot: ChannelMonitorState<ChannelMonitorV2Snapshot> | null;
+    qualityBench?: Record<string, QualityProbeResult>;
+  }) {
     const snap = props.snapshot?.data;
     const m = snap?.metrics;
     const hlt = snap?.health;
@@ -386,34 +423,81 @@ export function createQualityTabComponent(ctx: Context) {
       typeof m?.success_rate === "number" &&
       (m.success_rate > 0 || (typeof m.error_rate === "number" && m.error_rate > 0) || m.request_count > 0);
 
+    const benchList = Object.values(props.qualityBench || {}).filter(Boolean);
+    const useLocalBenchFallback = !hasRates && benchList.length > 0;
+    const benchApproved = benchList.filter((b) => b.online && b.toolCallOk).length;
+    const benchAvailPct = benchList.length > 0 ? (benchApproved / benchList.length) * 100 : null;
+    const benchLatencies = benchList
+      .map((b) => b.latencyMs)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
+      .sort((a, b) => a - b);
+    const benchP50 = benchLatencies.length > 0 ? benchLatencies[Math.floor(benchLatencies.length * 0.5)] : null;
+    const benchP95 =
+      benchLatencies.length > 0
+        ? benchLatencies[Math.min(benchLatencies.length - 1, Math.floor(benchLatencies.length * 0.95))]
+        : null;
+    const benchAvgScore =
+      benchList.length > 0
+        ? Math.round(benchList.reduce((acc, b) => acc + (Number(b.qualityScore) || 0), 0) / benchList.length)
+        : null;
+    const benchTone: SemanticTone =
+      benchAvailPct === null ? "neutral" : benchAvailPct >= 80 ? "ok" : benchAvailPct >= 50 ? "warn" : "error";
+
     const tiles: Array<{ label: string; value: string; sub: string; tone?: SemanticTone }> = [
       {
         label: "Disponibilidade",
-        value: hasRates ? formatAvailabilityPct(m?.success_rate) : "—",
-        sub: hasRates ? `Erro: ${formatErrorRatePct(m?.error_rate)}` : "Sem amostras no período",
-        tone: healthToTone(hlt?.error_rate),
+        value: hasRates
+          ? formatAvailabilityPct(m?.success_rate)
+          : useLocalBenchFallback && benchAvailPct !== null
+            ? `${benchAvailPct.toFixed(1)}%`
+            : "—",
+        sub: hasRates
+          ? `Erro: ${formatErrorRatePct(m?.error_rate)}`
+          : useLocalBenchFallback
+            ? `${benchApproved}/${benchList.length} aprovados (benchmark local)`
+            : "Sem amostras no período",
+        tone: hasRates ? healthToTone(hlt?.error_rate) : benchTone,
       },
       {
         label: "TTFT p50 / p95",
         value: m ? `${formatLatencyMs(m.ttft?.p50_ms)} / ${formatLatencyMs(m.ttft?.p95_ms)}` : "—",
-        sub: m?.ttft?.avg_ms !== null && m?.ttft?.avg_ms !== undefined ? `Média: ${formatLatencyMs(m.ttft.avg_ms)}` : "Primeiro token",
+        sub:
+          m?.ttft?.avg_ms !== null && m?.ttft?.avg_ms !== undefined
+            ? `Média: ${formatLatencyMs(m.ttft.avg_ms)}`
+            : useLocalBenchFallback
+              ? "Indisponível via token MCP"
+              : "Primeiro token",
         tone: healthToTone(hlt?.ttft),
       },
       {
         label: "Duração p50 / p95",
-        value: m ? `${formatLatencyMs(m.duration?.p50_ms)} / ${formatLatencyMs(m.duration?.p95_ms)}` : "—",
-        sub: m?.duration?.avg_ms !== null && m?.duration?.avg_ms !== undefined ? `Média: ${formatLatencyMs(m.duration.avg_ms)}` : "Resposta completa",
+        value: m
+          ? `${formatLatencyMs(m.duration?.p50_ms)} / ${formatLatencyMs(m.duration?.p95_ms)}`
+          : useLocalBenchFallback && benchP50 !== null
+            ? `${formatLatencyMs(benchP50)} / ${formatLatencyMs(benchP95)}`
+            : "—",
+        sub:
+          m?.duration?.avg_ms !== null && m?.duration?.avg_ms !== undefined
+            ? `Média: ${formatLatencyMs(m.duration.avg_ms)}`
+            : useLocalBenchFallback
+              ? "Latência do benchmark local"
+              : "Resposta completa",
       },
       {
         label: "Saúde geral",
         value:
           typeof hlt?.score === "number"
             ? `${Math.round(hlt.score)}/100`
-            : healthLabelPt(hlt?.overall),
-        sub: snap?.coverage && typeof snap.coverage.aggregation_lag_seconds === "number"
-          ? `Atraso de agregação: ${snap.coverage.aggregation_lag_seconds}s`
-          : "Monitor de canais",
-        tone: healthToTone(hlt?.overall),
+            : useLocalBenchFallback && benchAvgScore !== null
+              ? `${benchAvgScore}/100`
+              : healthLabelPt(hlt?.overall),
+        sub:
+          snap?.coverage && typeof snap.coverage.aggregation_lag_seconds === "number"
+            ? `Atraso de agregação: ${snap.coverage.aggregation_lag_seconds}s`
+            : useLocalBenchFallback
+              ? "Score médio (benchmark local)"
+              : "Monitor de canais",
+        tone: hasRates ? healthToTone(hlt?.overall) : benchTone,
       },
     ];
 
@@ -641,11 +725,13 @@ export function createQualityTabComponent(ctx: Context) {
                     ? "neutral"
                     : bench.toolCallOk && bench.online
                     ? "ok"
-                    : bench.online
+                    : bench.online || bench.errorKind === "auth_error"
                     ? "warn"
                     : "error";
                   const benchLabel = !bench
                     ? "Sem bench"
+                    : bench.errorKind === "auth_error"
+                    ? "Sem chave local"
                     : bench.toolCallOk
                     ? `OK (${bench.qualityScore}/100)`
                     : `Falha (${bench.qualityScore}/100)`;
@@ -760,7 +846,11 @@ export function createQualityTabComponent(ctx: Context) {
                     h(
                       "td",
                       { style: { padding: "8px", color: "var(--text-secondary)", whiteSpace: "nowrap" } },
-                      `${formatLatencyMs(row.durationP50Ms)} / ${formatLatencyMs(row.durationP95Ms)}`
+                      row.durationP50Ms !== null || row.durationP95Ms !== null
+                        ? `${formatLatencyMs(row.durationP50Ms)} / ${formatLatencyMs(row.durationP95Ms)}`
+                        : typeof bench?.latencyMs === "number" && bench.latencyMs > 0
+                          ? `${formatLatencyMs(bench.latencyMs)} (bench)`
+                          : "—"
                     ),
                     h(
                       "td",
@@ -1149,13 +1239,23 @@ export function createQualityTabComponent(ctx: Context) {
       try {
         if (typeof props.onMeasureNow === "function") {
           await props.onMeasureNow((msg: string) => setMeasureProgress(msg));
+        } else {
+          props.onNotify?.({
+            type: "info",
+            text: "Medição local indisponível neste contexto.",
+          });
         }
         await refresh();
+      } catch (err: any) {
+        props.onNotify?.({
+          type: "error",
+          text: `Erro ao medir modelos: ${err?.message || "falha inesperada"}`,
+        });
       } finally {
         setMeasuring(false);
         setMeasureProgress(null);
       }
-    }, [measuring, props.onMeasureNow, refresh]);
+    }, [measuring, props.onMeasureNow, props.onNotify, refresh]);
 
     React.useEffect(() => {
       if (props.initialBundle) return;
@@ -1178,7 +1278,10 @@ export function createQualityTabComponent(ctx: Context) {
       [bundle, props.qualityBench]
     );
 
-    const aggStatus = React.useMemo(() => resolveAggregateStatus(bundle), [bundle]);
+    const aggStatus = React.useMemo(
+      () => resolveAggregateStatus(bundle, props.qualityBench),
+      [bundle, props.qualityBench]
+    );
 
     const summaryStats = React.useMemo(() => {
       let approved = 0;
@@ -1243,7 +1346,7 @@ export function createQualityTabComponent(ctx: Context) {
         rejectedCount: summaryStats.rejectedCount,
         lastMeasuredIso: summaryStats.lastMeasuredIso,
       }),
-      h(QualityKpiStrip, { snapshot: bundle?.snapshot ?? null }),
+      h(QualityKpiStrip, { snapshot: bundle?.snapshot ?? null, qualityBench: props.qualityBench }),
       h(QualityModelsTable, {
         rows: mergedRows,
         modelsState: bundle?.models ?? null,

@@ -33,6 +33,7 @@ import {
   isMcpUnauthorizedError,
   readCachedDailyUsageCurve,
   readSharedCacheJson,
+  runWithConcurrencyLimit,
   seedCachedDailyUsageCurve,
   shouldUseMcp,
   writeSharedCacheJson,
@@ -581,9 +582,22 @@ export function formatUsageErrorTag(state: ResourceState<unknown> | null | undef
 
 export function mapResourceStateToDataAge(state: ResourceState<unknown> | null | undefined): DataAgeState {
   if (!state) return "stale";
+  if (state.status === "error") return "error";
+  if (state.status === "stale" || state.source === "cache") return "stale";
   if (state.status === "live" || state.status === "empty") return "live";
-  if (state.status === "stale") return "stale";
   return "error";
+}
+
+/**
+ * T205: Calcula o valor numérico da barra horizontal mantendo escala única.
+ * Quando há qualquer custo positivo no ranking, usa exclusivamente o custo
+ * (modelos de US$ 0,00 ficam com barra 0% em vez de misturar custo com contagem).
+ */
+export function computeCostBarValue(actualCost: number, maxCost: number, requests: number): number {
+  if (maxCost > 0) {
+    return Number.isFinite(actualCost) && actualCost > 0 ? actualCost : 0;
+  }
+  return Number.isFinite(requests) && requests > 0 ? requests : 0;
 }
 
 export function groupUsageErrorsByStatus(items: readonly UsageErrorLogDto[] | null | undefined): UsageErrorGroup[] {
@@ -629,16 +643,21 @@ export function mergeApiKeysWithUsage(
   return keys
     .map((key) => {
       const stat = statsMap ? statsMap[String(key.id)] : undefined;
+      const keyUsage1d = typeof (key as any).usage_1d === "number" && Number.isFinite((key as any).usage_1d)
+        ? Number((key as any).usage_1d)
+        : null;
+      const quota = typeof key.quota === "number" && Number.isFinite(key.quota) ? key.quota : null;
+      const quotaUsed = typeof key.quota_used === "number" && Number.isFinite(key.quota_used) ? key.quota_used : null;
       const todayCost =
         stat && typeof stat.today_actual_cost === "number" && Number.isFinite(stat.today_actual_cost)
           ? stat.today_actual_cost
-          : null;
+          : keyUsage1d;
       const totalCost =
         stat && typeof stat.total_actual_cost === "number" && Number.isFinite(stat.total_actual_cost)
           ? stat.total_actual_cost
-          : null;
-      const quota = typeof key.quota === "number" && Number.isFinite(key.quota) ? key.quota : null;
-      const quotaUsed = typeof key.quota_used === "number" && Number.isFinite(key.quota_used) ? key.quota_used : null;
+          : quotaUsed !== null && quotaUsed > 0
+            ? quotaUsed
+            : null;
 
       return {
         id: key.id,
@@ -1022,12 +1041,90 @@ export async function fetchUsageBelowFoldViaMcp(
 
   const modelStats: UserModelStatDto[] = logsAgg.data?.byModel || [];
 
+  const todayKey = getTodayDateKey(now.getTime());
   const apiKeysUsageStats: Record<string, BatchApiKeyUsageStatsDto> = {};
   const byApiKey = logsAgg.data?.byApiKey || {};
+  const keyItems: ApiKeyDto[] = Array.isArray(apiKeys.data?.items) ? apiKeys.data!.items : [];
+
+  const isKeyUsedToday = (lastUsedAt?: string | null): boolean => {
+    if (!lastUsedAt) return false;
+    const ms = Date.parse(lastUsedAt);
+    if (Number.isFinite(ms)) return getTodayDateKey(ms) === todayKey;
+    return String(lastUsedAt).slice(0, 10) === todayKey;
+  };
+
+  // T205: Busca gasto real de HOJE por chave via user_get_usage_stats para chaves usadas hoje
+  // (inclui chaves que ficaram fora da amostra de 500 logs, ex.: AntiGravity).
+  const keysNeedingTodayStats = keyItems
+    .filter((k) => {
+      if (typeof (k as any).usage_1d === "number" && Number.isFinite((k as any).usage_1d)) return false;
+      return isKeyUsedToday(k.last_used_at) || Boolean(byApiKey[k.id]);
+    })
+    .slice(0, 12);
+
+  const todayStatsByKeyId = new Map<number, number>();
+  if (keysNeedingTodayStats.length > 0 && typeof mcp.getUsageStats === "function") {
+    await runWithConcurrencyLimit(keysNeedingTodayStats, 4, async (k) => {
+      try {
+        const res = await mcp.getUsageStats({
+          api_key_id: k.id,
+          start_date: todayKey,
+          end_date: todayKey,
+          timezone: range.timezone,
+          todayDateKey: todayKey,
+        });
+        if (res.status !== "error" && res.data && typeof res.data.total_actual_cost === "number" && Number.isFinite(res.data.total_actual_cost)) {
+          todayStatsByKeyId.set(k.id, res.data.total_actual_cost);
+        }
+      } catch {}
+    });
+  }
+
+  const seenKeyIds = new Set<number>();
+  for (const k of keyItems) {
+    seenKeyIds.add(k.id);
+    const entry = byApiKey[k.id];
+    const usage1d = typeof (k as any).usage_1d === "number" && Number.isFinite((k as any).usage_1d)
+      ? Number((k as any).usage_1d)
+      : null;
+    const serverToday = todayStatsByKeyId.has(k.id) ? todayStatsByKeyId.get(k.id)! : null;
+    const sampleToday =
+      entry && typeof entry.today_actual_cost === "number" && (entry.today_requests > 0 || range.start_date === todayKey)
+        ? entry.today_actual_cost
+        : null;
+    const usedToday = isKeyUsedToday(k.last_used_at);
+    const todayActualCost =
+      usage1d ??
+      serverToday ??
+      sampleToday ??
+      (k.last_used_at && !usedToday ? 0 : null);
+
+    const quotaUsed = typeof k.quota_used === "number" && Number.isFinite(k.quota_used) ? k.quota_used : null;
+    const periodSampleCost = entry && Number.isFinite(entry.actual_cost) ? entry.actual_cost : null;
+    let totalActualCost: number | null = null;
+    if (quotaUsed !== null && quotaUsed > 0) {
+      totalActualCost = Math.max(quotaUsed, todayActualCost ?? 0);
+    } else if (periodSampleCost !== null) {
+      totalActualCost = Math.max(periodSampleCost, todayActualCost ?? 0);
+    } else if (todayActualCost !== null) {
+      totalActualCost = todayActualCost;
+    }
+
+    if (todayActualCost !== null || totalActualCost !== null) {
+      apiKeysUsageStats[String(k.id)] = {
+        api_key_id: k.id,
+        today_actual_cost: (todayActualCost ?? null) as any,
+        total_actual_cost: (totalActualCost ?? null) as any,
+      };
+    }
+  }
+
   for (const [keyId, entry] of Object.entries(byApiKey)) {
+    const numId = Number(keyId);
+    if (seenKeyIds.has(numId)) continue;
     apiKeysUsageStats[keyId] = {
-      api_key_id: Number(keyId),
-      today_actual_cost: entry.actual_cost,
+      api_key_id: numId,
+      today_actual_cost: entry.today_requests > 0 || range.start_date === todayKey ? entry.today_actual_cost : 0,
       total_actual_cost: entry.actual_cost,
     };
   }
@@ -1706,9 +1803,9 @@ export function createUsageTabComponent(ctx: any) {
                   "div",
                   { className: "ut-summary-sub" },
                   statsData && typeof statsData.total_cost === "number"
-                    ? `Preço de tabela: ${formatUsageCostUsd(statsData.total_cost)}`
+                    ? `Preço de tabela: ${formatUsageCostUsd(statsData.total_cost)} (total real do servidor)`
                     : bundle
-                      ? `Janela ${formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)}`
+                      ? `Janela ${formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)} (total real do servidor)`
                       : "Sem leitura no período"
                 )
               ),
@@ -1716,7 +1813,11 @@ export function createUsageTabComponent(ctx: any) {
                 ? React.createElement(
                     "span",
                     { className: "ut-strip-sub" },
-                    formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)
+                    bundle.period === "7d" && bundle.range.end_date === todayKey
+                      ? `${formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)} (6 dias completos + hoje parcial)`
+                      : bundle.period === "today"
+                        ? `${formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)} (hoje, parcial)`
+                        : formatUsagePeriodLabelPtBr(bundle.range.start_date, bundle.range.end_date)
                   )
                 : null
             ),
@@ -2022,6 +2123,17 @@ export function createUsageTabComponent(ctx: any) {
     // ── Ranking de modelos (com BrandIcon antes de cada modelo) ──────────────
     const belowFoldPending = !belowFoldVisible || (loadingBelow && !bundle?.belowFoldLoaded);
 
+    const visibleModels = modelStats.slice(0, 12);
+    const maxModelCost = visibleModels.reduce((mx, m) => Math.max(mx, Number(m.actual_cost || 0)), 0);
+    const logsTotalCount = bundle?.logs.data?.total ?? 0;
+    const logsSampleCount = bundle?.logs.data?.items?.length ?? 0;
+    const sampleBadgeText = bundle?.logsNotice
+      ? logsTotalCount > logsSampleCount
+        ? `${bundle.logsNotice} de ${formatUsageNumber(logsTotalCount)}`
+        : bundle.logsNotice
+      : null;
+    const modelsSampleCostSum = visibleModels.reduce((acc, m) => acc + Number(m.actual_cost || 0), 0);
+
     const modelsCard = React.createElement(
       "section",
       { className: "ui-card-pad", "data-section": "usage-models" },
@@ -2032,18 +2144,25 @@ export function createUsageTabComponent(ctx: any) {
           "div",
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
           React.createElement("h4", { className: "ut-section-title" }, "Ranking de modelos"),
-          bundle?.logsNotice
-            ? React.createElement("span", { className: "nm-pill" }, bundle.logsNotice)
+          sampleBadgeText
+            ? React.createElement("span", { className: "nm-pill" }, sampleBadgeText)
             : null
         ),
         renderUsageMeta(React, {
-          source: "snapshot-v2",
-          updatedAt: snapshotState?.fetched_at || null,
-          state: mapResourceStateToDataAge(snapshotState),
+          source: bundle?.logsNotice ? "mcp:user_list_usage" : "snapshot-v2",
+          updatedAt: bundle?.logs.fetched_at || snapshotState?.fetched_at || null,
+          state: mapResourceStateToDataAge(bundle?.logsNotice ? bundle?.logs : snapshotState),
           label: formatUsageErrorTag(snapshotState) || undefined,
           hostUI,
         })
       ),
+      sampleBadgeText && visibleModels.length > 0
+        ? React.createElement(
+            "div",
+            { className: "ut-strip-sub", style: { marginBottom: "8px" } },
+            `Subtotal na amostra: ${formatUsageCostUsd(modelsSampleCostSum)} (não inclui requisições mais antigas fora da amostra)`
+          )
+        : null,
       belowFoldPending && modelStats.length === 0
         ? renderSkeleton(React, { count: 4, height: 32 })
         : formatUsageErrorTag(snapshotState)
@@ -2059,16 +2178,16 @@ export function createUsageTabComponent(ctx: any) {
                 hostUI,
               })
             : renderBarList(React, {
-                items: modelStats.slice(0, 12).map((m) => ({
+                items: visibleModels.map((m) => ({
                   id: m.model,
                   label: m.model,
                   leading: renderBrandIcon(React, { model: m.model, size: 16, hostUI }),
-                  value: m.actual_cost > 0 ? m.actual_cost : m.requests,
+                  value: computeCostBarValue(m.actual_cost, maxModelCost, m.requests),
                   valueLabel: `${formatUsageCostUsd(m.actual_cost)} (${formatUsageCountPtBr(m.requests, "requisição", "requisições")})`,
                   secondaryLabel: `${formatUsageTokens(m.total_tokens)} ${formatUsagePluralWord(m.total_tokens, "token", "tokens")}`,
                   tone: "accent" as ChartTone,
                 })),
-                ariaLabel: "Ranking de modelos por custo cobrado",
+                ariaLabel: maxModelCost > 0 ? "Ranking de modelos por custo cobrado" : "Ranking de modelos por requisições",
               })
     );
 
@@ -2303,6 +2422,8 @@ export function createUsageTabComponent(ctx: any) {
     const logsErrorTag = formatUsageErrorTag(bundle?.logs);
     const hasAttributedAgents = agentReport.totals.attributed_requests > 0;
 
+    const maxAgentCost = agentReport.agents.reduce((mx, ag) => Math.max(mx, Number(ag.actual_cost || 0)), 0);
+
     const byAgentCard = React.createElement(
       "section",
       { className: "ui-card-pad", "data-section": "usage-by-agent" },
@@ -2314,8 +2435,8 @@ export function createUsageTabComponent(ctx: any) {
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
           React.createElement("h4", { className: "ut-section-title" }, "Por agente"),
           React.createElement("span", { className: "nm-pill nm-mono" }, `${SESSION_ID_PREFIX}<slug>`),
-          bundle?.logsNotice
-            ? React.createElement("span", { className: "nm-pill" }, bundle.logsNotice)
+          sampleBadgeText
+            ? React.createElement("span", { className: "nm-pill" }, sampleBadgeText)
             : null,
           logsErrorTag
             ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, logsErrorTag)
@@ -2349,19 +2470,26 @@ export function createUsageTabComponent(ctx: any) {
             : React.createElement(
                 "div",
                 { style: { display: "flex", flexDirection: "column", gap: "12px" } },
+                agentReport.totals.unattributed_requests > 0
+                  ? React.createElement(
+                      "div",
+                      { className: "ut-strip-sub" },
+                      `${formatUsageCountPtBr(agentReport.totals.unattributed_requests, "requisição", "requisições")} sem session_id (chamadas diretas ao gateway fora do Roteador Local).`
+                    )
+                  : null,
                 renderBarList(React, {
                   items: agentReport.agents.map((ag) => {
                     const isAttributed = ag.agent !== UNATTRIBUTED_AGENT;
                     return {
                       id: ag.agent,
                       label: ag.agent,
-                      value: ag.actual_cost > 0 ? ag.actual_cost : ag.requests,
+                      value: computeCostBarValue(ag.actual_cost, maxAgentCost, ag.requests),
                       valueLabel: `${formatUsageCostUsd(ag.actual_cost)} (${formatUsageCountPtBr(ag.requests, "requisição", "requisições")})`,
                       secondaryLabel: `${formatUsageTokens(ag.tokens.total)} ${formatUsagePluralWord(ag.tokens.total, "token", "tokens")}, p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
                       tone: (isAttributed ? "accent" : "info") as ChartTone,
                     };
                   }),
-                  ariaLabel: "Consumo agrupado por agente",
+                  ariaLabel: maxAgentCost > 0 ? "Consumo agrupado por agente" : "Requisições agrupadas por agente",
                 })
               )
     );
