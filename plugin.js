@@ -11227,10 +11227,12 @@ function createTrendAreaChartComponent(React) {
             { id: gradientId, x1: "0", y1: "0", x2: "0", y2: "1" },
             h("stop", {
               offset: "0%",
-              style: { stopColor: accent, stopOpacity: 0.28 }
+              stopOpacity: 0.22,
+              style: { stopColor: accent, stopOpacity: 0.22 }
             }),
             h("stop", {
               offset: "100%",
+              stopOpacity: 0,
               style: { stopColor: accent, stopOpacity: 0 }
             })
           )
@@ -15307,7 +15309,29 @@ function renderBarList(React, props) {
             item.leading || null,
             h("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, item.label)
           ),
-          h("span", { className: "nm-bar-list-val" }, item.valueLabel ?? String(item.value))
+          h(
+            "span",
+            {
+              className: "nm-bar-list-val",
+              style: item.secondaryLabel ? {
+                display: "inline-flex",
+                alignItems: "baseline",
+                gap: "8px",
+                flexWrap: "wrap",
+                justifyContent: "flex-end"
+              } : void 0
+            },
+            h("span", null, item.valueLabel ?? String(item.value)),
+            item.secondaryLabel ? h(
+              "span",
+              {
+                className: "nm-bar-list-secondary",
+                "data-bar-secondary": "true",
+                style: { fontSize: "11px", fontWeight: 400, color: "var(--nm-muted)" }
+              },
+              item.secondaryLabel
+            ) : null
+          )
         ),
         h(
           "svg",
@@ -15643,8 +15667,8 @@ function createTrendMultiplesChartComponent(React) {
               h(
                 "linearGradient",
                 { id: gradId, x1: "0", y1: "0", x2: "0", y2: "1" },
-                h("stop", { offset: "0%", style: { stopColor: accent, stopOpacity: 0.24 } }),
-                h("stop", { offset: "100%", style: { stopColor: accent, stopOpacity: 0 } })
+                h("stop", { offset: "0%", stopOpacity: 0.22, style: { stopColor: accent, stopOpacity: 0.22 } }),
+                h("stop", { offset: "100%", stopOpacity: 0, style: { stopColor: accent, stopOpacity: 0 } })
               )
             ),
             h("line", {
@@ -16379,9 +16403,18 @@ function computePeriodDelta(current, previous, lowerIsBetter = true) {
   const tone = pct === 0 ? "neutral" : lowerIsBetter ? pct < 0 ? "ok" : "warn" : pct > 0 ? "ok" : "warn";
   return { pct, label, tone };
 }
+const PT_BR_PLURAL_RULES = new Intl.PluralRules("pt-BR");
 function formatUsageNumber(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
   return Math.round(value).toLocaleString("pt-BR");
+}
+function formatUsagePluralWord(count, singular, plural) {
+  const n = typeof count === "number" && Number.isFinite(count) ? Math.abs(Math.round(count)) : 0;
+  const cat = PT_BR_PLURAL_RULES.select(n);
+  return cat === "one" && n === 1 ? singular : plural;
+}
+function formatUsageCountPtBr(count, singular, plural) {
+  return `${formatUsageNumber(count)} ${formatUsagePluralWord(count, singular, plural)}`;
 }
 function formatUsageTokens(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
@@ -17460,7 +17493,7 @@ function createUsageTabComponent(ctx) {
         isPartialToday,
         tooltipTitle: isPartialToday ? `${label} (hoje, parcial)` : label,
         tooltipValue: formatSingleVal(val),
-        tooltipSub: `${formatUsageTokens(pt.total_tokens)} tokens, ${formatUsageNumber(pt.requests)} requisições`
+        tooltipSub: `${formatUsageTokens(pt.total_tokens)} ${formatUsagePluralWord(pt.total_tokens, "token", "tokens")}, ${formatUsageCountPtBr(pt.requests, "requisição", "requisições")}`
       };
     });
     const trendCard = React.createElement(
@@ -17513,7 +17546,7 @@ function createUsageTabComponent(ctx) {
               { id: "requests", label: "Requisições" },
               { id: "total_tokens", label: "Tokens" }
             ].map((m) => {
-              const active = selectedMetrics.includes(m.id);
+              const chipActive = !isAllSelected && selectedMetrics.includes(m.id);
               return React.createElement(
                 "button",
                 {
@@ -17521,8 +17554,8 @@ function createUsageTabComponent(ctx) {
                   type: "button",
                   className: "nm-seg-btn",
                   "data-metric-chip": m.id,
-                  "data-active": active ? "true" : "false",
-                  "aria-pressed": active,
+                  "data-active": chipActive ? "true" : "false",
+                  "aria-pressed": chipActive,
                   onClick: () => setSelectedMetrics((curr) => toggleUsageTrendMetric(curr, m.id))
                 },
                 m.label
@@ -17609,33 +17642,18 @@ function createUsageTabComponent(ctx) {
         title: "Sem consumo por modelo",
         description: "Nenhuma requisição registrada no período selecionado.",
         hostUI
-      }) : React.createElement(
-        "div",
-        { style: { display: "flex", flexDirection: "column", gap: "12px" } },
-        renderBarList(React, {
-          items: modelStats.slice(0, 12).map((m) => ({
-            id: m.model,
-            label: m.model,
-            leading: renderBrandIcon(React, { model: m.model, size: 16, hostUI }),
-            value: m.actual_cost > 0 ? m.actual_cost : m.requests,
-            valueLabel: `${formatUsageCostUsd(m.actual_cost)} (${formatUsageNumber(m.requests)} requisições)`,
-            tone: "accent"
-          })),
-          ariaLabel: "Ranking de modelos por custo cobrado"
-        }),
-        React.createElement(
-          "div",
-          { style: { display: "flex", flexWrap: "wrap", gap: "6px" } },
-          ...modelStats.slice(0, 6).map(
-            (m) => renderMetricChip(React, {
-              kind: "cost",
-              label: m.model,
-              value: `${formatUsageTokens(m.total_tokens)} tokens`,
-              tone: "info"
-            })
-          )
-        )
-      )
+      }) : renderBarList(React, {
+        items: modelStats.slice(0, 12).map((m) => ({
+          id: m.model,
+          label: m.model,
+          leading: renderBrandIcon(React, { model: m.model, size: 16, hostUI }),
+          value: m.actual_cost > 0 ? m.actual_cost : m.requests,
+          valueLabel: `${formatUsageCostUsd(m.actual_cost)} (${formatUsageCountPtBr(m.requests, "requisição", "requisições")})`,
+          secondaryLabel: `${formatUsageTokens(m.total_tokens)} ${formatUsagePluralWord(m.total_tokens, "token", "tokens")}`,
+          tone: "accent"
+        })),
+        ariaLabel: "Ranking de modelos por custo cobrado"
+      })
     );
     const keysErrorTag = formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeys) || formatUsageErrorTag(bundle == null ? void 0 : bundle.apiKeysUsage);
     const apiKeysCard = React.createElement(
@@ -17818,7 +17836,7 @@ function createUsageTabComponent(ctx) {
             ),
             renderMetricChip(React, {
               kind: "custom",
-              label: "ocorrências",
+              label: formatUsagePluralWord(grp.count, "ocorrência", "ocorrências"),
               value: formatUsageNumber(grp.count),
               tone: toneForHttpStatus(grp.status_code)
             })
@@ -17856,7 +17874,7 @@ function createUsageTabComponent(ctx) {
         hostUI
       }) : !hasAttributedAgents ? renderEmptyState(React, {
         title: "Agentes ainda não se identificam nas requisições",
-        description: agentReport.totals.unattributed_requests > 0 ? `${formatUsageNumber(agentReport.totals.unattributed_requests)} requisições no período chegaram sem session_id "${SESSION_ID_PREFIX}<slug>". Assim que os agentes enviarem o cabeçalho de sessão, o custo por agente aparece aqui.` : `Nenhuma requisição identificada com session_id "${SESSION_ID_PREFIX}<slug>" neste período.`,
+        description: agentReport.totals.unattributed_requests > 0 ? `${formatUsageCountPtBr(agentReport.totals.unattributed_requests, "requisição", "requisições")} no período ${agentReport.totals.unattributed_requests === 1 ? "chegou" : "chegaram"} sem session_id "${SESSION_ID_PREFIX}<slug>". Assim que os agentes enviarem o cabeçalho de sessão, o custo por agente aparece aqui.` : `Nenhuma requisição identificada com session_id "${SESSION_ID_PREFIX}<slug>" neste período.`,
         hostUI
       }) : React.createElement(
         "div",
@@ -17868,25 +17886,13 @@ function createUsageTabComponent(ctx) {
               id: ag.agent,
               label: ag.agent,
               value: ag.actual_cost > 0 ? ag.actual_cost : ag.requests,
-              valueLabel: `${formatUsageCostUsd(ag.actual_cost)} (${formatUsageNumber(ag.requests)} requisições)`,
+              valueLabel: `${formatUsageCostUsd(ag.actual_cost)} (${formatUsageCountPtBr(ag.requests, "requisição", "requisições")})`,
+              secondaryLabel: `${formatUsageTokens(ag.tokens.total)} ${formatUsagePluralWord(ag.tokens.total, "token", "tokens")}, p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
               tone: isAttributed ? "accent" : "info"
             };
           }),
           ariaLabel: "Consumo agrupado por agente"
-        }),
-        React.createElement(
-          "div",
-          { style: { display: "flex", flexWrap: "wrap", gap: "6px" } },
-          ...agentReport.agents.map((ag) => {
-            const isAttributed = ag.agent !== UNATTRIBUTED_AGENT;
-            return renderMetricChip(React, {
-              kind: "cost",
-              label: ag.agent,
-              value: `${formatUsageTokens(ag.tokens.total)} tokens, p50 ${formatUsageDurationMs(ag.duration_ms.p50)}`,
-              tone: isAttributed ? "ok" : "neutral"
-            });
-          })
-        )
+        })
       )
     );
     return React.createElement(
@@ -22586,11 +22592,13 @@ export {
   formatTelemetryErrorCause,
   formatTruncationNotice,
   formatUsageCostUsd,
+  formatUsageCountPtBr,
   formatUsageDateTimeShort,
   formatUsageDurationMs,
   formatUsageErrorTag,
   formatUsageNumber,
   formatUsagePeriodLabelPtBr,
+  formatUsagePluralWord,
   formatUsageTokens,
   formatUsdPtBr,
   getActiveAccountGroups,

@@ -34,6 +34,8 @@ const {
   fetchUsageAboveFoldViaMcp,
   buildDailyUsageCacheKey,
   readCachedDailyUsageCurve,
+  formatUsageCountPtBr,
+  formatUsagePluralWord,
 } = mod;
 
 // ── Mini-harness React com suporte a componentes filhos funcionais ───────────
@@ -673,6 +675,68 @@ test("T173: IntersectionObserver adia blocos abaixo da dobra (modelos, erros, ch
       globalThis.IntersectionObserver = prevIO;
     }
   }
+});
+
+test("T173b: degradê translúcido (22% -> 0), chips sem marcar todos em Todas, plural pt-BR e tokens inline sem chips duplicados", async () => {
+  // 1. Pluralização pt-BR (Intl.PluralRules)
+  assert.equal(formatUsageCountPtBr(1, "requisição", "requisições"), "1 requisição");
+  assert.equal(formatUsageCountPtBr(0, "requisição", "requisições"), "0 requisições");
+  assert.equal(formatUsageCountPtBr(2, "requisição", "requisições"), "2 requisições");
+  assert.equal(formatUsagePluralWord(1, "ocorrência", "ocorrências"), "ocorrência");
+  assert.equal(formatUsagePluralWord(3, "ocorrência", "ocorrências"), "ocorrências");
+
+  const storage = makeMemoryStorage();
+  const { host } = createMcpFixtureHost();
+  const { React, renderAndFlush } = createMiniReactHarness();
+  const UsageTab = createUsageTabComponent({ react: React, host });
+
+  let tree = await renderAndFlush(UsageTab, {
+    token: "mcp_at_test_173b",
+    storage,
+    now: () => FIXED_NOW,
+  });
+
+  // 2. Degradê translúcido (~22% no topo -> 0 na base) em todos os <stop>
+  const stops = findNodes(tree, (n) => n.type === "stop");
+  assert.equal(stops.length, 6, "3 pequenos múltiplos devem ter 2 <stop> cada");
+  const topStops = stops.filter((s) => s.props?.offset === "0%");
+  const bottomStops = stops.filter((s) => s.props?.offset === "100%");
+  for (const s of topStops) {
+    assert.equal(String(s.props.stopOpacity), "0.22");
+    assert.equal(String(s.props.style?.stopOpacity), "0.22");
+  }
+  for (const s of bottomStops) {
+    assert.equal(String(s.props.stopOpacity), "0");
+    assert.equal(String(s.props.style?.stopOpacity), "0");
+  }
+
+  // 3. Chips: em "Todas", somente o chip "Todas" fica data-active="true"
+  const chipAll = findNodes(tree, (n) => n.props?.["data-metric-chip"] === "all")[0];
+  const chipCost = findNodes(tree, (n) => n.props?.["data-metric-chip"] === "actual_cost")[0];
+  const chipReq = findNodes(tree, (n) => n.props?.["data-metric-chip"] === "requests")[0];
+  const chipTok = findNodes(tree, (n) => n.props?.["data-metric-chip"] === "total_tokens")[0];
+  assert.equal(chipAll.props["data-active"], "true");
+  assert.equal(chipCost.props["data-active"], "false");
+  assert.equal(chipReq.props["data-active"], "false");
+  assert.equal(chipTok.props["data-active"], "false");
+
+  // Ao desmarcar Tokens -> "Todas" fica inativo e somente Custo + Requisições ficam ativos
+  chipTok.props.onClick();
+  tree = await renderAndFlush(UsageTab, { token: "mcp_at_test_173b", storage, now: () => FIXED_NOW });
+  assert.equal(findNodes(tree, (n) => n.props?.["data-metric-chip"] === "all")[0].props["data-active"], "false");
+  assert.equal(findNodes(tree, (n) => n.props?.["data-metric-chip"] === "actual_cost")[0].props["data-active"], "true");
+  assert.equal(findNodes(tree, (n) => n.props?.["data-metric-chip"] === "requests")[0].props["data-active"], "true");
+  assert.equal(findNodes(tree, (n) => n.props?.["data-metric-chip"] === "total_tokens")[0].props["data-active"], "false");
+
+  // 4. Ranking de modelos: tokens inline (secondaryLabel) sem linha duplicada de chips + plural singular correto
+  const modelsSection = findNodes(tree, (n) => n.props?.["data-section"] === "usage-models")[0];
+  const modelsText = collectText(modelsSection).join(" ");
+  assert.ok(!modelsText.includes("1 requisições"), `Não deve haver "1 requisições" no Ranking: ${modelsText}`);
+  assert.ok(modelsText.includes("1 requisição"), `Deve usar singular "1 requisição": ${modelsText}`);
+  const inlineTokens = findNodes(modelsSection, (n) => n.props?.["data-bar-secondary"] === "true");
+  assert.equal(inlineTokens.length, 3, "Cada linha do Ranking de modelos deve exibir tokens inline");
+  const duplicateChips = findNodes(modelsSection, (n) => n.props?.className === "nm-metric-chip");
+  assert.equal(duplicateChips.length, 0, "Linha duplicada de chips de tokens deve ter sido removida do Ranking de modelos");
 });
 
 test("T173 GUARDA ESTÁTICA: zero hex em TrendMultiplesChart.ts e UsageTab.tsx, sem gráfico único com 3 escalas sobrepostas", () => {
