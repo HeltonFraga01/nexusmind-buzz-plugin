@@ -334,6 +334,14 @@ export const FILTER_BAR_CSS = `
   display: none;
 }
 
+[data-nexusmind-root="true"] .nm-filterbar-strip-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nm-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 [data-nexusmind-root="true"] .nm-filterbar-chip {
   display: inline-flex;
   align-items: center;
@@ -381,13 +389,25 @@ export const FILTER_BAR_CSS = `
 
 [data-nexusmind-root="true"] .nm-filterbar-facets {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  flex-wrap: wrap;
   padding: 10px 12px;
   border-radius: 12px;
   background: var(--nm-inset);
   border: 1px solid var(--nm-border);
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-facets[hidden] {
+  display: none;
+}
+
+[data-nexusmind-root="true"] .nm-filterbar-facets-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
@@ -502,7 +522,7 @@ export function renderFilterBar(React: any, props: FilterBarProps) {
         onChange: (e: any) => props.onSearchChange(String(e?.target?.value ?? "")),
       }),
 
-      hasFacets &&
+      (hasFacets || hasGroups) &&
         props.onToggleFiltersOpen &&
         h(
           "button",
@@ -578,7 +598,7 @@ export function renderFilterBar(React: any, props: FilterBarProps) {
       props.trailingActions || null
     ),
 
-    // Linha 2: chips de Provedor com BrandIcon + contagem (horizontal scroll, sem quebra)
+    // Linha 2: Provedor (visível por padrão) com rótulo explícito, BrandIcon e contagem
     hasProviders &&
       h(
         "div",
@@ -588,6 +608,11 @@ export function renderFilterBar(React: any, props: FilterBarProps) {
           "aria-label": "Provedor",
           "data-filter-providers": "true",
         },
+        h(
+          "span",
+          { className: "nm-filterbar-strip-label", "data-filter-providers-label": "true" },
+          "Provedor"
+        ),
         props.providerChips!.map((chip) => {
           const active = selectedSet.has(chip.value);
           return h(
@@ -618,54 +643,64 @@ export function renderFilterBar(React: any, props: FilterBarProps) {
         })
       ),
 
-    // Linha 3 (opcional): painel de facetas (Grupo, Estado, Designação, Qualidade, Custo)
-    (hasGroups || (hasFacets && props.filtersOpen)) &&
+    // Linha 3: painel recolhível de Filtros (Grupo da conta, Estado, Designação, Qualidade, Custo)
+    (hasGroups || hasFacets) &&
       h(
         "div",
         {
           className: "nm-filterbar-facets",
-          "data-filter-facets-panel": props.filtersOpen ? "open" : "compact",
+          hidden: !props.filtersOpen,
+          "data-filter-facets-panel": props.filtersOpen ? "open" : "closed",
         },
         hasGroups &&
           h(
             "div",
-            { className: "nm-models-seg-scroll" },
+            { className: "nm-filterbar-facets-row", "data-filter-group-row": "true" },
+            h(
+              "span",
+              { className: "nm-filterbar-strip-label", "data-filter-group-label": "true" },
+              "Grupo da conta"
+            ),
             h(
               "div",
-              {
-                className: "nm-models-seg",
-                role: "group",
-                "aria-label": "Grupo",
-                "data-models-group-tabs": "true",
-              },
-              props.groupTabs!.map((item) => {
-                const active = props.selectedGroup === item.value;
-                return h(
-                  "button",
-                  {
-                    key: item.value,
-                    type: "button",
-                    className: "nm-models-seg-btn",
-                    "aria-pressed": active ? "true" : "false",
-                    "data-group-tab": item.value,
-                    disabled: Boolean(item.disabled),
-                    title: item.title || item.label,
-                    onClick: () => {
-                      if (item.disabled) return;
-                      props.onSelectGroup?.(item.value);
+              { className: "nm-models-seg-scroll" },
+              h(
+                "div",
+                {
+                  className: "nm-models-seg",
+                  role: "group",
+                  "aria-label": "Grupo da conta",
+                  "data-models-group-tabs": "true",
+                },
+                props.groupTabs!.map((item) => {
+                  const active = props.selectedGroup === item.value;
+                  return h(
+                    "button",
+                    {
+                      key: item.value,
+                      type: "button",
+                      className: "nm-models-seg-btn",
+                      "aria-pressed": active ? "true" : "false",
+                      "data-group-tab": item.value,
+                      disabled: Boolean(item.disabled),
+                      title: item.title || item.label,
+                      onClick: () => {
+                        if (item.disabled) return;
+                        props.onSelectGroup?.(item.value);
+                      },
                     },
-                  },
-                  item.brand
-                    ? renderBrandIcon(React, {
-                        brand: item.brand,
-                        hostIcons: props.hostIcons,
-                        size: 15,
-                      })
-                    : null,
-                  h("span", null, item.label),
-                  h("span", { className: "nm-models-seg-count" }, String(item.count))
-                );
-              })
+                    item.brand
+                      ? renderBrandIcon(React, {
+                          brand: item.brand,
+                          hostIcons: props.hostIcons,
+                          size: 15,
+                        })
+                      : null,
+                    h("span", null, item.label),
+                    h("span", { className: "nm-models-seg-count" }, String(item.count))
+                  );
+                })
+              )
             )
           ),
 

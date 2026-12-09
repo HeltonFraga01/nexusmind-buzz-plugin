@@ -760,3 +760,104 @@ test("T171: higiene estática em FilterBar.tsx e ModelsTab.tsx (zero hex, zero u
   assert.ok(FILTER_BAR_CSS.includes("flex-wrap: nowrap"), "FilterBar deve manter uma linha acima de 600 px");
   assert.ok(MODELS_TAB_CSS.includes("tabular-nums"), "ModelsTab deve manter tabular-nums");
 });
+
+test("T171b: cabeçalho da tabela usa a mesma grade fixa das linhas e os 6 títulos exatos", () => {
+  const rowGridMatch = MODELS_TAB_CSS.match(/\.nm-models-row\s*\{[^}]*grid-template-columns:\s*([^;]+);/);
+  assert.ok(rowGridMatch, "CSS de .nm-models-row deve definir grid-template-columns");
+  assert.ok(!/\bauto\b/.test(rowGridMatch[1]), `Coluna 6 não pode usar 'auto' (obtido: ${rowGridMatch[1]})`);
+  assert.ok(rowGridMatch[1].includes("12.5rem"), "Coluna 6 deve usar largura fixa 12.5rem compartilhada com o cabeçalho");
+
+  const synth = createSyntheticCatalog(10);
+  const fake = createStatefulFakeReact();
+  const ModelsTab = createModelsTabComponent({ react: fake.React });
+  const tree = fake.renderComponent(
+    ModelsTab,
+    makeBaseProps({
+      models: synth.models,
+      disabledModels: synth.disabledModels,
+      initialSpendByModel: synth.spendByModel,
+      initialMonitorByModel: synth.monitorByModel,
+      persistFilters: false,
+    })
+  );
+
+  const headRow = findAll(tree, (n) => n.props?.["data-models-table-head"] === "true")[0];
+  assert.ok(headRow, "Cabeçalho da tabela deve estar presente");
+  const headTitles = headRow.children.map((c) => collectText(c).trim());
+  assert.deepEqual(
+    headTitles,
+    ["Modelo", "Grupo", "Gasto 30 d", "Latência", "Estado", "Ações"],
+    "Cabeçalho deve exibir exatamente os 6 títulos na ordem esperada"
+  );
+  fake.cleanupAll();
+});
+
+test("T171b: Provedor rotulado visível por padrão e Grupo da conta dentro do painel recolhível Filtros", () => {
+  const synth = createSyntheticCatalog(40);
+  const fake = createStatefulFakeReact();
+  const ModelsTab = createModelsTabComponent({ react: fake.React });
+  const props = makeBaseProps({
+    models: synth.models,
+    disabledModels: synth.disabledModels,
+    initialSpendByModel: synth.spendByModel,
+    initialMonitorByModel: synth.monitorByModel,
+    persistFilters: false,
+  });
+
+  // Estado inicial: Filtros fechado -> apenas Provedor visível, Grupo da conta oculto no painel recolhível
+  let tree = fake.renderComponent(ModelsTab, props);
+  const provLabel = findAll(tree, (n) => n.props?.["data-filter-providers-label"] === "true")[0];
+  assert.ok(provLabel, "Rótulo explícito 'Provedor' deve estar visível por padrão");
+  assert.equal(collectText(provLabel).trim(), "Provedor");
+
+  let facetsPanel = findAll(tree, (n) => Boolean(n.props?.["data-filter-facets-panel"]))[0];
+  assert.ok(facetsPanel, "Painel de facetas deve existir");
+  assert.equal(facetsPanel.props["data-filter-facets-panel"], "closed", "Painel Filtros deve começar recolhido");
+  assert.equal(facetsPanel.props.hidden, true, "Painel Filtros recolhido deve ter atributo hidden=true");
+  assert.ok(
+    FILTER_BAR_CSS.includes(".nm-filterbar-facets[hidden]") && FILTER_BAR_CSS.includes("display: none"),
+    "CSS deve ocultar .nm-filterbar-facets[hidden] com display: none"
+  );
+
+  // Grupo da conta está dentro do painel recolhível, com rótulo explícito
+  const groupLabel = findAll(facetsPanel, (n) => n.props?.["data-filter-group-label"] === "true")[0];
+  assert.ok(groupLabel, "Rótulo explícito 'Grupo da conta' deve estar dentro do painel Filtros");
+  assert.equal(collectText(groupLabel).trim(), "Grupo da conta");
+
+  // Abre o painel Filtros
+  const toggleBtn = findAll(tree, (n) => n.props?.["data-filter-toggle-panel"] === "true")[0];
+  assert.ok(toggleBtn);
+  toggleBtn.props.onClick();
+  tree = fake.renderComponent(ModelsTab, props);
+
+  facetsPanel = findAll(tree, (n) => Boolean(n.props?.["data-filter-facets-panel"]))[0];
+  assert.equal(facetsPanel.props["data-filter-facets-panel"], "open", "Painel Filtros deve abrir ao clicar");
+  assert.equal(facetsPanel.props.hidden, false, "Painel Filtros aberto não pode ter hidden");
+
+  // Seleciona um Grupo da conta -> badge contabiliza o filtro ativo
+  const openaiGroupBtn = findAll(facetsPanel, (n) => n.props?.["data-group-tab"] === "nexusmind_openai")[0];
+  assert.ok(openaiGroupBtn, "Botão do grupo OpenAI deve estar dentro do painel Filtros");
+  openaiGroupBtn.props.onClick();
+  tree = fake.renderComponent(ModelsTab, props);
+
+  const badge = findAll(tree, (n) => Boolean(n.props?.["data-active-facets"]))[0];
+  assert.ok(badge, "Badge de filtros ativos deve aparecer ao selecionar Grupo da conta");
+  assert.equal(badge.props["data-active-facets"], "1");
+
+  // Contagens dos chips de Provedor refletem o conjunto filtrado por Grupo da conta (cross-faceted)
+  const claudeChip = findAll(tree, (n) => n.props?.["data-provider-chip"] === "claude")[0];
+  assert.ok(claudeChip);
+  assert.ok(collectText(claudeChip).includes("0"), "Contagem de Claude deve ser 0 quando filtrado para grupo OpenAI");
+  fake.cleanupAll();
+});
+
+test("T171b: peso do bundle plugin.js <= 800 kB (sem bibliotecas novas)", () => {
+  const bundlePath = path.resolve("plugin.js");
+  const stat = fs.statSync(bundlePath);
+  const maxBytes = 800 * 1024;
+  console.log(`[T171b BUNDLE] plugin.js = ${(stat.size / 1024).toFixed(2)} kB (${stat.size} bytes)`);
+  assert.ok(
+    stat.size <= maxBytes,
+    `plugin.js deve ficar <= 800 kB (819.200 B); obtido ${(stat.size / 1024).toFixed(2)} kB (${stat.size} B)`
+  );
+});

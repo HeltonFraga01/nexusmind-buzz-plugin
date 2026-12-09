@@ -146,6 +146,7 @@ export function hasActiveModelsFilters(filters: ModelsFilterState): boolean {
 
 export function countActiveSecondaryFacets(filters: ModelsFilterState): number {
   let count = 0;
+  if (filters.group !== "all") count += 1;
   if (filters.state !== "active") count += 1;
   if (filters.designation !== "all") count += 1;
   if (filters.quality !== "all") count += 1;
@@ -1075,7 +1076,7 @@ export const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem auto;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem 12.5rem;
   gap: 10px;
   align-items: center;
   padding: 10px 14px;
@@ -1091,6 +1092,10 @@ export const MODELS_TAB_CSS = `
   border-top: 0;
   padding-top: 12px;
   padding-bottom: 10px;
+}
+
+[data-nexusmind-root="true"] .nm-models-head-actions {
+  text-align: right;
 }
 
 [data-nexusmind-root="true"] .nm-models-row.is-disabled {
@@ -1233,7 +1238,7 @@ export const MODELS_TAB_CSS = `
 
 [data-nexusmind-root="true"] .nm-models-skel-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem 8.5rem;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 6.2rem 5rem 6.8rem 12.5rem;
   gap: 10px;
   align-items: center;
   padding: 13px 14px;
@@ -2200,13 +2205,13 @@ export function createModelsTabComponent(ctx: any) {
         { className: "nm-models-panel", "aria-label": "Lista de modelos" },
         h(
           "div",
-          { className: "nm-models-row is-head", role: "row" },
+          { className: "nm-models-row is-head", role: "row", "data-models-table-head": "true" },
           h("span", null, "Modelo"),
           h("span", null, "Grupo"),
-          h("span", null, "30 dias"),
+          h("span", null, "Gasto 30 d"),
           h("span", null, "Latência"),
           h("span", null, "Estado"),
-          h("span", { "aria-hidden": "true" }, "")
+          h("span", { className: "nm-models-head-actions" }, "Ações")
         ),
 
         props.loadingCatalog && props.models.length === 0
