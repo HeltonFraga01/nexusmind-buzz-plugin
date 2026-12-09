@@ -590,3 +590,222 @@ test("T174: scrollWidth <= clientWidth em 420, 760 e 1100 px e layout cartao < 7
     }
   }
 });
+
+test("t174b: logo oficial do seletor por provedor (mesmo BrandIcon da aba Modelos, sem logos inventados)", async () => {
+  const { createNexusMindAgentsTabComponent } = await importTsComponent(
+    "src/components/NexusMindAgentsTab.tsx"
+  );
+  const { React, render } = createMiniReact();
+
+  const providerCases = [
+    { key: "ag-claude", model: "claude-sonnet-4-6-20260929", provider: "nexusmind_anthropic", expectedBrand: "claude", official: true },
+    { key: "ag-openai", model: "gpt-5.4", provider: "nexusmind_openai", expectedBrand: "openai", official: true },
+    { key: "ag-gemini", model: "gemini-2.5-pro-preview-06-05", provider: "nexusmind_antigravity", expectedBrand: "gemini", official: true },
+    { key: "ag-google", model: "gemma-3-27b", provider: "nexusmind_google", expectedBrand: "google", official: true },
+    { key: "ag-grok", model: "grok-3", provider: "nexusmind_grok", expectedBrand: "grok", official: true },
+    { key: "ag-deepseek", model: "deepseek-r1:free", provider: "nexusmind_deepseek", expectedBrand: "deepseek", official: true },
+    { key: "ag-glm", model: "glm-4.5", provider: "nexusmind_glm", expectedBrand: "glm", official: true },
+    { key: "ag-kimi", model: "kimi-k2", provider: "nexusmind_kimi", expectedBrand: "kimi", official: true },
+    { key: "ag-nvidia", model: "nvidia/nemotron-70b", provider: "nexusmind_nvidia", expectedBrand: "nvidia", official: true },
+    { key: "ag-minimax", model: "minimax-m2", provider: "nexusmind_minimax", expectedBrand: "minimax", official: true },
+    { key: "ag-qwen", model: "qwen3-coder", provider: "nexusmind_qwen", expectedBrand: "qwen", official: true },
+    { key: "ag-mistral", model: "mistral-large", provider: "nexusmind_mistral", expectedBrand: "mistral", official: true },
+    { key: "ag-llama", model: "meta-llama/llama-3.3-70b", provider: "nexusmind_meta", expectedBrand: "llama", official: true },
+    { key: "ag-antigravity", model: "antigravity-pro", provider: "nexusmind_antigravity", expectedBrand: "antigravity", official: true },
+    { key: "ag-cohere", model: "cohere/command-r", provider: "nexusmind_custom", expectedBrand: "unknown", official: false, monogram: "C" },
+    { key: "ag-router", model: "tier/reasoning", provider: "nexusmind_router", expectedBrand: "unknown", official: false, monogram: "R" },
+  ];
+
+  const agents = providerCases.map((c) => ({
+    key: c.key,
+    name: `Agente ${c.key}`,
+    running: true,
+    config: { model: c.model, provider: c.provider },
+  }));
+
+  const ctx = {
+    react: React,
+    agents: {
+      snapshot: () => ({
+        agents,
+        running: agents.map((a) => ({ key: a.key })),
+      }),
+    },
+  };
+
+  const AgentsTab = createNexusMindAgentsTabComponent(ctx, {});
+  const props = {
+    models: providerCases
+      .filter((c) => !c.model.startsWith("tier/"))
+      .map((c) => ({ id: c.model })),
+    disabledModels: [],
+    modelTests: {},
+    onNotify: () => {},
+    agentUsageBySlug: {},
+  };
+
+  let tree = render(AgentsTab, props);
+
+  for (const c of providerCases) {
+    const pickerWrap = findNodes(tree, (n) => n.props?.["data-agent-picker-wrap"] === c.key)[0];
+    assert.ok(pickerWrap, `Wrapper do seletor para ${c.key} deve existir`);
+    assert.equal(
+      pickerWrap.props["data-agent-picker-brand"],
+      c.expectedBrand,
+      `Provedor ${c.model} deve resolver marca "${c.expectedBrand}" (nunca fallback OpenAI indevido)`
+    );
+
+    const pickerMark = findNodes(pickerWrap, (n) => n.props?.["data-agent-picker-mark"] === c.key)[0];
+    assert.ok(pickerMark, `Marcador de logo do seletor para ${c.key} deve existir`);
+    const brandNode = findNodes(pickerMark, (n) => n.props?.["data-brand"] === c.expectedBrand)[0];
+    assert.ok(brandNode, `BrandIcon com data-brand="${c.expectedBrand}" deve existir para ${c.model}`);
+
+    if (c.official) {
+      assert.equal(
+        brandNode.props["data-official-artwork"],
+        "true",
+        `${c.model} deve usar artwork oficial do BrandIcon`
+      );
+      assert.equal(
+        findNodes(brandNode, (n) => n.type === "svg").length,
+        1,
+        `${c.model} deve renderizar SVG oficial`
+      );
+      assert.equal(
+        findNodes(brandNode, (n) => n.props?.["data-monogram"] === "true").length,
+        0,
+        `${c.model} não deve cair em monograma`
+      );
+    } else {
+      assert.equal(
+        brandNode.props["data-official-artwork"],
+        "false",
+        `${c.model} sem arte oficial não pode inventar logo`
+      );
+      const mono = findNodes(brandNode, (n) => n.props?.["data-monogram"] === "true")[0];
+      assert.ok(mono, `${c.model} deve renderizar monograma neutro`);
+      assert.equal(
+        collectText(mono).join("").trim(),
+        c.monogram,
+        `Monograma de ${c.model} deve ser inicial "${c.monogram}"`
+      );
+    }
+  }
+
+  // Troca dinâmica no seletor de Claude -> DeepSeek -> Provedor sem arte oficial -> Roteador
+  const claudeSelect = findNodes(tree, (n) => n.props?.["data-agent-model-select"] === "ag-claude")[0];
+  claudeSelect.props.onChange({ target: { value: "deepseek-r1:free" } });
+  tree = render(AgentsTab, props);
+  let wrap = findNodes(tree, (n) => n.props?.["data-agent-picker-wrap"] === "ag-claude")[0];
+  assert.equal(wrap.props["data-agent-picker-brand"], "deepseek");
+
+  findNodes(tree, (n) => n.props?.["data-agent-model-select"] === "ag-claude")[0].props.onChange({
+    target: { value: "cohere/command-r" },
+  });
+  tree = render(AgentsTab, props);
+  wrap = findNodes(tree, (n) => n.props?.["data-agent-picker-wrap"] === "ag-claude")[0];
+  assert.equal(wrap.props["data-agent-picker-brand"], "unknown");
+  assert.equal(
+    collectText(findNodes(wrap, (n) => n.props?.["data-monogram"] === "true")[0]).join("").trim(),
+    "C"
+  );
+
+  findNodes(tree, (n) => n.props?.["data-agent-model-select"] === "ag-claude")[0].props.onChange({
+    target: { value: "tier/code" },
+  });
+  tree = render(AgentsTab, props);
+  wrap = findNodes(tree, (n) => n.props?.["data-agent-picker-wrap"] === "ag-claude")[0];
+  assert.equal(wrap.props["data-agent-picker-brand"], "unknown");
+  assert.equal(
+    collectText(findNodes(wrap, (n) => n.props?.["data-monogram"] === "true")[0]).join("").trim(),
+    "R"
+  );
+});
+
+test("t174b: ctx.ui protegido (proxy estilo T170) nao derruba a aba Agentes e respeita safeGet", async () => {
+  const { createNexusMindAgentsTabComponent } = await importTsComponent(
+    "src/components/NexusMindAgentsTab.tsx"
+  );
+  const { React, render } = createMiniReact();
+
+  const HostClaudeIcon = ({ size }) =>
+    React.createElement("svg", { width: size, height: size, "data-from-host-claude": "true" });
+
+  // Proxy estrito igual ao host Buzz Desktop: lança em qualquer chave não injetada
+  const protectedUi = new Proxy(
+    { ClaudeLogoArtwork: HostClaudeIcon },
+    {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        throw new Error(`cannot get property ${String(prop)} without inject`);
+      },
+    }
+  );
+
+  const agents = [
+    { key: "iris", name: "OrgFy Iris", running: true, config: { model: "claude-sonnet-4-6-20260929", provider: "nexusmind_anthropic" } },
+    { key: "teo", name: "OrgFy Teo", running: true, config: { model: "gpt-5.4", provider: "nexusmind_openai" } },
+  ];
+
+  const ctx = {
+    react: React,
+    ui: protectedUi,
+    agents: {
+      snapshot: () => ({ agents, running: agents.map((a) => ({ key: a.key })) }),
+    },
+  };
+
+  const AgentsTab = createNexusMindAgentsTabComponent(ctx, {});
+  const tree = render(AgentsTab, {
+    models: [
+      { id: "claude-sonnet-4-6-20260929", primaryGroup: "nexusmind_anthropic" },
+      { id: "gpt-5.4", primaryGroup: "nexusmind_openai" },
+    ],
+    disabledModels: [],
+    modelTests: {},
+    onNotify: () => {},
+    hostUI: protectedUi,
+    agentUsageBySlug: {},
+  });
+
+  const irisPickerMark = findNodes(tree, (n) => n.props?.["data-agent-picker-mark"] === "iris")[0];
+  assert.ok(irisPickerMark, "Seletor da Iris deve renderizar com ctx.ui protegido");
+  const claudeBrand = findNodes(irisPickerMark, (n) => n.props?.["data-brand"] === "claude")[0];
+  assert.equal(claudeBrand.props["data-host-icon"], "true", "Logo do host injetado no proxy deve ser aproveitado via safeGet");
+
+  const teoPickerMark = findNodes(tree, (n) => n.props?.["data-agent-picker-mark"] === "teo")[0];
+  const openaiBrand = findNodes(teoPickerMark, (n) => n.props?.["data-brand"] === "openai")[0];
+  assert.equal(openaiBrand.props["data-host-icon"], "false");
+  assert.equal(openaiBrand.props["data-official-artwork"], "true", "Provedor ausente no proxy deve cair na artwork oficial sem lançar erro");
+});
+
+test("t174b: controle segmentado da aba Agentes usa token --nm-seg-font-size e vence especificidade de button inherit", async () => {
+  const { AGENTS_V5_CSS } = await importTsComponent("src/components/NexusMindAgentsTab.tsx");
+
+  assert.match(
+    AGENTS_V5_CSS,
+    /--nm-seg-font-size:\s*var\(--text-size-sm,\s*12px\);/,
+    "Deve declarar token --nm-seg-font-size alinhado ao padrão de 12 px do plugin"
+  );
+  assert.match(
+    AGENTS_V5_CSS,
+    /--nm-seg-font-weight:\s*500;/,
+    "Deve declarar peso 500 para botões inativos do controle segmentado"
+  );
+  assert.match(
+    AGENTS_V5_CSS,
+    /--nm-seg-font-weight-active:\s*600;/,
+    "Deve declarar peso 600 para botão ativo do controle segmentado"
+  );
+  assert.match(
+    AGENTS_V5_CSS,
+    /\[data-agents-tab="true"\]\s+\.nm-segmented\s+\.nm-seg-btn\s*\{[^}]*font-size:\s*var\(--nm-seg-font-size\);[^}]*font-weight:\s*var\(--nm-seg-font-weight\);/s,
+    "Seletor [data-agents-tab] .nm-segmented .nm-seg-btn deve ter especificidade (0,3,0) para vencer [data-nexusmind-root] button { font-size: inherit }"
+  );
+  assert.match(
+    AGENTS_V5_CSS,
+    /\[data-agents-tab="true"\]\s+\.nm-segmented\s+\.nm-seg-btn\[data-active="true"\]\s*\{[^}]*font-weight:\s*var\(--nm-seg-font-weight-active\);/s,
+    "Botão ativo do controle segmentado deve aplicar --nm-seg-font-weight-active (600)"
+  );
+});
+

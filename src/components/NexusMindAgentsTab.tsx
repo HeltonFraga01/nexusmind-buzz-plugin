@@ -33,6 +33,7 @@ import {
 } from "../services/usage-by-agent";
 import {
   BRAND_DISPLAY_NAMES,
+  detectHostBrandIcons,
   renderBrandIcon,
   resolveBrandFromModelOrPlatform,
   type BrandKey,
@@ -86,6 +87,42 @@ export const AGENTS_V5_CSS = `
   gap: 12px;
   container-type: inline-size;
   container-name: nm-agents;
+  --nm-seg-font-size: var(--text-size-sm, 12px);
+  --nm-seg-font-size-compact: var(--text-size-xs, 11.5px);
+  --nm-seg-font-weight: 500;
+  --nm-seg-font-weight-active: 600;
+}
+
+[data-agents-tab="true"] .nm-segmented {
+  background: var(--nm-inset);
+  border: 1px solid var(--nm-border);
+  border-radius: var(--nm-radius-control, 10px);
+  padding: 2px;
+  gap: 2px;
+}
+
+[data-agents-tab="true"] .nm-segmented .nm-seg-btn {
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--nm-muted);
+  font-size: var(--nm-seg-font-size);
+  font-weight: var(--nm-seg-font-weight);
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+[data-agents-tab="true"] .nm-segmented .nm-seg-btn:hover {
+  color: var(--nm-fg);
+}
+
+[data-agents-tab="true"] .nm-segmented .nm-seg-btn[data-active="true"] {
+  background: var(--nm-selected);
+  color: var(--nm-fg);
+  font-weight: var(--nm-seg-font-weight-active);
 }
 
 [data-agents-tab="true"] .nm-agents-summary {
@@ -409,6 +446,20 @@ export const AGENTS_V5_CSS = `
 
   [data-agents-tab="true"] .nm-agents-filterbar {
     padding: 10px 12px;
+  }
+}
+
+@container nm-agents (max-width: 420px) {
+  [data-agents-tab="true"] .nm-segmented .nm-seg-btn {
+    padding: 5px 8px;
+    font-size: var(--nm-seg-font-size-compact);
+  }
+}
+
+@media (max-width: 420px) {
+  [data-agents-tab="true"] .nm-segmented .nm-seg-btn {
+    padding: 5px 8px;
+    font-size: var(--nm-seg-font-size-compact);
   }
 }
 `;
@@ -911,6 +962,30 @@ export function createNexusMindAgentsTabComponent(
       };
     }, [models, disabledModels, modelTests]);
 
+    const hostIcons = React.useMemo(() => {
+      const fromCtx = detectHostBrandIcons(ctx);
+      if (fromCtx.foundNames.length > 0 || !hostUI) return fromCtx;
+      return detectHostBrandIcons(hostUI);
+    }, [hostUI]);
+
+    const safeHostUI = React.useMemo(() => {
+      if (!hostUI || typeof hostUI !== "object") return null;
+      const safeRead = (obj: any, key: string) => {
+        try {
+          return obj[key];
+        } catch {
+          return undefined;
+        }
+      };
+      const IconButton = safeRead(hostUI, "IconButton");
+      const Tooltip = safeRead(hostUI, "Tooltip");
+      if (typeof IconButton !== "function" && typeof Tooltip !== "function") return null;
+      return {
+        IconButton: typeof IconButton === "function" ? IconButton : undefined,
+        Tooltip: typeof Tooltip === "function" ? Tooltip : undefined,
+      };
+    }, [hostUI]);
+
     const effectiveUsageMap = agentUsageBySlug ?? {};
 
     const activeCatalogOptions = React.useMemo(() => {
@@ -919,7 +994,7 @@ export function createNexusMindAgentsTabComponent(
         .filter((m) => m?.id && !disabledSet.has(m.id))
         .map((m) => ({
           id: String(m.id),
-          group: String(m.primaryGroup || (Array.isArray(m.groups) && m.groups[0]) || "nexusmind_openai"),
+          group: String(m.primaryGroup || (Array.isArray(m.groups) && m.groups[0]) || ""),
         }));
       if (list.length > 0) return list;
       return Object.values(groups || {}).map((g) => ({ id: g.defaultModel, group: g.id }));
@@ -1078,11 +1153,26 @@ export function createNexusMindAgentsTabComponent(
       return "tier/code";
     };
 
+    const resolveBrandHintGroup = (
+      modelId: string,
+      currentAgentModel?: string,
+      currentAgentProvider?: string
+    ): string | undefined => {
+      const low = String(modelId || "").toLowerCase();
+      if (low.startsWith("tier/")) return "nexusmind_router";
+      const found = activeCatalogOptions.find((o) => o.id === modelId);
+      if (found?.group) return found.group;
+      if (currentAgentModel && modelId === currentAgentModel && currentAgentProvider) {
+        return currentAgentProvider;
+      }
+      return undefined;
+    };
+
     const resolveGroupForModel = (modelId: string): string => {
       const low = String(modelId || "").toLowerCase();
       if (low.startsWith("tier/")) return "nexusmind_router";
       const found = activeCatalogOptions.find((o) => o.id === modelId);
-      if (found) return found.group;
+      if (found?.group) return found.group;
       if (low.includes("grok")) return "nexusmind_grok";
       if (low.includes("gemini") || low.includes("thinking")) return "nexusmind_antigravity";
       if (low.includes("claude")) return "nexusmind_anthropic";
@@ -1181,11 +1271,19 @@ export function createNexusMindAgentsTabComponent(
       if (size === 16 && typeof renderModelMark === "function") {
         return renderModelMark(modelId, groupId);
       }
+      const brand = resolveAgentProviderBrand(modelId, groupId);
+      const label = resolveAgentProviderLabel(brand, modelId, groupId);
+      const isRouterTier =
+        String(modelId || "").toLowerCase().startsWith("tier/") ||
+        String(groupId || "").toLowerCase() === "nexusmind_router";
       return renderBrandIcon(React, {
-        model: modelId,
+        brand,
+        model: isRouterTier ? label : modelId,
         groupId,
+        groupLabel: label,
         size,
-        hostUI,
+        hostIcons,
+        title: label,
       });
     };
 
@@ -1198,20 +1296,26 @@ export function createNexusMindAgentsTabComponent(
       const isSaving = savingKey === agent.key;
       const agentIsFree = isFreeModel(agent.model);
       const selectedDraft = draftModelByAgent[agent.key] ?? agent.model;
-      const selectedGroup = resolveGroupForModel(selectedDraft);
+      const pickerHintGroup = resolveBrandHintGroup(selectedDraft, agent.model, agent.provider);
       const hasPendingChange = Boolean(selectedDraft && selectedDraft !== agent.model);
       const isVip = Boolean(vipPolicy && isVipAgent(agent.name, vipPolicy));
       const canUseTop1 = Boolean(
         bestModelInfo && !isVip && agent.model !== bestModelInfo.model
       );
       const modelMark = renderMark(agent.model, agent.provider, 16);
-      const pickerBrand = resolveAgentProviderBrand(selectedDraft, selectedGroup);
+      const pickerBrand = resolveAgentProviderBrand(selectedDraft, pickerHintGroup);
+      const pickerLabel = resolveAgentProviderLabel(pickerBrand, selectedDraft, pickerHintGroup);
+      const pickerIsRouterTier =
+        String(selectedDraft || "").toLowerCase().startsWith("tier/") ||
+        String(pickerHintGroup || "").toLowerCase() === "nexusmind_router";
       const pickerMark = renderBrandIcon(React, {
-        model: selectedDraft,
-        groupId: selectedGroup,
-        size: 14,
-        hostUI,
-        title: resolveAgentProviderLabel(pickerBrand, selectedDraft, selectedGroup),
+        brand: pickerBrand,
+        model: pickerIsRouterTier ? pickerLabel : selectedDraft,
+        groupId: pickerHintGroup,
+        groupLabel: pickerLabel,
+        size: 16,
+        hostIcons,
+        title: pickerLabel,
       });
       const spendLabel = formatAgentSpendPtBr(usage.cost30dUsd);
       const reqLabel = formatAgentRequestsPtBr(usage.requests30d);
@@ -1447,7 +1551,7 @@ export function createNexusMindAgentsTabComponent(
               kind: "test",
               "aria-label": `Atividade de ${agent.name}`,
               title: `Atividade — ver histórico de ${agent.name}`,
-              hostUI,
+              hostUI: safeHostUI,
               onClick: () => {
                 setActivityTarget({
                   agentKey: agent.key,
@@ -1472,7 +1576,7 @@ export function createNexusMindAgentsTabComponent(
                   ? "VIP ativo — protegido contra troca automática"
                   : "Proteger como agente VIP",
                 active: isVip,
-                hostUI,
+                hostUI: safeHostUI,
                 onClick: () => onToggleVipAgent(agent.name),
                 dataAttrs: {
                   "data-agent-action": "vip",
@@ -1486,7 +1590,7 @@ export function createNexusMindAgentsTabComponent(
                 title: `Failover — trocar modelo de ${agent.name} respeitando isolamento VIP`,
                 disabled: isSaving,
                 busy: isSaving,
-                hostUI,
+                hostUI: safeHostUI,
                 onClick: async () => {
                   setSavingKey(agent.key);
                   try {
@@ -1508,7 +1612,7 @@ export function createNexusMindAgentsTabComponent(
                 title: `Usar #1 (${bestModelInfo!.model})`,
                 disabled: isSaving,
                 busy: isSaving,
-                hostUI,
+                hostUI: safeHostUI,
                 onClick: () =>
                   handleSaveAgentModel(agent, bestModelInfo!.model, bestModelInfo!.group),
                 dataAttrs: {
@@ -1548,9 +1652,10 @@ export function createNexusMindAgentsTabComponent(
         count: prov.count,
         icon: renderBrandIcon(React, {
           brand: prov.brand,
-          model: prov.sampleModel,
+          model: prov.key === "router" ? prov.label : prov.sampleModel,
+          groupLabel: prov.label,
           size: 14,
-          hostUI,
+          hostIcons,
           title: prov.label,
         }),
         active: filterProvider === prov.key,
