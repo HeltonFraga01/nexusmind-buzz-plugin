@@ -127,10 +127,33 @@ export function createTrendMultiplesChartComponent(React: any) {
     const borderStrong = "var(--ov-border-strong, var(--nm-border-strong, var(--border-prominent)))";
     const surfaceInset = "var(--ov-surface-inset, var(--nm-surface-inset, var(--surface-inset, Canvas)))";
 
-    const activePoint =
+    const activeIdx =
       hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < points.length
-        ? points[hoveredIdx]
+        ? hoveredIdx
         : null;
+    const defaultPointIdx = points.length - 1;
+    const readoutIdx = activeIdx !== null ? activeIdx : defaultPointIdx;
+    const readoutPoint = points[readoutIdx];
+
+    const handlePointKeyDown = (idx: number) => (e: any) => {
+      const key = e?.key;
+      if (key === "ArrowLeft") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(Math.max(0, idx - 1));
+      } else if (key === "ArrowRight") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(Math.min(points.length - 1, idx + 1));
+      } else if (key === "Home") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(0);
+      } else if (key === "End") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(points.length - 1);
+      } else if (key === "Escape") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(null);
+      }
+    };
 
     const firstLabel = points[0]?.label || "";
     const midLabel = points.length >= 3 ? points[Math.floor(points.length / 2)]?.label || "" : "";
@@ -144,7 +167,7 @@ export function createTrendMultiplesChartComponent(React: any) {
         className: "nm-trend-multiples",
         "data-trend-multiples": "true",
         "data-series-count": String(seriesList.length),
-        "data-active-index": hoveredIdx !== null ? String(hoveredIdx) : "",
+        "data-active-index": activeIdx !== null ? String(activeIdx) : "",
         role: "group",
         "aria-label": props.ariaLabel || "Tendência em pequenos múltiplos sincronizados",
         style: {
@@ -157,79 +180,108 @@ export function createTrendMultiplesChartComponent(React: any) {
         onMouseLeave: () => setHoveredIdx(null),
         ...(props.wrapperAttr || {}),
       },
-      // Barra sincronizada de leitura do ponto focado/hover
-      activePoint &&
+      // Barra fixa de leitura: sempre visível com altura reservada (padrão = último ponto)
+      h(
+        "div",
+        {
+          className: "nm-trend-sync-readout",
+          "data-sync-readout": "true",
+          "data-readout-mode": activeIdx !== null ? "hover" : "default",
+          "data-readout-index": String(readoutIdx),
+          role: "status",
+          "aria-live": "polite",
+          style: {
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            minHeight: "38px",
+            boxSizing: "border-box",
+            padding: "8px 12px",
+            borderRadius: "10px",
+            background: surfaceInset,
+            border: `1px solid ${borderStrong}`,
+            fontSize: "12px",
+            lineHeight: "1.25",
+            fontVariantNumeric: "tabular-nums",
+          },
+        },
+        h(
+          "span",
+          {
+            "data-sync-readout-date": "true",
+            style: {
+              fontWeight: 600,
+              color: fgPrimary,
+              minWidth: "136px",
+              whiteSpace: "nowrap",
+              fontVariantNumeric: "tabular-nums",
+            },
+          },
+          readoutPoint.tooltipTitle ||
+            (readoutPoint.isPartialToday
+              ? `${readoutPoint.label} (hoje, parcial)`
+              : readoutPoint.label)
+        ),
         h(
           "div",
           {
-            className: "nm-trend-sync-readout",
-            "data-sync-readout": "true",
             style: {
               display: "flex",
               flexWrap: "wrap",
               alignItems: "center",
-              justifyContent: "space-between",
-              gap: "10px",
-              padding: "8px 12px",
-              borderRadius: "10px",
-              background: surfaceInset,
-              border: `1px solid ${borderStrong}`,
-              fontSize: "12px",
-              fontVariantNumeric: "tabular-nums",
+              gap: "14px",
             },
           },
-          h(
-            "span",
-            { style: { fontWeight: 600, color: fgPrimary } },
-            activePoint.tooltipTitle ||
-              (activePoint.isPartialToday
-                ? `${activePoint.label} (hoje, parcial)`
-                : activePoint.label)
-          ),
-          h(
-            "div",
-            {
-              style: {
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                gap: "14px",
+          seriesList.map((s) => {
+            const rawVal = Number(readoutPoint.values?.[s.id] ?? 0);
+            const valText =
+              readoutPoint.formattedValues?.[s.id] ?? s.formatValue(Number.isFinite(rawVal) ? rawVal : 0);
+            const accent = resolveSeriesAccent(s);
+            return h(
+              "span",
+              {
+                key: s.id,
+                "data-sync-metric": s.id,
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  color: fgPrimary,
+                  whiteSpace: "nowrap",
+                },
               },
-            },
-            seriesList.map((s) => {
-              const rawVal = Number(activePoint.values?.[s.id] ?? 0);
-              const valText =
-                activePoint.formattedValues?.[s.id] ?? s.formatValue(Number.isFinite(rawVal) ? rawVal : 0);
-              const accent = resolveSeriesAccent(s);
-              return h(
-                "span",
+              h("span", {
+                "aria-hidden": "true",
+                style: {
+                  width: "8px",
+                  height: "8px",
+                  borderRadius: "999px",
+                  background: accent,
+                  display: "inline-block",
+                  flexShrink: 0,
+                },
+              }),
+              h("span", { style: { color: mutedColor } }, s.label),
+              h(
+                "strong",
                 {
-                  key: s.id,
-                  "data-sync-metric": s.id,
+                  "data-sync-metric-value": s.id,
                   style: {
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    color: fgPrimary,
+                    display: "inline-block",
+                    minWidth: "60px",
+                    textAlign: "right",
+                    fontWeight: 600,
+                    fontVariantNumeric: "tabular-nums",
                   },
                 },
-                h("span", {
-                  "aria-hidden": "true",
-                  style: {
-                    width: "8px",
-                    height: "8px",
-                    borderRadius: "999px",
-                    background: accent,
-                    display: "inline-block",
-                    flexShrink: 0,
-                  },
-                }),
-                h("span", { style: { color: mutedColor } }, s.label),
-                h("strong", { style: { fontWeight: 600 } }, valText)
-              );
-            })
-          )
-        ),
+                valText
+              )
+            );
+          })
+        )
+      ),
       // Múltiplos empilhados (cada um com sua escala própria, total e variação)
       seriesList.map((s, sIdx) => {
         const accent = resolveSeriesAccent(s);
@@ -476,6 +528,7 @@ export function createTrendMultiplesChartComponent(React: any) {
                 style: { cursor: "crosshair" },
                 onMouseEnter: () => setHoveredIdx(idx),
                 onFocus: () => setHoveredIdx(idx),
+                onKeyDown: handlePointKeyDown(idx),
                 tabIndex: sIdx === 0 ? 0 : -1,
                 "aria-label": `${s.label} em ${c.pt.tooltipTitle || c.pt.label}: ${c.pt.formattedValues?.[s.id] ?? s.formatValue(c.value)}`,
               })

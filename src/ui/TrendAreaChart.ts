@@ -31,6 +31,9 @@ export interface TrendAreaChartProps {
   avgLabel?: string;
   ariaLabel?: string;
   emptyLabel?: string;
+  fixedReadout?: boolean;
+  readoutMetricId?: string;
+  readoutMetricLabel?: string;
   wrapperAttr?: Record<string, string>;
 }
 
@@ -128,8 +131,35 @@ export function createTrendAreaChartComponent(React: any) {
 
     const avgY = avgVal !== null ? padTop + innerH - (avgVal / maxVal) * innerH : null;
 
-    const activeCoord =
-      hoveredIdx !== null && coords[hoveredIdx] ? coords[hoveredIdx] : null;
+    const activeIdx =
+      hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < coords.length
+        ? hoveredIdx
+        : null;
+    const activeCoord = activeIdx !== null ? coords[activeIdx] : null;
+    const defaultPointIdx = coords.length - 1;
+    const readoutIdx = activeIdx !== null ? activeIdx : defaultPointIdx;
+    const readoutCoord = coords[readoutIdx];
+    const fgPrimary = "var(--ov-fg, var(--nm-fg, var(--text-primary)))";
+
+    const handlePointKeyDown = (idx: number) => (e: any) => {
+      const key = e?.key;
+      if (key === "ArrowLeft") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(Math.max(0, idx - 1));
+      } else if (key === "ArrowRight") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(Math.min(coords.length - 1, idx + 1));
+      } else if (key === "Home") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(0);
+      } else if (key === "End") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(coords.length - 1);
+      } else if (key === "Escape") {
+        if (typeof e?.preventDefault === "function") e.preventDefault();
+        setHoveredIdx(null);
+      }
+    };
 
     const firstLabel = clean[0]?.label || "";
     const midLabel = clean.length >= 3 ? clean[Math.floor(clean.length / 2)]?.label || "" : "";
@@ -141,11 +171,118 @@ export function createTrendAreaChartComponent(React: any) {
       "div",
       {
         className: "ov-chart-wrap",
-        style: { position: "relative", width: "100%", minWidth: 0 },
+        "data-active-index": activeIdx !== null ? String(activeIdx) : "",
+        style: {
+          position: "relative",
+          display: "flex",
+          flexDirection: "column",
+          gap: props.fixedReadout ? "10px" : "0px",
+          width: "100%",
+          minWidth: 0,
+        },
         onMouseLeave: () => setHoveredIdx(null),
         ...(props.wrapperAttr || {}),
       },
-      activeCoord &&
+      props.fixedReadout &&
+        readoutCoord &&
+        h(
+          "div",
+          {
+            className: "nm-trend-sync-readout",
+            "data-sync-readout": "true",
+            "data-readout-mode": activeIdx !== null ? "hover" : "default",
+            "data-readout-index": String(readoutIdx),
+            role: "status",
+            "aria-live": "polite",
+            style: {
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "10px",
+              minHeight: "38px",
+              boxSizing: "border-box",
+              padding: "8px 12px",
+              borderRadius: "10px",
+              background: surfaceInset,
+              border: `1px solid ${borderStrong}`,
+              fontSize: "12px",
+              lineHeight: "1.25",
+              fontVariantNumeric: "tabular-nums",
+            },
+          },
+          h(
+            "span",
+            {
+              "data-sync-readout-date": "true",
+              style: {
+                fontWeight: 600,
+                color: fgPrimary,
+                minWidth: "136px",
+                whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums",
+              },
+            },
+            readoutCoord.pt.tooltipTitle ||
+              (readoutCoord.pt.isPartialToday
+                ? `${readoutCoord.pt.label} (hoje, parcial)`
+                : readoutCoord.pt.label)
+          ),
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: "14px",
+              },
+            },
+            h(
+              "span",
+              {
+                "data-sync-metric": props.readoutMetricId || "value",
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  color: fgPrimary,
+                  whiteSpace: "nowrap",
+                },
+              },
+              h("span", {
+                "aria-hidden": "true",
+                style: {
+                  width: "8px",
+                  height: "8px",
+                  borderRadius: "999px",
+                  background: accent,
+                  display: "inline-block",
+                  flexShrink: 0,
+                },
+              }),
+              props.readoutMetricLabel
+                ? h("span", { style: { color: mutedColor } }, props.readoutMetricLabel)
+                : null,
+              h(
+                "strong",
+                {
+                  "data-sync-metric-value": props.readoutMetricId || "value",
+                  style: {
+                    display: "inline-block",
+                    minWidth: "60px",
+                    textAlign: "right",
+                    fontWeight: 600,
+                    fontVariantNumeric: "tabular-nums",
+                  },
+                },
+                readoutCoord.pt.tooltipValue || String(readoutCoord.pt.value)
+              )
+            )
+          )
+        ),
+      !props.fixedReadout &&
+        activeCoord &&
         h(
           "div",
           {
@@ -328,6 +465,7 @@ export function createTrendAreaChartComponent(React: any) {
         coords.map((c, idx) =>
           h("rect", {
             key: c.pt.id || `${c.pt.label}-${idx}`,
+            "data-area-hit-index": String(idx),
             x: Math.max(0, c.x - hitW / 2).toFixed(1),
             y: 0,
             width: Math.max(10, hitW).toFixed(1),
@@ -336,6 +474,7 @@ export function createTrendAreaChartComponent(React: any) {
             style: { cursor: "crosshair" },
             onMouseEnter: () => setHoveredIdx(idx),
             onFocus: () => setHoveredIdx(idx),
+            onKeyDown: handlePointKeyDown(idx),
             tabIndex: 0,
             "aria-label": c.pt.tooltipValue
               ? `${c.pt.tooltipTitle || c.pt.label}: ${c.pt.tooltipValue}`

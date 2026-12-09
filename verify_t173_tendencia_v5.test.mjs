@@ -348,16 +348,19 @@ function createMcpFixtureHost(options = {}) {
 test("T173: helpers de seleção múltipla, janela anterior e variação percentual funcionam corretamente", () => {
   assert.deepEqual(ALL_USAGE_TREND_METRICS, ["actual_cost", "requests", "total_tokens"]);
 
-  // Desmarcar Tokens -> ficam 2 métricas
-  const two = toggleUsageTrendMetric(ALL_USAGE_TREND_METRICS, "total_tokens");
+  // T209: clique simples seleciona exclusivamente a métrica clicada
+  assert.deepEqual(toggleUsageTrendMetric(ALL_USAGE_TREND_METRICS, "requests"), ["requests"]);
+
+  // ⌘/Ctrl+clique (multi: true) desmarca Tokens -> ficam 2 métricas
+  const two = toggleUsageTrendMetric(ALL_USAGE_TREND_METRICS, "total_tokens", { multi: true });
   assert.deepEqual(two, ["actual_cost", "requests"]);
 
-  // Desmarcar Requisições -> fica 1 métrica (Custo)
-  const one = toggleUsageTrendMetric(two, "requests");
+  // ⌘/Ctrl+clique desmarca Requisições -> fica 1 métrica (Custo)
+  const one = toggleUsageTrendMetric(two, "requests", { multi: true });
   assert.deepEqual(one, ["actual_cost"]);
 
   // Não permite desmarcar a última métrica restante
-  const stillOne = toggleUsageTrendMetric(one, "actual_cost");
+  const stillOne = toggleUsageTrendMetric(one, "actual_cost", { multi: true });
   assert.deepEqual(stillOne, ["actual_cost"]);
 
   // Clicar em "Todas" volta para as 3 métricas
@@ -477,9 +480,9 @@ test("T173: seleção individual alterna entre 3 múltiplos, 2 múltiplos e 1 Tr
     now: () => FIXED_NOW,
   });
 
-  // Desmarca Tokens -> 2 pequenos múltiplos
+  // ⌘+clique desmarca Tokens -> 2 pequenos múltiplos
   const tokensChip = findNodes(tree, (n) => n.props?.["data-metric-chip"] === "total_tokens")[0];
-  tokensChip.props.onClick();
+  tokensChip.props.onClick({ metaKey: true });
   tree = await renderAndFlush(UsageTab, { token: "mcp_at_test_173", storage, now: () => FIXED_NOW });
 
   assert.equal(findNodes(tree, (n) => Boolean(n.props?.["data-multiple-series"])).length, 2);
@@ -488,9 +491,9 @@ test("T173: seleção individual alterna entre 3 múltiplos, 2 múltiplos e 1 Tr
     "multiples"
   );
 
-  // Desmarca Requisições -> 1 métrica (Custo) em TrendAreaChart grande
+  // ⌘+clique desmarca Requisições -> 1 métrica (Custo) em TrendAreaChart grande
   const reqChip = findNodes(tree, (n) => n.props?.["data-metric-chip"] === "requests")[0];
-  reqChip.props.onClick();
+  reqChip.props.onClick({ metaKey: true });
   tree = await renderAndFlush(UsageTab, { token: "mcp_at_test_173", storage, now: () => FIXED_NOW });
 
   assert.equal(findNodes(tree, (n) => Boolean(n.props?.["data-multiple-series"])).length, 0);
@@ -720,8 +723,8 @@ test("T173b: degradê translúcido (22% -> 0), chips sem marcar todos em Todas, 
   assert.equal(chipReq.props["data-active"], "false");
   assert.equal(chipTok.props["data-active"], "false");
 
-  // Ao desmarcar Tokens -> "Todas" fica inativo e somente Custo + Requisições ficam ativos
-  chipTok.props.onClick();
+  // Ao desmarcar Tokens com ⌘+clique -> "Todas" fica inativo e somente Custo + Requisições ficam ativos
+  chipTok.props.onClick({ metaKey: true });
   tree = await renderAndFlush(UsageTab, { token: "mcp_at_test_173b", storage, now: () => FIXED_NOW });
   assert.equal(findNodes(tree, (n) => n.props?.["data-metric-chip"] === "all")[0].props["data-active"], "false");
   assert.equal(findNodes(tree, (n) => n.props?.["data-metric-chip"] === "actual_cost")[0].props["data-active"], "true");

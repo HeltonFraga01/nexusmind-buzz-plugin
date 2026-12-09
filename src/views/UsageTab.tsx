@@ -334,10 +334,15 @@ export interface UsageBelowFoldResult {
 
 export function toggleUsageTrendMetric(
   current: readonly UsageTrendMetric[],
-  clicked: "all" | UsageTrendMetric
+  clicked: "all" | UsageTrendMetric,
+  options?: { multi?: boolean }
 ): UsageTrendMetric[] {
   if (clicked === "all") {
     return [...ALL_USAGE_TREND_METRICS];
+  }
+  if (!options?.multi) {
+    // T209: clique simples mostra apenas a métrica clicada
+    return [clicked];
   }
   const active = new Set<UsageTrendMetric>(current.length > 0 ? current : ALL_USAGE_TREND_METRICS);
   if (active.has(clicked)) {
@@ -1929,8 +1934,13 @@ export function createUsageTabComponent(ctx: any) {
                   "data-metric-chip": m.id,
                   "data-active": chipActive ? "true" : "false",
                   "aria-pressed": chipActive,
-                  onClick: () =>
-                    setSelectedMetrics((curr: UsageTrendMetric[]) => toggleUsageTrendMetric(curr, m.id)),
+                  title: `Mostrar só ${m.label} (⌘ ou Ctrl+clique para combinar)`,
+                  onClick: (e?: any) =>
+                    setSelectedMetrics((curr: UsageTrendMetric[]) =>
+                      toggleUsageTrendMetric(curr, m.id, {
+                        multi: Boolean(e?.metaKey || e?.ctrlKey),
+                      })
+                    ),
                 },
                 m.label
               );
@@ -1990,6 +2000,9 @@ export function createUsageTabComponent(ctx: any) {
                   mutedColor: "var(--nm-muted, var(--text-tertiary))",
                   borderStrongColor: "var(--nm-border-strong, var(--border-prominent))",
                   surfaceInsetColor: "var(--nm-surface-inset, var(--surface-inset, Canvas))",
+                  fixedReadout: true,
+                  readoutMetricId: singleMetric,
+                  readoutMetricLabel: multipleSeriesAll[singleMetric].label,
                   ariaLabel: `Gráfico de tendência de ${multipleSeriesAll[singleMetric].label}`,
                 })
               : React.createElement(SharedTrendMultiplesChart, {
