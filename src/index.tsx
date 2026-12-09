@@ -70,6 +70,7 @@ import {
   extractTrendPoints,
   extractModelStats,
   fetchUsageTabBundle,
+  fetchUsageTabBundleViaMcp,
 } from "./views/UsageTab";
 import {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
@@ -187,6 +188,24 @@ import {
   type UserProfileDto,
   type UserDashboardStatsDto,
 } from "./services/nexusmind-api";
+import {
+  NEXUSMIND_MCP_API_URL,
+  MCP_SESSION_EXPIRED_MESSAGE,
+  MCP_EMPTY_HEALTH_MESSAGE,
+  normalizeMcpErrorMessage,
+  isMcpUnauthorizedError,
+  shouldUseMcp,
+  parseMcpToolResponse,
+  enumerateDateRange,
+  getTodayDateKey,
+  runWithConcurrencyLimit,
+  aggregateUsageLogsByModel,
+  aggregateUsageLogsByGroup,
+  aggregateUsageLogsByApiKey,
+  formatTruncationNotice,
+  createNexusMindMcpClient,
+  loadLocalGroupHealth,
+} from "./services/nexusmind-mcp";
 
 import {
   type AgentUsageSummary,
@@ -299,6 +318,22 @@ export {
   formatResourceStatusLabel,
   createInitialResourceState,
   createNexusMindApiClient,
+  NEXUSMIND_MCP_API_URL,
+  MCP_SESSION_EXPIRED_MESSAGE,
+  MCP_EMPTY_HEALTH_MESSAGE,
+  normalizeMcpErrorMessage,
+  isMcpUnauthorizedError,
+  shouldUseMcp,
+  parseMcpToolResponse,
+  enumerateDateRange,
+  getTodayDateKey,
+  runWithConcurrencyLimit,
+  aggregateUsageLogsByModel,
+  aggregateUsageLogsByGroup,
+  aggregateUsageLogsByApiKey,
+  formatTruncationNotice,
+  createNexusMindMcpClient,
+  loadLocalGroupHealth,
   SESSION_ID_PREFIX,
   UNATTRIBUTED_AGENT,
   extractAgentFromSessionId,
@@ -362,6 +397,7 @@ export {
   extractTrendPoints,
   extractModelStats,
   fetchUsageTabBundle,
+  fetchUsageTabBundleViaMcp,
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_RANGES,
@@ -1520,6 +1556,22 @@ export function apply(ctx: Context) {
       const localKeys = await readAllLocalGroupKeys(ctx).catch(() => ({} as Record<string, string>));
 
       const runFetch = async (tok: string) => {
+        if (shouldUseMcp(tok)) {
+          const mcp = createNexusMindMcpClient(ctx as any, {
+            getToken: () => tok,
+            userAgent: "BuzzDesktop/2.3",
+          });
+          const [profRes, dashRes, groupsRes] = await Promise.all([
+            mcp.getProfile(),
+            mcp.getDashboard(),
+            loadAccountGroups(ctx as any, {
+              getToken: () => tok,
+              localKeys,
+              preferMcp: true,
+            }),
+          ]);
+          return { profRes, dashRes, groupsRes };
+        }
         const client = createNexusMindApiClient(ctx as any, {
           getToken: () => tok,
           userAgent: "BuzzDesktop/2.3",
@@ -3202,12 +3254,17 @@ print("SYNC_SUCCESS", json.dumps(res))
 
     const queryQuota = async (tok: string) => {
       const t0 = performance.now();
-      const client = createNexusMindApiClient(ctx as any, {
-        getToken: () => tok,
-        storage: null,
-        userAgent: "BuzzDesktop/NexusMindPlugin",
-      });
-      const res = await client.getUserProfile();
+      const res = shouldUseMcp(tok)
+        ? await createNexusMindMcpClient(ctx as any, {
+            getToken: () => tok,
+            storage: null,
+            userAgent: "BuzzDesktop/NexusMindPlugin",
+          }).getProfile()
+        : await createNexusMindApiClient(ctx as any, {
+            getToken: () => tok,
+            storage: null,
+            userAgent: "BuzzDesktop/NexusMindPlugin",
+          }).getUserProfile();
       const latencyMs = Math.round(performance.now() - t0);
 
       if (res.status === "live" && res.data) {

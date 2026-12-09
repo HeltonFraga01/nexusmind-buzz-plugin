@@ -25,6 +25,14 @@ import {
   type UserModelStatDto,
 } from "../services/nexusmind-api";
 import {
+  MCP_SESSION_EXPIRED_MESSAGE,
+  createNexusMindMcpClient,
+  getTodayDateKey,
+  isMcpUnauthorizedError,
+  shouldUseMcp,
+  type NexusMindMcpClient,
+} from "../services/nexusmind-mcp";
+import {
   SESSION_ID_PREFIX,
   UNATTRIBUTED_AGENT,
   aggregateUsageByAgent,
@@ -261,6 +269,7 @@ export interface UsageTabBundle {
   apiKeysUsage: ResourceState<BatchApiKeysUsageResponseDto>;
   errors: ResourceState<PaginatedDto<UsageErrorLogDto>>;
   logs: ResourceState<PaginatedDto<UsageLogDto>>;
+  logsNotice?: string | null;
 }
 
 // ── Helpers puros de data, agregação e formatação honesta ────────────────────
@@ -403,6 +412,9 @@ export function formatUsagePeriodLabelPtBr(startDate: string, endDate: string): 
 
 export function formatUsageErrorTag(state: ResourceState<unknown> | null | undefined): string | null {
   if (!state || state.status !== "error") return null;
+  if (isMcpUnauthorizedError(state.error?.http_status, state.error?.message)) {
+    return MCP_SESSION_EXPIRED_MESSAGE;
+  }
   if (state.error?.http_status) {
     return `erro: ${state.error.http_status}`;
   }
@@ -645,6 +657,163 @@ export async function fetchUsageTabBundle(
     apiKeysUsage,
     errors,
     logs,
+    logsNotice: null,
+  };
+}
+
+/**
+ * T166: Coleta completa da aba "Uso" exclusivamente via MCP JSON-RPC 2.0
+ * (POST /api/v1/mcp), sem nenhuma chamada REST com token MCP.
+ */
+export async function fetchUsageTabBundleViaMcp(
+  ctx: any,
+  period: UsagePeriod,
+  options?: {
+    granularity?: UsageGranularity;
+    now?: Date;
+    timezone?: string;
+    getToken?: () => string | null | Promise<string | null>;
+    mcpClient?: NexusMindMcpClient;
+    maxLogPages?: number;
+    maxConcurrency?: number;
+  }
+): Promise<UsageTabBundle> {
+  const now = options?.now || new Date();
+  const range = resolveUsagePeriodRange(period, now, options?.timezone);
+  const granularity: UsageGranularity = options?.granularity || range.granularity;
+  const mcp =
+    options?.mcpClient ||
+    createNexusMindMcpClient(ctx, {
+      getToken: options?.getToken || (() => null),
+      now: () => now.getTime(),
+    });
+
+  const filterParams = {
+    start_date: range.start_date,
+    end_date: range.end_date,
+    timezone: range.timezone,
+  };
+
+  const todayKey = getTodayDateKey(now.getTime());
+
+  const [stats, curve, logsAgg, apiKeys] = await Promise.all([
+    mcp.getUsageStats(filterParams),
+    mcp.fetchDailyUsageCurve({
+      start_date: range.start_date,
+      end_date: range.end_date,
+      timezone: range.timezone,
+      concurrency: options?.maxConcurrency ?? 6,
+      todayDateKey: todayKey,
+    }),
+    mcp.fetchPaginatedUsageLogs({
+      ...filterParams,
+      pageSize: 100,
+      maxPages: options?.maxLogPages ?? 5,
+    }),
+    mcp.listApiKeys({ page: 1, page_size: 100 }),
+  ]);
+
+  const trendPoints: TrendDataPointDto[] = curve.data?.trend || [];
+  const modelStats: UserModelStatDto[] = logsAgg.data?.byModel || [];
+  const snapshotStatus: ResourceState<DashboardSnapshotV2Dto>["status"] =
+    curve.status === "error" && logsAgg.status === "error"
+      ? "error"
+      : curve.status === "stale" || logsAgg.status === "stale"
+        ? "stale"
+        : trendPoints.length > 0 || modelStats.length > 0
+          ? "live"
+          : "empty";
+
+  const snapshot: ResourceState<DashboardSnapshotV2Dto> = {
+    status: snapshotStatus,
+    data:
+      snapshotStatus === "error"
+        ? null
+        : {
+            generated_at: curve.fetched_at || logsAgg.fetched_at || now.toISOString(),
+            start_date: range.start_date,
+            end_date: range.end_date,
+            granularity,
+            trend: trendPoints,
+            models: modelStats,
+          },
+    fetched_at: curve.fetched_at || logsAgg.fetched_at || stats.fetched_at,
+    source: curve.source !== "none" ? curve.source : logsAgg.source,
+    route: "mcp:user_get_usage_stats+user_list_usage",
+    error: snapshotStatus === "error" ? curve.error || logsAgg.error : undefined,
+  };
+
+  const apiKeysUsageStats: Record<string, BatchApiKeyUsageStatsDto> = {};
+  const byApiKey = logsAgg.data?.byApiKey || {};
+  for (const [keyId, entry] of Object.entries(byApiKey)) {
+    apiKeysUsageStats[keyId] = {
+      api_key_id: Number(keyId),
+      today_actual_cost: entry.actual_cost,
+      total_actual_cost: entry.actual_cost,
+    };
+  }
+
+  const apiKeysUsage: ResourceState<BatchApiKeysUsageResponseDto> = {
+    status:
+      apiKeys.status === "error"
+        ? "error"
+        : Object.keys(apiKeysUsageStats).length > 0
+          ? logsAgg.status === "stale"
+            ? "stale"
+            : "live"
+          : "empty",
+    data: apiKeys.status === "error" ? null : { stats: apiKeysUsageStats },
+    fetched_at: logsAgg.fetched_at || apiKeys.fetched_at,
+    source: logsAgg.source,
+    route: "mcp:user_list_usage",
+    error: apiKeys.status === "error" ? apiKeys.error : undefined,
+  };
+
+  const errors: ResourceState<PaginatedDto<UsageErrorLogDto>> = {
+    status: "empty",
+    data: { items: [], total: 0, page: 1, page_size: 100, pages: 0 },
+    fetched_at: stats.fetched_at,
+    source: stats.source,
+    route: "mcp:unavailable",
+  };
+
+  const logsState: ResourceState<PaginatedDto<UsageLogDto>> =
+    logsAgg.status === "error"
+      ? {
+          status: "error",
+          data: null,
+          fetched_at: logsAgg.fetched_at,
+          source: logsAgg.source,
+          route: logsAgg.route,
+          error: logsAgg.error,
+        }
+      : {
+          status: logsAgg.status,
+          data: {
+            items: ((logsAgg.data?.items || []) as unknown) as UsageLogDto[],
+            total: logsAgg.data?.total || 0,
+            page: 1,
+            page_size: logsAgg.data?.pageSize || 100,
+            pages: logsAgg.data?.pagesFetched || 1,
+          },
+          fetched_at: logsAgg.fetched_at,
+          source: logsAgg.source,
+          route: logsAgg.route,
+          error: logsAgg.error,
+        };
+
+  return {
+    period,
+    granularity,
+    range,
+    stats,
+    snapshot,
+    trendFallback: null,
+    apiKeys,
+    apiKeysUsage,
+    errors,
+    logs: logsState,
+    logsNotice: logsAgg.data?.notice ?? null,
   };
 }
 
@@ -663,7 +832,7 @@ export function createUsageTabComponent(ctx: any) {
   const SharedTrendAreaChart = createTrendAreaChartComponent(React);
 
   return function UsageTab(props: UsageTabProps) {
-    const { token, loadToken, hostUI = null, apiClient, onNotify } = props;
+    const { token, loadToken, hostUI = null, apiClient } = props;
 
     const [period, setPeriod] = React.useState("7d" as UsagePeriod);
     const [granularityOverride, setGranularityOverride] = React.useState(null as UsageGranularity | null);
@@ -674,16 +843,18 @@ export function createUsageTabComponent(ctx: any) {
     const effectiveGranularity: UsageGranularity =
       granularityOverride || (period === "today" ? "hour" : "day");
 
+    const resolveToken = React.useCallback(async (): Promise<string | null> => {
+      if (token && token.trim()) return token.trim();
+      if (loadToken) return loadToken();
+      return null;
+    }, [token, loadToken]);
+
     const clientRef = React.useRef(null as NexusMindApiClient | null);
     if (!clientRef.current) {
       clientRef.current =
         apiClient ||
         createNexusMindApiClient(ctx, {
-          getToken: async () => {
-            if (token && token.trim()) return token.trim();
-            if (loadToken) return loadToken();
-            return null;
-          },
+          getToken: resolveToken,
         });
     } else if (apiClient && clientRef.current !== apiClient) {
       clientRef.current = apiClient;
@@ -691,22 +862,29 @@ export function createUsageTabComponent(ctx: any) {
 
     const loadBundle = React.useCallback(
       async (targetPeriod: UsagePeriod, targetGranularity: UsageGranularity) => {
-        if (!clientRef.current) return;
         setLoading(true);
         try {
+          if (!apiClient) {
+            const tok = await resolveToken();
+            if (shouldUseMcp(tok)) {
+              const next = await fetchUsageTabBundleViaMcp(ctx, targetPeriod, {
+                granularity: targetGranularity,
+                getToken: () => tok,
+              });
+              setBundle(next);
+              return;
+            }
+          }
+          if (!clientRef.current) return;
           const next = await fetchUsageTabBundle(clientRef.current, targetPeriod, {
             granularity: targetGranularity,
           });
           setBundle(next);
-          if (next.stats.status === "error" && onNotify) {
-            const errTag = formatUsageErrorTag(next.stats);
-            if (errTag) onNotify(`Uso: ${errTag}`);
-          }
         } finally {
           setLoading(false);
         }
       },
-      [onNotify]
+      [apiClient, resolveToken]
     );
 
     React.useEffect(() => {
@@ -1031,7 +1209,14 @@ export function createUsageTabComponent(ctx: any) {
       React.createElement(
         "div",
         { className: "ut-section-head" },
-        React.createElement("h4", { className: "ut-section-title" }, "Ranking de modelos"),
+        React.createElement(
+          "div",
+          { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+          React.createElement("h4", { className: "ut-section-title" }, "Ranking de modelos"),
+          bundle?.logsNotice
+            ? React.createElement("span", { className: "nm-pill" }, bundle.logsNotice)
+            : null
+        ),
         renderUsageMeta(React, {
           source: "snapshot-v2",
           updatedAt: snapshotState?.fetched_at || null,
@@ -1314,6 +1499,9 @@ export function createUsageTabComponent(ctx: any) {
           { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
           React.createElement("h4", { className: "ut-section-title" }, "Por agente"),
           React.createElement("span", { className: "nm-pill nm-mono" }, `${SESSION_ID_PREFIX}<slug>`),
+          bundle?.logsNotice
+            ? React.createElement("span", { className: "nm-pill" }, bundle.logsNotice)
+            : null,
           logsErrorTag
             ? React.createElement("span", { className: "nm-pill", "data-tone": "danger" }, logsErrorTag)
             : null

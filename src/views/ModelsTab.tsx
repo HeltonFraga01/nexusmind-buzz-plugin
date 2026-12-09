@@ -14,7 +14,9 @@
 
 import type { AccountGroup } from "../services/account-groups";
 import { fetchChannelMonitorModels } from "../services/channel-monitor";
+import { getRouterMetrics } from "../services/local-router";
 import { createNexusMindApiClient } from "../services/nexusmind-api";
+import { createNexusMindMcpClient, shouldUseMcp } from "../services/nexusmind-mcp";
 import { wrapHostContextForChannelMonitor } from "../services/overview-data";
 import type { QualityProbeResult } from "../services/quality-bench";
 import type { QuarantineEntry } from "../services/agentic-failover";
@@ -989,6 +991,53 @@ export function createModelsTabComponent(ctx: any) {
         if (!tok || cancelled) return;
 
         const { start_date, end_date } = getLast30DaysRange();
+
+        if (shouldUseMcp(tok)) {
+          const mcpClient = createNexusMindMcpClient(ctx, { getToken: () => tok });
+          const [logsAgg, routerMetrics] = await Promise.all([
+            mcpClient
+              .fetchPaginatedUsageLogs({ start_date, end_date, pageSize: 100, maxPages: 5 })
+              .catch(() => null),
+            getRouterMetrics(ctx).catch(() => null),
+          ]);
+          if (cancelled) return;
+
+          if (logsAgg?.data && Array.isArray(logsAgg.data.byModel)) {
+            const nextSpend: Record<string, number> = {};
+            for (const entry of logsAgg.data.byModel) {
+              if (!entry?.model) continue;
+              const val = typeof entry.actual_cost === "number" ? entry.actual_cost : entry.cost;
+              if (typeof val === "number" && Number.isFinite(val)) {
+                nextSpend[entry.model] = val;
+              }
+            }
+            setSpendByModel(nextSpend);
+            if (logsAgg.data.notice) {
+              setTelemetryNote(`Gasto de 30 dias (${logsAgg.data.notice})`);
+            } else if (logsAgg.status === "stale") {
+              setTelemetryNote("Gasto de 30 dias em cache local");
+            }
+          }
+
+          const routerByModel = (routerMetrics as any)?.by_model;
+          if (routerByModel && typeof routerByModel === "object") {
+            const nextMon: Record<string, ModelMonitorMetric> = {};
+            for (const [mid, m] of Object.entries(routerByModel as Record<string, any>)) {
+              const p50 = typeof m?.p50_latency_ms === "number" ? m.p50_latency_ms : null;
+              const total = typeof m?.total === "number" ? m.total : 0;
+              const ok = typeof m?.ok === "number" ? m.ok : total;
+              const errRate = total > 0 ? Math.max(0, (total - ok) / total) : null;
+              nextMon[mid] = {
+                p50Ms: p50,
+                health: errRate !== null && errRate >= 0.05 ? "degraded" : "healthy",
+                errorRate: errRate,
+              };
+            }
+            setMonitorByModel(nextMon);
+          }
+          return;
+        }
+
         const apiClient = createNexusMindApiClient(ctx, { getToken: () => tok });
         const wrappedCtx = wrapHostContextForChannelMonitor(ctx);
 

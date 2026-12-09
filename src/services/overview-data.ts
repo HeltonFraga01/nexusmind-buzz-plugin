@@ -55,6 +55,14 @@ import {
   aggregateUsageByAgent,
   type UsageByAgentReport,
 } from "./usage-by-agent";
+import {
+  createNexusMindMcpClient,
+  loadLocalGroupHealth,
+  shouldUseMcp,
+  isMcpUnauthorizedError,
+  MCP_SESSION_EXPIRED_MESSAGE,
+  type LocalGroupHealthSample,
+} from "./nexusmind-mcp";
 
 export type OverviewChartMetric = "cost" | "tokens" | "requests";
 export type OverviewChartRange = 7 | 30;
@@ -134,6 +142,7 @@ export interface OverviewMoneyDistribution {
   models: OverviewMoneyItem[];
   totalGroupCostUsd: number;
   totalModelCostUsd: number;
+  sampleNotice?: string | null;
 }
 
 export interface OverviewGroupHealthRow {
@@ -150,6 +159,7 @@ export interface OverviewGroupHealthRow {
 export interface OverviewAgentData {
   report: UsageByAgentReport;
   hasAttributedAgents: boolean;
+  sampleNotice?: string | null;
 }
 
 export interface OverviewSnapshot {
@@ -170,6 +180,9 @@ export interface OverviewSnapshot {
 export interface LoadOverviewDataOptions {
   token: string;
   baseUrl?: string;
+  mcpUrl?: string;
+  preferMcp?: boolean;
+  usageMaxPages?: number;
   storage?: NexusMindApiClientOptions["storage"];
   nowMs?: number;
   client?: NexusMindApiClient;
@@ -307,13 +320,16 @@ export function formatBlockErrorMessage(
   error?: ResourceError | { http_status?: number | null; message?: string } | null
 ): string {
   const status = error?.http_status ?? null;
-  if (status === 401 || status === 403) {
-    return `Não foi possível carregar ${blockName}: HTTP ${status}. Reconecte a conta.`;
+  const msg = String(error?.message || "").trim();
+  if (isMcpUnauthorizedError(status, msg) || msg === MCP_SESSION_EXPIRED_MESSAGE) {
+    return MCP_SESSION_EXPIRED_MESSAGE;
+  }
+  if (status === 403) {
+    return `Não foi possível carregar ${blockName}: sem permissão (HTTP 403).`;
   }
   if (typeof status === "number" && status > 0) {
     return `Não foi possível carregar ${blockName}: HTTP ${status}.`;
   }
-  const msg = String(error?.message || "").trim();
   if (msg) {
     return `Não foi possível carregar ${blockName}: ${msg}.`;
   }
@@ -877,6 +893,265 @@ function mapState<A, B>(
   };
 }
 
+function mapLocalHealthSamplesToRows(samples: readonly LocalGroupHealthSample[]): OverviewGroupHealthRow[] {
+  return samples.map((s) => {
+    const avail = s.availabilityPct;
+    const tone: OverviewHealthTone = avail === null ? "ok" : avail < 95 ? "err" : avail < 99 ? "warn" : "ok";
+    const errRatePct = avail !== null ? Math.max(0, Math.round((100 - avail) * 10) / 10) : null;
+    return {
+      id: s.id,
+      name: s.label,
+      tone,
+      statusLabel: toneToLabelPt(tone),
+      availabilityPct: avail,
+      ttftP50Ms: s.p50Ms,
+      errorRatePct: errRatePct,
+      cause: tone !== "ok" && errRatePct !== null ? `Taxa de erro local de ${formatPercentPtBr(errRatePct, 1)}` : null,
+    };
+  });
+}
+
+async function loadOverviewDataViaMcp(
+  ctx: any,
+  opts: LoadOverviewDataOptions,
+  nowMs: number,
+  todayDateKey: string,
+  startDate30d: string,
+  token: string
+): Promise<OverviewSnapshot> {
+  const mcp = createNexusMindMcpClient(ctx, {
+    mcpUrl: opts.mcpUrl,
+    getToken: () => token,
+    storage: opts.storage,
+    now: () => nowMs,
+    userAgent: "BuzzDesktop/3.0",
+  });
+
+  // Todas as leituras em paralelo via MCP + telemetria local (ZERO chamadas REST)
+  const [profileRes, dashboardRes, curveRes, groupsRes, keysRes, logsRes, localHealthRes] = await Promise.all([
+    mcp.getProfile().catch((e) => toBlockError<UserProfileDto>("mcp:user_get_profile", e)),
+    mcp.getDashboard().catch((e) => toBlockError<UserDashboardStatsDto>("mcp:user_get_dashboard", e)),
+    mcp
+      .fetchDailyUsageCurve({
+        start_date: startDate30d,
+        end_date: todayDateKey,
+        todayDateKey,
+      })
+      .catch((e) => toBlockError<any>("mcp:user_get_usage_stats", e)),
+    mcp.listGroups().catch((e) => toBlockError<any[]>("mcp:user_list_groups", e)),
+    mcp.listApiKeys({ page: 1, page_size: 100 }).catch((e) => toBlockError<any>("mcp:user_list_api_keys", e)),
+    mcp
+      .fetchPaginatedUsageLogs({
+        start_date: startDate30d,
+        end_date: todayDateKey,
+        maxPages: opts.usageMaxPages ?? 5,
+        pageSize: 100,
+      })
+      .catch((e) => toBlockError<any>("mcp:user_list_usage", e)),
+    loadLocalGroupHealth(ctx, { now: () => nowMs }).catch((e) =>
+      toBlockError<LocalGroupHealthSample[]>("local:router-telemetry", e)
+    ),
+  ]);
+
+  // 1. Saldo
+  const profBalance = toFiniteNumber(profileRes.data?.balance);
+  const balanceBlock: OverviewBlockState<OverviewBalanceData> =
+    profBalance !== null && profileRes.data
+      ? mapState(profileRes as ResourceState<UserProfileDto>, (u) => ({
+          balanceUsd: profBalance,
+          username: u.username ?? null,
+          email: u.email ?? null,
+          activeApiKeys: toFiniteNumber(dashboardRes.data?.active_api_keys ?? u.active_api_keys),
+        }))
+      : profileRes.status === "error"
+      ? {
+          status: "error",
+          data: null,
+          fetched_at: profileRes.fetched_at,
+          source: profileRes.source,
+          route: profileRes.route,
+          error: profileRes.error,
+        }
+      : {
+          status: "empty",
+          data: { balanceUsd: null, username: null, email: null, activeApiKeys: null },
+          fetched_at: profileRes.fetched_at,
+          source: profileRes.source,
+          route: "mcp:user_get_profile",
+        };
+
+  // 2. Curva & Autonomia
+  const normalizedTrend = normalizeTrendPoints(curveRes.data?.trend, todayDateKey);
+  const average7d = computeAverageDailySpend(normalizedTrend, todayDateKey, 7);
+  const runway = computeBalanceRunway(balanceBlock.data?.balanceUsd ?? null, average7d.avgDailyCost, nowMs);
+
+  const trendBlock: OverviewBlockState<{
+    points: OverviewTrendPoint[];
+    average7d: OverviewAverageStats;
+    runway: OverviewRunway;
+  }> =
+    curveRes.status === "error" && normalizedTrend.length === 0
+      ? {
+          status: "error",
+          data: null,
+          fetched_at: curveRes.fetched_at,
+          source: curveRes.source,
+          route: curveRes.route,
+          error: curveRes.error,
+        }
+      : {
+          status: normalizedTrend.length === 0 && curveRes.status === "live" ? "empty" : curveRes.status,
+          data: { points: normalizedTrend, average7d, runway },
+          fetched_at: curveRes.fetched_at,
+          source: curveRes.source,
+          route: curveRes.route,
+          error: curveRes.error,
+        };
+
+  // 3. Hoje
+  const todayPoint = normalizedTrend.find((p) => p.isPartialToday) ?? null;
+  const todayBlock: OverviewBlockState<OverviewTodaySummary> =
+    dashboardRes.status === "error" && !todayPoint
+      ? {
+          status: "error",
+          data: null,
+          fetched_at: dashboardRes.fetched_at,
+          source: dashboardRes.source,
+          route: dashboardRes.route,
+          error: dashboardRes.error,
+        }
+      : (() => {
+          const s = dashboardRes.data;
+          const costUsd =
+            toFiniteNumber(s?.today_actual_cost) ??
+            toFiniteNumber(s?.today_cost) ??
+            (todayPoint ? todayPoint.cost : null);
+          const tokens = toFiniteNumber(s?.today_tokens) ?? (todayPoint ? todayPoint.tokens : null);
+          const requests = toFiniteNumber(s?.today_requests) ?? (todayPoint ? todayPoint.requests : null);
+          const ttftMs = toFiniteNumber(s?.average_duration_ms);
+          return {
+            status: dashboardRes.status === "error" ? "stale" : dashboardRes.status,
+            data: {
+              costUsd,
+              tokens,
+              requests,
+              ttftMs,
+              costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true, nowMs),
+              tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true, nowMs),
+              requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true, nowMs),
+            },
+            fetched_at: dashboardRes.fetched_at ?? trendBlock.fetched_at,
+            source: dashboardRes.source,
+            route: dashboardRes.route,
+            error: dashboardRes.error,
+          };
+        })();
+
+  // 4. Para onde vai o dinheiro (agregado dos logs paginados + grupos da conta)
+  const groupNameById: Record<number, string> = {};
+  const availableChannels: AvailableChannelDto[] = [];
+  for (const g of Array.isArray(groupsRes.data) ? groupsRes.data : []) {
+    if (g && typeof g.id === "number" && g.name) groupNameById[g.id] = String(g.name);
+    if (g && (g.name || g.platform)) {
+      availableChannels.push({
+        name: String(g.name || g.platform),
+        description: String(g.description || ""),
+        platforms: [],
+      });
+    }
+  }
+  const apiKeysList: ApiKeyDto[] = Array.isArray(keysRes.data?.items) ? keysRes.data.items : [];
+  const logsData = logsRes.data;
+  const snapshotGroups: UserGroupStatDto[] = (logsData?.byGroup || []).map((g: any) => ({
+    group_id: g.group_id ?? 0,
+    group_name: (g.group_id && groupNameById[g.group_id]) || g.group_name,
+    requests: g.requests,
+    total_tokens: g.total_tokens,
+    cost: g.cost,
+    actual_cost: g.actual_cost,
+  }));
+  const snapshotModels: UserModelStatDto[] = logsData?.byModel || [];
+
+  const moneyDistribution: OverviewMoneyDistribution = {
+    ...aggregateMoneyDistribution({
+      snapshotGroups,
+      snapshotModels,
+      apiKeys: apiKeysList,
+      availableChannels,
+    }),
+    sampleNotice: logsData?.notice ?? null,
+  };
+  const moneyHasData = moneyDistribution.groups.length > 0 || moneyDistribution.models.length > 0;
+  const moneyBlock: OverviewBlockState<OverviewMoneyDistribution> =
+    logsRes.status === "error" && !moneyHasData
+      ? {
+          status: "error",
+          data: null,
+          fetched_at: logsRes.fetched_at,
+          source: logsRes.source,
+          route: logsRes.route,
+          error: logsRes.error,
+        }
+      : {
+          status: !moneyHasData ? "empty" : logsRes.status === "error" ? "stale" : logsRes.status,
+          data: moneyDistribution,
+          fetched_at: logsRes.fetched_at ?? groupsRes.fetched_at,
+          source: logsRes.source !== "none" ? logsRes.source : groupsRes.source,
+          route: "mcp:user_list_usage",
+          error: logsRes.error,
+        };
+
+  // 5. Saúde dos grupos (telemetria local do roteador + benchmark; nunca 401)
+  const localSamples = Array.isArray(localHealthRes.data) ? localHealthRes.data : [];
+  const healthRows = mapLocalHealthSamplesToRows(localSamples);
+  const healthBlock: OverviewBlockState<OverviewGroupHealthRow[]> = {
+    status: healthRows.length > 0 ? "live" : "empty",
+    data: healthRows,
+    fetched_at: localHealthRes.fetched_at,
+    source: healthRows.length > 0 ? "mcp" : "none",
+    route: "local:router-telemetry",
+  };
+
+  // 6. Gasto por agente (via session_id buzz-agent:<slug>)
+  let agentsBlock: OverviewBlockState<OverviewAgentData>;
+  if (logsRes.status === "error" && !logsData) {
+    agentsBlock = {
+      status: "error",
+      data: null,
+      fetched_at: logsRes.fetched_at,
+      source: logsRes.source,
+      route: logsRes.route,
+      error: logsRes.error,
+    };
+  } else {
+    const report = logsData?.byAgent ?? aggregateUsageByAgent([]);
+    const hasAttributedAgents = report.totals.attributed_requests > 0;
+    agentsBlock = {
+      status: hasAttributedAgents ? (logsRes.status === "stale" ? "stale" : "live") : "empty",
+      data: {
+        report,
+        hasAttributedAgents,
+        sampleNotice: logsData?.notice ?? null,
+      },
+      fetched_at: logsRes.fetched_at,
+      source: logsRes.source,
+      route: "mcp:user_list_usage",
+      error: logsRes.error,
+    };
+  }
+
+  return {
+    generatedAt: new Date(nowMs).toISOString(),
+    todayDateKey,
+    balance: balanceBlock,
+    trend: trendBlock,
+    today: todayBlock,
+    money: moneyBlock,
+    health: healthBlock,
+    agents: agentsBlock,
+  };
+}
+
 export async function loadOverviewData(
   ctx: any,
   opts: LoadOverviewDataOptions
@@ -885,6 +1160,10 @@ export async function loadOverviewData(
   const todayDateKey = toUtcDateKey(nowMs);
   const startDate30d = addUtcDaysToDateKey(todayDateKey, -29);
   const token = String(opts.token || "").trim();
+
+  if (!opts.client && shouldUseMcp(token, opts.preferMcp)) {
+    return loadOverviewDataViaMcp(ctx, opts, nowMs, todayDateKey, startDate30d, token);
+  }
 
   const client =
     opts.client ??
