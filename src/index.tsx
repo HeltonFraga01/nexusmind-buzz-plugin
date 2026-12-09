@@ -20,6 +20,8 @@ import { createNexusMindAgentsTabComponent } from "./components/NexusMindAgentsT
 import { createAutopilotFailoverTabComponent } from "./components/AutopilotFailoverTab";
 import { createLocalRouterTabComponent } from "./components/LocalRouterTab";
 import { createQualityTabComponent } from "./views/QualityTab";
+import { createOverviewTabComponent, renderOverviewStub } from "./views/OverviewTab";
+import { createRoutingTabComponent, renderRoutingSubnav, ROUTING_SUBSECTIONS, type RoutingSubsection } from "./views/RoutingTab";
 import {
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
@@ -53,6 +55,12 @@ import {
   HOST_UI_AUDIT,
   resolveHostUI,
   renderAppShell,
+  deriveGatewayHealth,
+  renderGatewayHealthPill,
+  NEXUSMIND_RECHARGE_URL,
+  DEFAULT_WORKSPACE_SECTION,
+  formatUsdPtBr,
+  buildV3ShellTabs,
   renderKpiTile,
   renderSparkline,
   renderAreaChart,
@@ -65,6 +73,10 @@ import {
   createDevShowcaseTabComponent,
   isDevShowcaseEnabled,
   type AppShellTab,
+  type WorkspaceSection,
+  type GatewayHealthState,
+  type GatewayHealthInfo,
+  type DeriveGatewayHealthInput,
 } from "./ui";
 import {
   type ModelAccessMode,
@@ -155,6 +167,16 @@ export {
   HOST_UI_AUDIT,
   resolveHostUI,
   renderAppShell,
+  deriveGatewayHealth,
+  renderGatewayHealthPill,
+  NEXUSMIND_RECHARGE_URL,
+  DEFAULT_WORKSPACE_SECTION,
+  formatUsdPtBr,
+  buildV3ShellTabs,
+  type WorkspaceSection,
+  type GatewayHealthState,
+  type GatewayHealthInfo,
+  type DeriveGatewayHealthInput,
   renderKpiTile,
   renderSparkline,
   renderAreaChart,
@@ -216,6 +238,12 @@ export {
   type UsageByAgentTotals,
   type UsageByAgentReport,
   createQualityTabComponent,
+  createOverviewTabComponent,
+  renderOverviewStub,
+  createRoutingTabComponent,
+  renderRoutingSubnav,
+  ROUTING_SUBSECTIONS,
+  type RoutingSubsection,
   CHANNEL_MONITOR_DEFAULT_BASE_URL,
   CHANNEL_MONITOR_CACHE_PREFIX,
   CHANNEL_MONITOR_RANGES,
@@ -1002,9 +1030,9 @@ export function apply(ctx: Context) {
       >
     >({});
 
-    // Primary Workspace Section (Modelos | Ranking & Roteamento | Roteador Local | Autopiloto & VIP | Agentes Buzz [+ Vitrine dev])
-    type WorkspaceSection = "catalog" | "ranking" | "router" | "autopilot" | "agents" | "quality" | "showcase";
-    const [activeSection, setActiveSection] = React.useState<WorkspaceSection>("catalog");
+    // T160: 6 abas v3 — Visão geral (inicial) | Uso | Modelos | Roteamento | Qualidade | Agentes [+ Vitrine dev]
+    const [activeSection, setActiveSection] = React.useState<WorkspaceSection>(DEFAULT_WORKSPACE_SECTION);
+    const [routerHealth, setRouterHealth] = React.useState<{ ok?: boolean; status?: string; openCircuits?: number } | null>(null);
     const hostUI = React.useMemo(() => resolveHostUI(ctx), [ctx]);
     const devShowcaseEnabled = React.useMemo(() => isDevShowcaseEnabled(), []);
     const [showGatewayDetails, setShowGatewayDetails] = React.useState<boolean>(false);
@@ -1017,6 +1045,14 @@ export function apply(ctx: Context) {
     const [usageSampleSizeCache, setUsageSampleSizeCache] = React.useState<number>(0);
     const handledErrorSigsRef = React.useRef<Set<string>>(new Set());
 
+    const OverviewTab = React.useMemo(
+      () => createOverviewTabComponent(ctx),
+      []
+    );
+    const RoutingTab = React.useMemo(
+      () => createRoutingTabComponent(ctx),
+      []
+    );
     const ModelRankingTab = React.useMemo(
       () => createModelRankingTabComponent(ctx, CANONICAL_GROUPS as any),
       []
@@ -1042,6 +1078,24 @@ export function apply(ctx: Context) {
       () => createQualityTabComponent(ctx),
       []
     );
+
+    React.useEffect(() => {
+      if (!isConnected) return;
+      getRouterHealth(ctx)
+        .then((res) => {
+          if (res && typeof res === "object") {
+            const openCount =
+              Object.keys(res.open_circuits || {}).length +
+              Object.keys(res.open_provider_circuits || {}).length;
+            setRouterHealth({
+              ok: Boolean(res.online),
+              status: res.online ? "online" : "offline",
+              openCircuits: openCount,
+            });
+          }
+        })
+        .catch(() => {});
+    }, [isConnected]);
 
     React.useEffect(() => {
       loadGatewayUsageByModel(ctx)
@@ -2577,37 +2631,68 @@ print("SYNC_SUCCESS")
         : h(
             "div",
             { className: "nm-container" },
-            // 1. APPSHELL NATIVO DO BUZZ 1.0.14 (PanelHeader + Tabs + ações no topo)
+            // 1. CASCA V3 DO NEXUSMIND (T160: marca + saúde + ações + 6 abas em uma linha)
             (() => {
-              const shellTabs: AppShellTab<WorkspaceSection>[] = [
-                { id: "catalog", label: "Modelos" },
-                { id: "ranking", label: "Ranking & Roteamento" },
-                { id: "quality", label: "Qualidade" },
-                { id: "router", label: "Roteador Local" },
-                {
-                  id: "autopilot",
-                  label:
-                    Object.keys(quarantines).length > 0
-                      ? `Autopiloto (${Object.keys(quarantines).length})`
-                      : "Autopiloto & VIP",
-                },
-                { id: "agents", label: buzzAgentsCount > 0 ? `Agentes (${buzzAgentsCount})` : "Agentes" },
-                ...(devShowcaseEnabled ? [{ id: "showcase" as WorkspaceSection, label: "Vitrine (dev)" }] : []),
-              ];
+              const activeModelsCount = models.filter((m: any) => !disabledModels.includes(m.id)).length;
+              const shellTabs = buildV3ShellTabs({
+                activeModelsCount,
+                agentsCount: buzzAgentsCount,
+                devShowcaseEnabled,
+              });
+
+              const gatewayHealth = deriveGatewayHealth({
+                routerHealth,
+                profileStatus: profileState.status,
+                dashboardStatus: dashboardState.status,
+                modelsCount: models.length,
+              });
+
+              const handleOpenRecharge = async () => {
+                try {
+                  if (ctx.host && ctx.host.spawn) {
+                    await ctx.host.spawn("open", { args: [NEXUSMIND_RECHARGE_URL] });
+                    return;
+                  }
+                } catch {}
+                try {
+                  if (typeof window !== "undefined" && window.open) {
+                    window.open(NEXUSMIND_RECHARGE_URL, "_blank");
+                  }
+                } catch {}
+              };
+
+              const accountName = profileData?.username || profileData?.email || "Conta NexusMind";
 
               const shellActions = h(
                 "div",
-                { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                { className: "nm-shell-actions" },
+                h(
+                  "span",
+                  { className: "nm-account", title: accountName },
+                  accountName,
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "nm-btn",
+                      "data-variant": "ghost",
+                      onClick: handleDisconnect,
+                      title: "Desconectar conta",
+                      "aria-label": "Desconectar conta",
+                      style: { padding: "0 4px", fontSize: "11px" },
+                    },
+                    "✕"
+                  )
+                ),
                 h(
                   "button",
                   {
                     type: "button",
                     className: "nm-btn",
-                    onClick: handlePullModelsFromNexusMind,
-                    disabled: loadingPull,
+                    onClick: handleOpenRecharge,
+                    title: `Abrir recarga (${NEXUSMIND_RECHARGE_URL})`,
                   },
-                  SVG_ICONS.pull({ h, width: 13, height: 13 }),
-                  loadingPull ? "Buscando..." : "Puxar"
+                  "Recarregar saldo"
                 ),
                 h(
                   "button",
@@ -2619,95 +2704,32 @@ print("SYNC_SUCCESS")
                     disabled: loadingSync,
                   },
                   SVG_ICONS.sync({ h, width: 13, height: 13 }),
-                  loadingSync ? "Sincronizando..." : "Sincronizar"
-                ),
-                h(
-                  "div",
-                  {
-                    className: "nm-surface",
-                    style: {
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "7px",
-                      padding: "5px 10px",
-                      fontSize: "12px",
-                    },
-                  },
-                  h(
-                    "span",
-                    { style: { color: "var(--nm-fg-secondary)", fontWeight: 500 } },
-                    profileData?.username || profileData?.email || "Conta"
-                  ),
-                  h(
-                    "span",
-                    {
-                      className: "nm-mono nm-num",
-                      title: formatResourceStatusLabel(profileState),
-                      style: {
-                        color: profileState.status === "error" ? "var(--nm-danger, #ef4444)" : "var(--nm-primary-text)",
-                        fontWeight: "600",
-                      },
-                    },
-                    profileData && typeof profileData.balance === "number"
-                      ? `$${profileData.balance.toFixed(2)}`
-                      : formatResourceStatusLabel(profileState)
-                  ),
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "nm-btn",
-                      "data-variant": "ghost",
-                      onClick: handleDisconnect,
-                      title: "Desconectar",
-                      style: { padding: "0 4px", fontSize: "11px" },
-                    },
-                    "✕"
-                  )
+                  loadingSync ? "Sincronizando..." : "Sincronizar modelos"
                 )
               );
 
-              // 2. STATUS TOAST BANNER (COMPACT & FLAT)
+              // 2. BARRA DE STATUS DISCRETA (logo abaixo da navegação)
               const statusBanner = statusMessage
                 ? h(
                     "div",
                     {
-                      className: "ui-card",
-                      style: {
-                        padding: "9px 14px",
-                        borderRadius: "12px",
-                        fontSize: "12px",
-                        fontWeight: "500",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        borderColor:
-                          statusMessage.type === "success"
-                            ? "var(--nm-ok-border)"
-                            : statusMessage.type === "error"
-                            ? "var(--nm-danger-border)"
-                            : "var(--nm-border)",
-                        color:
-                          statusMessage.type === "success"
-                            ? "var(--nm-ok)"
-                            : statusMessage.type === "error"
-                            ? "var(--nm-danger)"
-                            : "var(--nm-fg-secondary)",
-                      },
+                      className: "nm-status-banner",
+                      role: "status",
+                      "data-tone":
+                        statusMessage.type === "success"
+                          ? "ok"
+                          : statusMessage.type === "error"
+                          ? "danger"
+                          : "info",
                     },
                     h("span", null, statusMessage.text),
                     h(
                       "button",
                       {
                         type: "button",
+                        className: "nm-status-banner-close",
                         onClick: () => setStatusMessage(null),
-                        style: {
-                          background: "none",
-                          border: "none",
-                          color: "inherit",
-                          cursor: "pointer",
-                          fontSize: "12px",
-                        },
+                        "aria-label": "Fechar mensagem",
                       },
                       "✕"
                     )
@@ -2715,52 +2737,66 @@ print("SYNC_SUCCESS")
                 : null;
 
               const sectionBody =
-                activeSection === "showcase" && devShowcaseEnabled
+                activeSection === "overview"
+                  ? h(OverviewTab, {
+                      hostUI,
+                      onNavigate: (next: WorkspaceSection) => setActiveSection(next),
+                    })
+                  : activeSection === "usage"
+                  ? renderEmptyState(React, {
+                      title: "Em construção",
+                      description:
+                        "O detalhamento de consumo por agente, modelo e período chega na próxima etapa.",
+                      hostUI,
+                    })
+                  : activeSection === "showcase" && devShowcaseEnabled
                   ? h(DevShowcaseTab, { hostUI })
-                  : activeSection === "ranking"
-                  ? h(ModelRankingTab, {
-                      models,
-                      disabledModels,
-                      modelTests,
-                      onTestSingleModel: handleTestSingleModel,
-                      onNotify: setStatusMessage,
-                      vipPolicy,
-                      onSetModelAccessMode: handleSetModelAccessMode,
-                      onQuickProtectVips: handleQuickProtectVips,
-                      qualityBench,
-                      onUpdateQualityBench: setQualityBench,
-                      quarantines,
+                  : activeSection === "routing"
+                  ? h(RoutingTab, {
+                      hostUI,
+                      quarantinesCount: Object.keys(quarantines).length,
+                      rankingElement: h(ModelRankingTab, {
+                        models,
+                        disabledModels,
+                        modelTests,
+                        onTestSingleModel: handleTestSingleModel,
+                        onNotify: setStatusMessage,
+                        vipPolicy,
+                        onSetModelAccessMode: handleSetModelAccessMode,
+                        onQuickProtectVips: handleQuickProtectVips,
+                        qualityBench,
+                        onUpdateQualityBench: setQualityBench,
+                        quarantines,
+                      }),
+                      routerElement: h(LocalRouterTab, {
+                        models,
+                        onNotify: setStatusMessage,
+                      }),
+                      autopilotElement: h(AutopilotFailoverTab, {
+                        models,
+                        disabledModels,
+                        vipPolicy,
+                        onUpdateVipPolicy: handleUpdateVipPolicy,
+                        autopilotCfg,
+                        onUpdateAutopilotCfg: (next: AutopilotConfig) => {
+                          setAutopilotCfg(next);
+                          saveAutopilotConfig(next);
+                        },
+                        quarantines,
+                        onRefreshQuarantines: () => setQuarantines(loadQuarantines()),
+                        qualityBench,
+                        onUpdateQualityBench: setQualityBench,
+                        failoverLog,
+                        onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
+                        rankingSnapshot: liveRankingSnapshot,
+                        onNotify: setStatusMessage,
+                      }),
                     })
                   : activeSection === "quality"
                   ? h(QualityTab, {
                       token: mcpToken !== "connected" ? mcpToken : "",
                       loadToken: () => loadPersistedAccountToken(ctx),
                       qualityBench,
-                      onNotify: setStatusMessage,
-                    })
-                  : activeSection === "router"
-                  ? h(LocalRouterTab, {
-                      models,
-                      onNotify: setStatusMessage,
-                    })
-                  : activeSection === "autopilot"
-                  ? h(AutopilotFailoverTab, {
-                      models,
-                      disabledModels,
-                      vipPolicy,
-                      onUpdateVipPolicy: handleUpdateVipPolicy,
-                      autopilotCfg,
-                      onUpdateAutopilotCfg: (next: AutopilotConfig) => {
-                        setAutopilotCfg(next);
-                        saveAutopilotConfig(next);
-                      },
-                      quarantines,
-                      onRefreshQuarantines: () => setQuarantines(loadQuarantines()),
-                      qualityBench,
-                      onUpdateQualityBench: setQualityBench,
-                      failoverLog,
-                      onRefreshFailoverLog: () => setFailoverLog(loadFailoverLog()),
-                      rankingSnapshot: liveRankingSnapshot,
                       onNotify: setStatusMessage,
                     })
                   : activeSection === "agents"
@@ -2777,7 +2813,7 @@ print("SYNC_SUCCESS")
                   : h(
                       React.Fragment,
                       null,
-            // 3. KPI STRIP 4 CARDS (CodeDen Style + Buzz Accent Progress Bar)
+            // 3. KPI STRIP 4 CARDS (aba Modelos — sem ALL-CAPS e valores em pt-BR)
             (() => {
               const activeCount = models.filter((m: any) => !disabledModels.includes(m.id)).length;
               const activePct = models.length > 0 ? Math.round((activeCount / models.length) * 100) : 0;
@@ -2787,12 +2823,12 @@ print("SYNC_SUCCESS")
                 h(
                   "div",
                   { className: "nm-kpi-card" },
-                  h("span", { className: "nm-kpi-label" }, "SALDO DISPONÍVEL"),
+                  h("span", { className: "nm-kpi-label" }, "Saldo disponível"),
                   h(
                     "div",
-                    { className: "nm-kpi-val" },
+                    { className: "nm-kpi-val nm-num" },
                     profileData && typeof profileData.balance === "number"
-                      ? `$${profileData.balance.toFixed(2)}`
+                      ? formatUsdPtBr(profileData.balance)
                       : "—"
                   ),
                   h(
@@ -2813,12 +2849,12 @@ print("SYNC_SUCCESS")
                   h(
                     "div",
                     { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline" } },
-                    h("span", { className: "nm-kpi-label" }, "CATÁLOGO ATIVO"),
-                    h("span", { className: "nm-mono nm-num", style: { fontSize: "11px", color: "var(--nm-primary-text)" } }, `${activePct}%`)
+                    h("span", { className: "nm-kpi-label" }, "Catálogo ativo"),
+                    h("span", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-primary-text)" } }, `${activePct}%`)
                   ),
                   h(
                     "div",
-                    { className: "nm-kpi-val" },
+                    { className: "nm-kpi-val nm-num" },
                     `${activeCount}`,
                     h("span", { style: { fontSize: "12px", fontWeight: 500, color: "var(--nm-muted)" } }, ` / ${models.length}`)
                   ),
@@ -2827,10 +2863,10 @@ print("SYNC_SUCCESS")
                 h(
                   "div",
                   { className: "nm-kpi-card" },
-                  h("span", { className: "nm-kpi-label" }, "CONSUMO HOJE"),
+                  h("span", { className: "nm-kpi-label" }, "Consumo hoje"),
                   h(
                     "div",
-                    { className: "nm-kpi-val" },
+                    { className: "nm-kpi-val nm-num" },
                     dashboardMetrics && typeof dashboardMetrics.today_tokens === "number"
                       ? formatTokens(dashboardMetrics.today_tokens)
                       : "—"
@@ -2839,11 +2875,11 @@ print("SYNC_SUCCESS")
                     "div",
                     { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
                     dashboardMetrics
-                      ? `${formatNumber(dashboardMetrics.today_requests)} reqs · $${(
+                      ? `${formatNumber(dashboardMetrics.today_requests)} reqs · ${formatUsdPtBr(
                           typeof dashboardMetrics.today_actual_cost === "number"
                             ? dashboardMetrics.today_actual_cost
                             : dashboardMetrics.today_cost
-                        ).toFixed(2)} · ${formatResourceStatusLabel(dashboardState)}`
+                        )} · ${formatResourceStatusLabel(dashboardState)}`
                       : formatResourceStatusLabel(dashboardState)
                   )
                 ),
@@ -2853,23 +2889,39 @@ print("SYNC_SUCCESS")
                   h(
                     "div",
                     { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                    h("span", { className: "nm-kpi-label" }, "GATEWAY & ENDPOINTS"),
-                    h("span", { className: "nm-pill", "data-tone": "accent", style: { fontSize: "9.5px", padding: "1px 6px" } }, "4 grupos")
+                    h("span", { className: "nm-kpi-label" }, "Gateway e endpoints"),
+                    h("span", { className: "nm-pill", "data-tone": "accent", style: { fontSize: "10px", padding: "1px 6px" } }, "4 grupos")
                   ),
                   h(
                     "div",
                     { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "4px" } },
                     h("span", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, lastSyncTime ? `Sync ${lastSyncTime}` : "api.nexusmind.digital"),
                     h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": "ghost",
-                        onClick: () => setShowGatewayDetails((v: boolean) => !v),
-                        style: { padding: "3px 7px", fontSize: "11px", color: "var(--nm-primary-text)" },
-                      },
-                      showGatewayDetails ? "Ocultar ▾" : "Endpoints ▸"
+                      "div",
+                      { style: { display: "inline-flex", gap: "4px", alignItems: "center" } },
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          className: "nm-btn",
+                          "data-variant": "ghost",
+                          onClick: handlePullModelsFromNexusMind,
+                          disabled: loadingPull,
+                          style: { padding: "3px 7px", fontSize: "11px" },
+                        },
+                        loadingPull ? "Puxando..." : "Atualizar"
+                      ),
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          className: "nm-btn",
+                          "data-variant": "ghost",
+                          onClick: () => setShowGatewayDetails((v: boolean) => !v),
+                          style: { padding: "3px 7px", fontSize: "11px", color: "var(--nm-primary-text)" },
+                        },
+                        showGatewayDetails ? "Ocultar ▾" : "Endpoints ▸"
+                      )
                     )
                   )
                 )
@@ -3745,18 +3797,15 @@ print("SYNC_SUCCESS")
                     );
 
               return renderAppShell(React, {
-                title: "NexusMind Gateway",
-                icon: SVG_ICONS.dashboard({ h, width: 14, height: 14 }),
-                statusBadge: h(
-                  "span",
-                  { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px", padding: "1px 6px" } },
-                  "Online"
-                ),
+                title: "NexusMind",
+                icon: "N",
+                statusBadge: renderGatewayHealthPill(React, gatewayHealth),
                 tabs: shellTabs,
                 activeTab: activeSection,
                 onTabChange: (tab) => setActiveSection(tab),
-                tabVariant: "segmented",
-                navLabel: "Navegação do NexusMind Gateway",
+                tabVariant: "navigation",
+                tabsStyle: "v3",
+                navLabel: "Navegação do NexusMind",
                 actions: shellActions,
                 banner: statusBanner,
                 hostUI,
