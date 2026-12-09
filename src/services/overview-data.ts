@@ -458,15 +458,31 @@ export function computeBalanceRunway(
   };
 }
 
+const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+const FULL_DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Delta de hoje versus média dos últimos 7 dias completos.
- * Para gasto (lowerIsBetter = true): abaixo/igual à média -> verde (ok), acima -> âmbar (warn).
+ * Delta de hoje versus média dos últimos 7 dias completos projetada até a mesma hora do dia (fuso local).
+ * Com menos de 2 h decorridas no dia local, não exibe variação (label vazio).
+ * Para gasto (lowerIsBetter = true): abaixo/igual à projeção -> verde (ok), acima -> âmbar (warn).
  */
 export function computeTodayDeltaVsAverage(
   todayValue: number | null,
   avg7dValue: number | null,
-  lowerIsBetter = true
+  lowerIsBetter = true,
+  nowInput: Date | number = new Date()
 ): OverviewDelta {
+  const nowDate = nowInput instanceof Date ? nowInput : new Date(nowInput);
+  if (!Number.isFinite(nowDate.getTime())) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+  const elapsedMs =
+    ((nowDate.getHours() * 60 + nowDate.getMinutes()) * 60 + nowDate.getSeconds()) * 1000 +
+    nowDate.getMilliseconds();
+  if (elapsedMs < TWO_HOURS_MS) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+
   if (
     todayValue === null ||
     avg7dValue === null ||
@@ -474,13 +490,19 @@ export function computeTodayDeltaVsAverage(
     !Number.isFinite(avg7dValue) ||
     avg7dValue <= 0
   ) {
-    return { pct: null, label: "sem média 7d", tone: "neutral" };
+    return { pct: null, label: "", tone: "neutral" };
   }
 
-  const pct = ((todayValue - avg7dValue) / avg7dValue) * 100;
+  const dayFraction = Math.min(1, elapsedMs / FULL_DAY_MS);
+  const projectedAvg = avg7dValue * dayFraction;
+  if (projectedAvg <= 0) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+
+  const pct = ((todayValue - projectedAvg) / projectedAvg) * 100;
   const rounded = Math.round(pct);
-  const sign = rounded > 0 ? "+" : "";
-  const label = `${sign}${rounded}% vs média 7d`;
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "−" : "";
+  const label = `${sign}${Math.abs(rounded)}% contra o mesmo horário`;
 
   let tone: OverviewDeltaTone = "neutral";
   if (lowerIsBetter) {
@@ -575,7 +597,9 @@ export function aggregateMoneyDistribution(params: {
       unused,
       subtitle: unused
         ? "sem uso"
-        : `${formatPercentPtBr(sharePct, 0)}${g.requests > 0 ? ` · ${formatIntegerPtBr(g.requests)} reqs` : ""}`,
+        : g.requests > 0
+        ? `${formatIntegerPtBr(g.requests)} ${g.requests === 1 ? "requisição" : "requisições"}`
+        : "",
     };
   });
 
@@ -619,7 +643,9 @@ export function aggregateMoneyDistribution(params: {
       unused,
       subtitle: unused
         ? "sem uso"
-        : `${formatPercentPtBr(sharePct, 0)} · ${formatIntegerPtBr(m.requests)} reqs`,
+        : m.requests > 0
+        ? `${formatIntegerPtBr(m.requests)} ${m.requests === 1 ? "requisição" : "requisições"}`
+        : "",
     };
   });
 
@@ -1073,9 +1099,9 @@ export async function loadOverviewData(
               tokens,
               requests,
               ttftMs,
-              costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true),
-              tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true),
-              requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true),
+              costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true, nowMs),
+              tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true, nowMs),
+              requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true, nowMs),
             },
             fetched_at: statsRes.fetched_at ?? trendBlock.fetched_at,
             source: statsRes.source,

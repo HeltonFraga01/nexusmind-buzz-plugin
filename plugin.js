@@ -8892,14 +8892,29 @@ function computeBalanceRunway(balanceUsd, avgDailyCost, nowMs = Date.now()) {
     hasHistory: true
   };
 }
-function computeTodayDeltaVsAverage(todayValue, avg7dValue, lowerIsBetter = true) {
-  if (todayValue === null || avg7dValue === null || !Number.isFinite(todayValue) || !Number.isFinite(avg7dValue) || avg7dValue <= 0) {
-    return { pct: null, label: "sem média 7d", tone: "neutral" };
+const TWO_HOURS_MS = 2 * 60 * 60 * 1e3;
+const FULL_DAY_MS = 24 * 60 * 60 * 1e3;
+function computeTodayDeltaVsAverage(todayValue, avg7dValue, lowerIsBetter = true, nowInput = /* @__PURE__ */ new Date()) {
+  const nowDate = nowInput instanceof Date ? nowInput : new Date(nowInput);
+  if (!Number.isFinite(nowDate.getTime())) {
+    return { pct: null, label: "", tone: "neutral" };
   }
-  const pct = (todayValue - avg7dValue) / avg7dValue * 100;
+  const elapsedMs = ((nowDate.getHours() * 60 + nowDate.getMinutes()) * 60 + nowDate.getSeconds()) * 1e3 + nowDate.getMilliseconds();
+  if (elapsedMs < TWO_HOURS_MS) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+  if (todayValue === null || avg7dValue === null || !Number.isFinite(todayValue) || !Number.isFinite(avg7dValue) || avg7dValue <= 0) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+  const dayFraction = Math.min(1, elapsedMs / FULL_DAY_MS);
+  const projectedAvg = avg7dValue * dayFraction;
+  if (projectedAvg <= 0) {
+    return { pct: null, label: "", tone: "neutral" };
+  }
+  const pct = (todayValue - projectedAvg) / projectedAvg * 100;
   const rounded = Math.round(pct);
-  const sign = rounded > 0 ? "+" : "";
-  const label = `${sign}${rounded}% vs média 7d`;
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "−" : "";
+  const label = `${sign}${Math.abs(rounded)}% contra o mesmo horário`;
   let tone = "neutral";
   if (lowerIsBetter) {
     tone = rounded <= 0 ? "ok" : "warn";
@@ -8970,7 +8985,7 @@ function aggregateMoneyDistribution(params) {
       tokens: g.tokens,
       sharePct,
       unused,
-      subtitle: unused ? "sem uso" : `${formatPercentPtBr(sharePct, 0)}${g.requests > 0 ? ` · ${formatIntegerPtBr(g.requests)} reqs` : ""}`
+      subtitle: unused ? "sem uso" : g.requests > 0 ? `${formatIntegerPtBr(g.requests)} ${g.requests === 1 ? "requisição" : "requisições"}` : ""
     };
   });
   const modelMap = /* @__PURE__ */ new Map();
@@ -9005,7 +9020,7 @@ function aggregateMoneyDistribution(params) {
       tokens: m.tokens,
       sharePct,
       unused,
-      subtitle: unused ? "sem uso" : `${formatPercentPtBr(sharePct, 0)} · ${formatIntegerPtBr(m.requests)} reqs`
+      subtitle: unused ? "sem uso" : m.requests > 0 ? `${formatIntegerPtBr(m.requests)} ${m.requests === 1 ? "requisição" : "requisições"}` : ""
     };
   });
   return {
@@ -9334,9 +9349,9 @@ async function loadOverviewData(ctx, opts) {
         tokens,
         requests,
         ttftMs,
-        costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true),
-        tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true),
-        requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true)
+        costDelta: computeTodayDeltaVsAverage(costUsd, average7d.avgDailyCost, true, nowMs),
+        tokensDelta: computeTodayDeltaVsAverage(tokens, average7d.avgDailyTokens, true, nowMs),
+        requestsDelta: computeTodayDeltaVsAverage(requests, average7d.avgDailyRequests, true, nowMs)
       },
       fetched_at: statsRes.fetched_at ?? trendBlock.fetched_at,
       source: statsRes.source,
@@ -9891,23 +9906,44 @@ const OVERVIEW_TAB_CSS = `
 }
 
 /* ── Gasto por agente ─────────────────────────────────────────────────────── */
+.ov-root {
+  padding-bottom: 36px;
+  overflow: visible;
+}
+
+.ov-card {
+  overflow: visible;
+}
+
+.ov-meta-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .ov-empty-agents {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
   padding: 14px 16px;
   border-radius: 12px;
   background: var(--ov-surface-inset);
-  border: 1px dashed var(--ov-border-strong);
 }
 
 .ov-empty-agents p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.5;
   color: var(--ov-fg-sec);
-  max-width: 68ch;
+  max-width: 62ch;
+}
+
+.ov-empty-agents p strong {
+  color: var(--ov-fg);
+  font-weight: 600;
 }
 
 .ov-empty-agents-cta {
@@ -10024,20 +10060,17 @@ function createOverviewTabComponent(ctx) {
     var _a, _b;
     const status = ((_a = props.block) == null ? void 0 : _a.status) ?? "empty";
     const tone = status === "live" ? "ok" : status === "stale" ? "warn" : status === "error" ? "err" : "neutral";
-    const stateText = status === "live" ? "ao vivo" : status === "stale" ? "cache" : status === "error" ? "erro" : "sem leitura";
+    const stateText = status === "live" ? "Ao vivo" : status === "stale" ? "Em cache" : status === "error" ? "Erro" : "Sem leitura";
     return h(
       "span",
-      { className: "ov-meta-line", "data-block-status": status },
-      h("span", { className: "ov-dot", "data-tone": tone, "aria-hidden": "true" }),
-      h("span", null, stateText),
-      h("span", { "aria-hidden": "true" }, "·"),
-      h("span", null, props.sourceLabel),
-      ((_b = props.block) == null ? void 0 : _b.fetched_at) && h(
-        React.Fragment,
-        null,
-        h("span", { "aria-hidden": "true" }, "·"),
-        h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
-      )
+      { className: "ov-meta-line", "data-block-status": status, title: props.sourceLabel },
+      h(
+        "span",
+        { className: "ov-meta-status" },
+        h("span", { className: "ov-dot", "data-tone": tone, "aria-hidden": "true" }),
+        h("span", null, stateText)
+      ),
+      ((_b = props.block) == null ? void 0 : _b.fetched_at) && h("span", { className: "ov-num" }, renderRelativeAgeNode(React, hostUI, props.block.fetched_at, props.nowMs))
     );
   }
   function SpendAreaChart(props) {
@@ -10117,7 +10150,7 @@ function createOverviewTabComponent(ctx) {
         h(
           "div",
           { style: { color: "var(--ov-fg-ter)", fontSize: "11px" } },
-          `${formatCompactTokensPtBr(activeCoord.pt.tokens)} tokens · ${formatIntegerPtBr(activeCoord.pt.requests)} reqs`
+          `${formatCompactTokensPtBr(activeCoord.pt.tokens)} tokens, ${formatIntegerPtBr(activeCoord.pt.requests)} requisições`
         )
       ),
       h(
@@ -10175,7 +10208,7 @@ function createOverviewTabComponent(ctx) {
               fontSize: "10.5",
               fill: "var(--ov-fg-ter)"
             },
-            `média 7d · ${formatMetricValue(props.avgValue, props.metric)}`
+            `média 7d ${formatMetricValue(props.avgValue, props.metric)}`
           )
         ),
         // Curva sólida (dias completos)
@@ -10455,42 +10488,42 @@ function createOverviewTabComponent(ctx) {
           { className: "ov-today-cell" },
           h("span", { className: "ov-today-label" }, "Gasto até agora"),
           h("span", { className: "ov-today-val" }, formatCurrencyPtBr((todayData == null ? void 0 : todayData.costUsd) ?? null)),
-          h(
+          (todayData == null ? void 0 : todayData.costDelta.label) ? h(
             "span",
             {
               className: "ov-today-delta",
-              "data-tone": (todayData == null ? void 0 : todayData.costDelta.tone) ?? "neutral"
+              "data-tone": todayData.costDelta.tone
             },
-            (todayData == null ? void 0 : todayData.costDelta.label) ?? "sem média 7d"
-          )
+            todayData.costDelta.label
+          ) : null
         ),
         h(
           "div",
           { className: "ov-today-cell" },
           h("span", { className: "ov-today-label" }, "Tokens"),
           h("span", { className: "ov-today-val" }, formatCompactTokensPtBr((todayData == null ? void 0 : todayData.tokens) ?? null)),
-          h(
+          (todayData == null ? void 0 : todayData.tokensDelta.label) ? h(
             "span",
             {
               className: "ov-today-delta",
-              "data-tone": (todayData == null ? void 0 : todayData.tokensDelta.tone) ?? "neutral"
+              "data-tone": todayData.tokensDelta.tone
             },
-            (todayData == null ? void 0 : todayData.tokensDelta.label) ?? "sem média 7d"
-          )
+            todayData.tokensDelta.label
+          ) : null
         ),
         h(
           "div",
           { className: "ov-today-cell" },
           h("span", { className: "ov-today-label" }, "Requisições"),
           h("span", { className: "ov-today-val" }, formatIntegerPtBr((todayData == null ? void 0 : todayData.requests) ?? null)),
-          h(
+          (todayData == null ? void 0 : todayData.requestsDelta.label) ? h(
             "span",
             {
               className: "ov-today-delta",
-              "data-tone": (todayData == null ? void 0 : todayData.requestsDelta.tone) ?? "neutral"
+              "data-tone": todayData.requestsDelta.tone
             },
-            (todayData == null ? void 0 : todayData.requestsDelta.label) ?? "sem média 7d"
-          )
+            todayData.requestsDelta.label
+          ) : null
         ),
         h(
           "div",
@@ -10665,7 +10698,7 @@ function createOverviewTabComponent(ctx) {
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "2px" } },
           h("h2", { className: "ov-section-title" }, "Gasto por agente"),
-          h("span", { className: "ov-hint" }, "Últimos 30 dias · via session_id")
+          h("span", { className: "ov-hint" }, "Quem do Buzz está consumindo o saldo")
         ),
         h(BlockMeta, { block: agentsBlock, sourceLabel: "usage", nowMs })
       ),
@@ -10679,7 +10712,8 @@ function createOverviewTabComponent(ctx) {
         h(
           "p",
           null,
-          "Os agentes ainda não se identificam ao roteador. Ative a identificação para ver o gasto de cada agente aqui e nos KPIs do OrgFy. A sincronização grava uma chave local por agente; nada muda na sua conta do NexusMind."
+          h("strong", null, "Os agentes ainda não se identificam ao roteador. "),
+          "Ative a identificação para ver o gasto de cada agente aqui e nos KPIs do OrgFy. A sincronização grava uma chave local por agente; nada muda na sua conta do NexusMind."
         ),
         h(
           "div",
@@ -10715,7 +10749,7 @@ function createOverviewTabComponent(ctx) {
                 h(
                   "span",
                   { className: "ov-bar-sub" },
-                  `${formatIntegerPtBr(ag.requests)} reqs · ${formatCompactTokensPtBr(ag.tokens.total)}`
+                  `${formatIntegerPtBr(ag.requests)} ${ag.requests === 1 ? "requisição" : "requisições"}`
                 )
               )
             ),
