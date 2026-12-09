@@ -2557,22 +2557,40 @@ async function runBatchQualityBench(ctx, candidates, onProgress) {
 }
 const TIER_OPTIONS = [
   { id: "geral", label: "Geral" },
-  { id: "tier1_fast", label: "Tier 1 · Rápido" },
-  { id: "tier2_balanced", label: "Tier 2 · Código" },
-  { id: "tier3_frontier", label: "Tier 3 · Frontier" },
+  { id: "tier1_fast", label: "Tier 1 Rápido" },
+  { id: "tier2_balanced", label: "Tier 2 Código" },
+  { id: "tier3_frontier", label: "Tier 3 Frontier" },
   { id: "reasoning", label: "Raciocínio" },
-  { id: "decision", label: "Decision" }
+  { id: "decision", label: "Decisão" }
 ];
 const STRATEGY_OPTIONS = [
   { id: "balanced", label: "Balanceado" },
   { id: "speed", label: "Velocidade" },
-  { id: "quality", label: "Máxima Qualidade" },
-  { id: "cost", label: "Menor Custo" }
+  { id: "quality", label: "Máxima qualidade" },
+  { id: "cost", label: "Menor custo" }
 ];
+function safeCount(val) {
+  if (typeof val === "number" && Number.isFinite(val)) return Math.max(0, Math.round(val));
+  return null;
+}
+function formatControlPlaneSummaryBreakdown(summary) {
+  if (!summary || typeof summary !== "object") return "0 auto, 0 VIP, 0 bloq.";
+  const autoCount = safeCount(summary.autoEligibleCount);
+  const vipCount = safeCount(summary.vipCount);
+  const blockedCount = safeCount(summary.blockedCount);
+  const parts = [];
+  if (autoCount !== null) parts.push(`${autoCount} auto`);
+  if (vipCount !== null) parts.push(`${vipCount} VIP`);
+  if (blockedCount !== null) parts.push(`${blockedCount} bloq.`);
+  if (parts.length === 0) return "Sem classificação ainda";
+  return parts.join(", ");
+}
 function fmtMs(ms) {
   if (ms === null || ms === void 0 || !Number.isFinite(ms)) return "—";
-  if (ms >= 1e3) return `${(ms / 1e3).toFixed(1)}s`;
-  return `${Math.round(ms)}ms`;
+  if (ms >= 1e3) {
+    return `${(ms / 1e3).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`;
+  }
+  return `${Math.round(ms)} ms`;
 }
 function fmtUsdPtBr(val, decimals) {
   return `US$ ${val.toLocaleString("pt-BR", {
@@ -2605,7 +2623,8 @@ function createModelRankingTabComponent(ctx, groups) {
     onQuickProtectVips,
     qualityBench,
     onUpdateQualityBench,
-    quarantines
+    quarantines,
+    initialControlPlane
   }) {
     var _a, _b;
     const [selectedTier, setSelectedTier] = React.useState("geral");
@@ -2619,7 +2638,7 @@ function createModelRankingTabComponent(ctx, groups) {
     const [applyingModel, setApplyingModel] = React.useState(null);
     const [onlyAutoEligible, setOnlyAutoEligible] = React.useState(false);
     const [searchFilter, setSearchFilter] = React.useState("");
-    const [controlPlane, setControlPlane] = React.useState(null);
+    const [controlPlane, setControlPlane] = React.useState(() => initialControlPlane ?? null);
     const refreshControlPlane = React.useCallback(async () => {
       const host = ctx == null ? void 0 : ctx.host;
       if (typeof (host == null ? void 0 : host.readFile) !== "function") return;
@@ -2817,26 +2836,26 @@ function createModelRankingTabComponent(ctx, groups) {
           { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" } },
           [
             {
-              label: "Aprovados no Eval (Hard Gate)",
-              val: `${cpSummary.approvedCount}/${cpSummary.totalEvaluated}`,
-              sub: `${cpSummary.autoEligibleCount} Auto · ${cpSummary.vipCount} VIP · ${cpSummary.blockedCount} Bloq.`,
+              label: "Aprovados no eval",
+              val: `${safeCount(cpSummary.approvedCount) ?? 0}/${safeCount(cpSummary.totalEvaluated) ?? 0}`,
+              sub: formatControlPlaneSummaryBreakdown(cpSummary),
               tone: "ok"
             },
             {
-              label: "Sucesso Real 24h (sessions.db)",
-              val: typeof cpSummary.prodSuccessRate24hPct === "number" ? `${cpSummary.prodSuccessRate24hPct.toFixed(1)}%` : "—",
-              sub: `${Number(cpSummary.prodTurns24h || 0).toLocaleString("pt-BR")} turnos · ${cpSummary.prodErrors24h || 0} erros`,
+              label: "Sucesso real em 24h",
+              val: typeof cpSummary.prodSuccessRate24hPct === "number" && Number.isFinite(cpSummary.prodSuccessRate24hPct) ? `${cpSummary.prodSuccessRate24hPct.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%` : "—",
+              sub: `${(safeCount(cpSummary.prodTurns24h) ?? 0).toLocaleString("pt-BR")} turnos, ${safeCount(cpSummary.prodErrors24h) ?? 0} erros`,
               tone: (cpSummary.prodSuccessRate24hPct ?? 100) >= 95 ? "ok" : "warn"
             },
             {
-              label: "Latência Média (Aprovados)",
+              label: "Latência média (aprovados)",
               val: fmtMs(avgApprovedLat),
-              sub: `12 tools · schema fidelity ≥ 80%`,
+              sub: "12 ferramentas, schema ≥ 80%",
               tone: "neutral"
             },
             {
-              label: "Roteamento & Decision API",
-              val: hasDecisionApi ? "Decision API ✓" : "Eval-First ✓",
+              label: "Roteamento e decisão",
+              val: hasDecisionApi ? "Decision API" : "Eval-First",
               sub: policy.forceFree ? "Modo :free ativo" : `Auto #1: ${((_b = controlPlane == null ? void 0 : controlPlane.bestByTier) == null ? void 0 : _b.geral) || "—"}`,
               tone: "accent"
             }
@@ -2884,7 +2903,7 @@ function createModelRankingTabComponent(ctx, groups) {
                   h(
                     "text",
                     { x: 348, y: y + 12, fill: "var(--text-primary, var(--nm-fg))", fontSize: "10", style: { fontFamily: "inherit", fontVariantNumeric: "tabular-nums" } },
-                    `${score.toFixed(1)} · ${fmtMs(m.latencyMs)}${typeof prodPct === "number" ? ` · ${Math.round(prodPct)}%` : ""}`
+                    `${score.toFixed(1)}, ${fmtMs(m.latencyMs)}${typeof prodPct === "number" ? `, ${Math.round(prodPct)}%` : ""}`
                   )
                 );
               })
@@ -2910,7 +2929,7 @@ function createModelRankingTabComponent(ctx, groups) {
                   "div",
                   { style: { display: "flex", justifyContent: "space-between", fontSize: "11.5px" } },
                   h("span", { style: { fontWeight: 600 } }, String(p.provider || "").replace("nexusmind_", "")),
-                  h("span", { className: "nm-num", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${p.approved}/${p.total} aprov. · ${p.online} online · ${fmtMs(p.avgLatencyMs)}`)
+                  h("span", { className: "nm-num", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${safeCount(p.approved) ?? 0}/${safeCount(p.total) ?? 0} aprov., ${safeCount(p.online) ?? 0} online, ${fmtMs(p.avgLatencyMs)}`)
                 ),
                 h(
                   "div",
@@ -2941,7 +2960,7 @@ function createModelRankingTabComponent(ctx, groups) {
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
           h(
             "div",
-            { className: "nm-segmented", style: { flexWrap: "wrap" } },
+            { className: "nm-segmented", style: { flexWrap: "nowrap", overflowX: "auto", maxWidth: "100%" } },
             TIER_OPTIONS.map((t) => {
               const active = selectedTier === t.id;
               return h(
@@ -3205,7 +3224,7 @@ function createModelRankingTabComponent(ctx, groups) {
                   fontSize: "11.5px"
                 }
               },
-              ["#", "Modelo", "Auto-designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map(
+              ["#", "Modelo", "Auto-designação", "Score", "Na escada", "Estado", "Chamadas", "Latência p50", "Custo", "Ações"].map(
                 (col) => h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
               )
             )
@@ -3224,8 +3243,9 @@ function createModelRankingTabComponent(ctx, groups) {
             ) : visibleRows.map((row, idx) => {
               var _a2;
               const isPinned = pinnedForTier === row.model;
-              const healthLabel = row.online === true ? `OK (${fmtMs(row.pingLatencyMs)})` : row.online === false ? "Erro" : "—";
-              const healthColor = row.online === true ? "var(--nm-ok)" : row.online === false ? "var(--nm-danger)" : "var(--text-secondary, var(--nm-muted))";
+              const ledTone = row.quarantined ? "danger" : row.online === true ? "ok" : row.online === false ? "danger" : "idle";
+              const healthLabel = row.quarantined ? "Quarentena" : row.online === true ? "Online" : row.online === false ? "Erro" : "Sem teste";
+              const healthColor = row.quarantined ? "var(--nm-danger)" : row.online === true ? "var(--nm-ok)" : row.online === false ? "var(--nm-danger)" : "var(--text-secondary, var(--nm-muted))";
               return h(
                 "tr",
                 {
@@ -3347,8 +3367,13 @@ function createModelRankingTabComponent(ctx, groups) {
                 ),
                 h(
                   "td",
-                  { className: "nm-num", style: { padding: "8px 12px", fontSize: "11.5px", color: row.quarantined ? "var(--nm-danger)" : healthColor } },
-                  row.quarantined ? "Quarentena" : healthLabel
+                  { className: "nm-num", style: { padding: "8px 12px", fontSize: "11.5px", color: healthColor, whiteSpace: "nowrap" } },
+                  h(
+                    "span",
+                    { style: { display: "inline-flex", alignItems: "center", gap: "6px" } },
+                    h("span", { className: "nm-led", "data-tone": ledTone === "idle" ? void 0 : ledTone }),
+                    healthLabel
+                  )
                 ),
                 h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-fg-secondary))" } }, row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"),
                 h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtMs(row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs)),
@@ -3402,6 +3427,677 @@ function createModelRankingTabComponent(ctx, groups) {
         )
       )
     );
+  };
+}
+const NEXUSMIND_API_BASE_URL = "https://nexusmind.digital/api/v1";
+const NEXUSMIND_MCP_ENDPOINT = `${NEXUSMIND_API_BASE_URL}/mcp`;
+const NEXUSMIND_CACHE_PREFIX = "nm_api_cache_v2:";
+function isMcpToken(token) {
+  if (!token) return false;
+  const trimmed = token.trim();
+  return trimmed.startsWith("mcp_at_") || trimmed.startsWith("mcp_");
+}
+function buildQueryString(params) {
+  if (!params) return "";
+  const parts = [];
+  for (const [key, rawVal] of Object.entries(params)) {
+    if (rawVal === void 0 || rawVal === null || rawVal === "") continue;
+    if (Array.isArray(rawVal)) {
+      const cleaned = rawVal.filter((v) => v !== void 0 && v !== null && String(v) !== "");
+      if (cleaned.length === 0) continue;
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(cleaned.map(String).join(","))}`);
+    } else {
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(rawVal))}`);
+    }
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+function unwrapApiEnvelope(rawBody, httpStatus) {
+  let parsed;
+  try {
+    parsed = rawBody ? JSON.parse(rawBody) : null;
+  } catch {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: httpStatus >= 200 && httpStatus < 300 ? "Resposta JSON inválida da API" : `HTTP ${httpStatus}`
+      }
+    };
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    const msg = parsed && typeof parsed.message === "string" && parsed.message || (parsed == null ? void 0 : parsed.error) && typeof parsed.error.message === "string" && parsed.error.message || `HTTP ${httpStatus}`;
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        message: msg,
+        code: typeof (parsed == null ? void 0 : parsed.code) === "number" ? parsed.code : void 0
+      }
+    };
+  }
+  if (parsed && typeof parsed === "object" && "code" in parsed) {
+    const code = Number(parsed.code);
+    if (Number.isFinite(code) && code !== 0) {
+      return {
+        ok: false,
+        error: {
+          http_status: httpStatus,
+          code,
+          message: typeof parsed.message === "string" && parsed.message ? parsed.message : `Erro da API (code ${code})`
+        }
+      };
+    }
+    if ("data" in parsed) {
+      return { ok: true, data: parsed.data };
+    }
+  }
+  return { ok: true, data: parsed };
+}
+function parseMcpToolResponse$1(rawBody, httpStatus) {
+  var _a, _b, _c, _d, _e, _f, _g;
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: `MCP HTTP ${httpStatus}` }
+    };
+  }
+  let jsonPayloadText = rawBody.trim();
+  if (jsonPayloadText.startsWith("event:") || jsonPayloadText.startsWith("data:")) {
+    const dataLines = jsonPayloadText.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
+    if (dataLines.length > 0) {
+      jsonPayloadText = dataLines[dataLines.length - 1];
+    }
+  }
+  let rpc;
+  try {
+    rpc = JSON.parse(jsonPayloadText);
+  } catch {
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: "Resposta MCP JSON inválida" }
+    };
+  }
+  if (rpc == null ? void 0 : rpc.error) {
+    return {
+      ok: false,
+      error: {
+        http_status: httpStatus,
+        code: typeof rpc.error.code === "number" ? rpc.error.code : void 0,
+        message: rpc.error.message || "Erro JSON-RPC MCP"
+      }
+    };
+  }
+  if ((_a = rpc == null ? void 0 : rpc.result) == null ? void 0 : _a.isError) {
+    const errText = ((_d = (_c = (_b = rpc.result) == null ? void 0 : _b.content) == null ? void 0 : _c[0]) == null ? void 0 : _d.text) || "MCP tool retornou isError";
+    return {
+      ok: false,
+      error: { http_status: httpStatus, message: String(errText) }
+    };
+  }
+  const innerText = (_g = (_f = (_e = rpc == null ? void 0 : rpc.result) == null ? void 0 : _e.content) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
+  if (typeof innerText === "string" && innerText.trim()) {
+    try {
+      const inner = JSON.parse(innerText);
+      if (inner && typeof inner === "object") {
+        if ("result" in inner && inner.result && typeof inner.result === "object" && "data" in inner.result) {
+          return { ok: true, data: inner.result.data };
+        }
+        if ("code" in inner && Number(inner.code) !== 0) {
+          return {
+            ok: false,
+            error: {
+              http_status: httpStatus,
+              code: Number(inner.code),
+              message: inner.message || `MCP erro code ${inner.code}`
+            }
+          };
+        }
+        if ("data" in inner) {
+          return { ok: true, data: inner.data };
+        }
+        return { ok: true, data: inner };
+      }
+    } catch {
+      return {
+        ok: false,
+        error: { http_status: httpStatus, message: "Conteúdo interno MCP inválido" }
+      };
+    }
+  }
+  if ((rpc == null ? void 0 : rpc.result) && typeof rpc.result === "object" && "structuredContent" in rpc.result) {
+    const sc = rpc.result.structuredContent;
+    if (sc && typeof sc === "object" && "data" in sc) {
+      return { ok: true, data: sc.data };
+    }
+    return { ok: true, data: sc };
+  }
+  return {
+    ok: false,
+    error: { http_status: httpStatus, message: "Resposta MCP sem payload" }
+  };
+}
+function formatDataAge(fetchedAt, nowMs = Date.now()) {
+  if (!fetchedAt) return "sem data";
+  const parsed = Date.parse(fetchedAt);
+  if (!Number.isFinite(parsed)) return "sem data";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
+  if (diffSec < 45) return "agora";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `há ${diffHours} h`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `há ${diffDays} d`;
+}
+function formatResourceStatusLabel(state, nowMs = Date.now()) {
+  var _a, _b, _c;
+  if (state.status === "live") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const via = state.source === "mcp" ? "MCP" : "ao vivo";
+    return age === "agora" ? `${via} · agora` : `${via} · ${age}`;
+  }
+  if (state.status === "stale") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    const httpHint = ((_a = state.error) == null ? void 0 : _a.http_status) ? ` · HTTP ${state.error.http_status}` : "";
+    return age === "agora" ? `desatualizado${httpHint}` : `desatualizado ${age}${httpHint}`;
+  }
+  if (state.status === "empty") {
+    const age = formatDataAge(state.fetched_at, nowMs);
+    return age === "agora" ? "sem registros · agora" : `sem registros · ${age}`;
+  }
+  if ((_b = state.error) == null ? void 0 : _b.http_status) {
+    return `erro HTTP ${state.error.http_status}`;
+  }
+  return ((_c = state.error) == null ? void 0 : _c.message) ? `erro: ${state.error.message}` : "indisponível";
+}
+function createInitialResourceState(route, cacheKey, storage) {
+  const store = resolveStorage(storage);
+  if (cacheKey && store) {
+    const cached = readCacheEntry(store, cacheKey);
+    if (cached) {
+      return {
+        status: "stale",
+        data: cached.data,
+        fetched_at: cached.fetched_at,
+        source: "cache",
+        route
+      };
+    }
+  }
+  return {
+    status: "empty",
+    data: null,
+    fetched_at: null,
+    source: "none",
+    route
+  };
+}
+function resolveStorage(explicit) {
+  if (explicit !== void 0) return explicit;
+  try {
+    if (typeof localStorage !== "undefined") return localStorage;
+  } catch {
+  }
+  return null;
+}
+function readCacheEntry(storage, cacheKey) {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+function writeCacheEntry(storage, cacheKey, entry) {
+  if (!storage) return;
+  try {
+    storage.setItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
+  } catch {
+  }
+}
+function createNexusMindApiClient(ctx, options) {
+  const baseUrl = (options.baseUrl || NEXUSMIND_API_BASE_URL).replace(/\/+$/, "");
+  const mcpUrl = options.mcpUrl || `${baseUrl}/mcp`;
+  const timeoutMs = options.timeoutMs ?? 1e4;
+  const nowFn = options.now || (() => /* @__PURE__ */ new Date());
+  const userAgent = options.userAgent || "BuzzDesktop/NexusMindPlugin-v2";
+  const storage = resolveStorage(options.storage);
+  async function requestResource(params) {
+    var _a;
+    const qs = buildQueryString(params.query);
+    const route = `${params.path}${qs}`;
+    const fullUrl = `${baseUrl}${route}`;
+    const cached = readCacheEntry(storage, params.cacheKey);
+    const buildFailureState = (error) => {
+      if (cached) {
+        return {
+          status: "stale",
+          data: cached.data,
+          fetched_at: cached.fetched_at,
+          source: "cache",
+          route,
+          error
+        };
+      }
+      return {
+        status: "error",
+        data: null,
+        fetched_at: null,
+        source: "none",
+        route,
+        error
+      };
+    };
+    const buildSuccessState = (data, source) => {
+      const fetched_at = nowFn().toISOString();
+      writeCacheEntry(storage, params.cacheKey, { data, fetched_at, source });
+      const empty = data === null || data === void 0 || (params.isEmpty ? params.isEmpty(data) : false);
+      return {
+        status: empty ? "empty" : "live",
+        data,
+        fetched_at,
+        source,
+        route
+      };
+    };
+    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
+      return buildFailureState({ http_status: null, message: "ctx.host.request indisponível" });
+    }
+    const rawToken = await options.getToken();
+    const token = typeof rawToken === "string" ? rawToken.trim() : "";
+    if (!token) {
+      return buildFailureState({ http_status: 401, message: "Token de autenticação ausente" });
+    }
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "User-Agent": userAgent
+    };
+    let serializedBody;
+    if (params.method === "POST" && params.body !== void 0) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(params.body);
+    }
+    let restError = null;
+    try {
+      const res = await ctx.host.request({
+        url: fullUrl,
+        method: params.method,
+        headers,
+        body: serializedBody,
+        timeoutMs
+      });
+      const unwrapped = unwrapApiEnvelope(res.body, res.status);
+      if (unwrapped.ok) {
+        return buildSuccessState(unwrapped.data, "rest");
+      }
+      restError = unwrapped.error;
+    } catch (err) {
+      restError = {
+        http_status: null,
+        message: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar NexusMind"
+      };
+    }
+    const shouldTryMcp = Boolean(params.mcpFallback) && (restError.http_status === 401 || restError.http_status === 403) && isMcpToken(token);
+    if (shouldTryMcp && params.mcpFallback) {
+      try {
+        const mcpArgs = params.mcpFallback.buildArguments ? params.mcpFallback.buildArguments() : {};
+        const mcpRes = await ctx.host.request({
+          url: mcpUrl,
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+            "User-Agent": userAgent
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: params.mcpFallback.toolName,
+              arguments: mcpArgs
+            }
+          }),
+          timeoutMs
+        });
+        const parsedMcp = parseMcpToolResponse$1(mcpRes.body, mcpRes.status);
+        if (parsedMcp.ok) {
+          return buildSuccessState(parsedMcp.data, "mcp");
+        }
+        return buildFailureState(parsedMcp.error);
+      } catch (err) {
+        return buildFailureState({
+          http_status: restError.http_status,
+          message: (err == null ? void 0 : err.message) ? String(err.message) : restError.message
+        });
+      }
+    }
+    return buildFailureState(restError);
+  }
+  return {
+    getUserProfile() {
+      return requestResource({
+        method: "GET",
+        path: "/user/profile",
+        cacheKey: "user_profile",
+        mcpFallback: { toolName: "user_get_profile" }
+      });
+    },
+    getWalletBalance() {
+      return requestResource({
+        method: "GET",
+        path: "/wallet/balance",
+        cacheKey: "wallet_balance"
+      });
+    },
+    getPlatformQuotas() {
+      return requestResource({
+        method: "GET",
+        path: "/user/platform-quotas",
+        cacheKey: "user_platform_quotas",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.platform_quotas) || d.platform_quotas.length === 0
+      });
+    },
+    getDashboardSnapshotV2(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/snapshot-v2",
+        query: params,
+        cacheKey: `dashboard_snapshot_v2:${qs || "default"}`
+      });
+    },
+    getDashboardStats() {
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/stats",
+        cacheKey: "dashboard_stats",
+        mcpFallback: { toolName: "user_get_dashboard" }
+      });
+    },
+    getDashboardTrend(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/trend",
+        query: params,
+        cacheKey: `dashboard_trend:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.trend) || d.trend.length === 0
+      });
+    },
+    getDashboardModels(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/dashboard/models",
+        query: params,
+        cacheKey: `dashboard_models:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0
+      });
+    },
+    getUsageStats(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/stats",
+        query: params,
+        cacheKey: `usage_stats:${qs || "default"}`,
+        mcpFallback: {
+          toolName: "user_get_usage_stats",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsage(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage",
+        query: params,
+        cacheKey: `usage_list:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0,
+        mcpFallback: {
+          toolName: "user_list_usage",
+          buildArguments: () => params ? { query: params } : {}
+        }
+      });
+    },
+    listUsageErrors(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/usage/errors",
+        query: params,
+        cacheKey: `usage_errors:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    listApiKeys(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/keys",
+        query: params,
+        cacheKey: `api_keys:${qs || "default"}`,
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
+      });
+    },
+    listAvailableGroups() {
+      return requestResource({
+        method: "GET",
+        path: "/groups/available",
+        cacheKey: "groups_available",
+        isEmpty: (d) => !Array.isArray(d) || d.length === 0
+      });
+    },
+    getUserGroupRates() {
+      return requestResource({
+        method: "GET",
+        path: "/groups/rates",
+        cacheKey: "groups_rates",
+        isEmpty: (d) => !d || typeof d !== "object" || Object.keys(d).length === 0
+      });
+    },
+    getApiKeysUsage(apiKeyIds) {
+      const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
+      return requestResource({
+        method: "POST",
+        path: "/usage/dashboard/api-keys-usage",
+        body: { api_key_ids: apiKeyIds },
+        cacheKey: `api_keys_usage:${sortedIds.join(",") || "empty"}`,
+        isEmpty: (d) => !(d == null ? void 0 : d.stats) || Object.keys(d.stats).length === 0
+      });
+    },
+    listAvailableChannels() {
+      return requestResource({
+        method: "GET",
+        path: "/channels/available",
+        cacheKey: "channels_available",
+        isEmpty: (d) => !Array.isArray(d) || d.length === 0
+      });
+    },
+    getSubscriptionsSummary() {
+      return requestResource({
+        method: "GET",
+        path: "/subscriptions/summary",
+        cacheKey: "subscriptions_summary",
+        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.subscriptions) || d.subscriptions.length === 0
+      });
+    },
+    getChannelMonitorV2Snapshot(params) {
+      const qs = buildQueryString(params);
+      return requestResource({
+        method: "GET",
+        path: "/channel-monitor-v2/snapshot",
+        query: params,
+        cacheKey: `channel_monitor_v2_snapshot:${qs || "default"}`
+      });
+    }
+  };
+}
+const SESSION_ID_PREFIX = "buzz-agent:";
+const UNATTRIBUTED_AGENT = "não atribuído";
+function extractAgentFromSessionId(sessionId) {
+  if (typeof sessionId !== "string") return UNATTRIBUTED_AGENT;
+  const raw = sessionId.trim();
+  if (!raw || !raw.toLowerCase().startsWith(SESSION_ID_PREFIX)) {
+    return UNATTRIBUTED_AGENT;
+  }
+  const rest = raw.slice(SESSION_ID_PREFIX.length);
+  const colonIdx = rest.indexOf(":");
+  const slug = (colonIdx === -1 ? rest : rest.slice(0, colonIdx)).trim().toLowerCase();
+  return slug || UNATTRIBUTED_AGENT;
+}
+function computePercentile(values, p) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const ordered = [...values].sort((a, b) => a - b);
+  const n = ordered.length;
+  const idx = Math.max(0, Math.min(n - 1, Math.ceil(p / 100 * n) - 1));
+  const val = ordered[idx];
+  return Number.isInteger(val) ? val : Math.round(val * 1e3) / 1e3;
+}
+function toNonNegInt(value) {
+  if (typeof value === "boolean" || value == null) return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.trunc(num);
+}
+function toNonNegFloat(value) {
+  if (typeof value === "boolean" || value == null) return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return num;
+}
+function toOptionalMs(value) {
+  if (typeof value === "boolean" || value == null) return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
+}
+function round6(value) {
+  return Math.round(value * 1e6) / 1e6;
+}
+function isUsageLogError(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.is_error === true) return true;
+  if (typeof entry.error === "string" && entry.error.trim().length > 0) return true;
+  if (entry.error && typeof entry.error === "object" && Object.keys(entry.error).length > 0) {
+    return true;
+  }
+  const st = String(entry.status || "").trim().toLowerCase();
+  if (st === "error" || st === "failed" || st === "failure") return true;
+  for (const rawCode of [entry.status_code, entry.http_status]) {
+    if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode >= 400) {
+      return true;
+    }
+  }
+  return false;
+}
+function createBucket() {
+  return {
+    requests: 0,
+    errorCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    actualCost: 0,
+    totalCost: 0,
+    durations: [],
+    firstTokens: []
+  };
+}
+function accumulate(bucket, entry) {
+  bucket.requests += 1;
+  if (isUsageLogError(entry)) {
+    bucket.errorCount += 1;
+  }
+  bucket.inputTokens += toNonNegInt(entry.input_tokens);
+  bucket.outputTokens += toNonNegInt(entry.output_tokens);
+  bucket.cacheCreationTokens += toNonNegInt(entry.cache_creation_tokens);
+  bucket.cacheReadTokens += toNonNegInt(entry.cache_read_tokens);
+  bucket.actualCost += toNonNegFloat(entry.actual_cost);
+  bucket.totalCost += toNonNegFloat(entry.total_cost);
+  const dur = toOptionalMs(entry.duration_ms);
+  if (dur !== null) bucket.durations.push(dur);
+  const ft = toOptionalMs(entry.first_token_ms);
+  if (ft !== null) bucket.firstTokens.push(ft);
+}
+function finalizeBucket(bucket) {
+  const reqs = bucket.requests;
+  const errs = bucket.errorCount;
+  const cacheTotal = bucket.cacheCreationTokens + bucket.cacheReadTokens;
+  const totalTokens = bucket.inputTokens + bucket.outputTokens + cacheTotal;
+  return {
+    requests: reqs,
+    error_count: errs,
+    error_rate: reqs > 0 ? round6(errs / reqs) : 0,
+    tokens: {
+      input: bucket.inputTokens,
+      output: bucket.outputTokens,
+      cache_creation: bucket.cacheCreationTokens,
+      cache_read: bucket.cacheReadTokens,
+      cache: cacheTotal,
+      total: totalTokens
+    },
+    actual_cost: round6(bucket.actualCost),
+    total_cost: round6(bucket.totalCost),
+    duration_ms: {
+      p50: computePercentile(bucket.durations, 50),
+      p95: computePercentile(bucket.durations, 95)
+    },
+    first_token_ms: {
+      p50: computePercentile(bucket.firstTokens, 50),
+      p95: computePercentile(bucket.firstTokens, 95)
+    }
+  };
+}
+function aggregateUsageByAgent(logs) {
+  const buckets = /* @__PURE__ */ new Map();
+  const overall = createBucket();
+  let attributedRequests = 0;
+  let unattributedRequests = 0;
+  for (const entry of logs || []) {
+    if (!entry || typeof entry !== "object") continue;
+    const agent = extractAgentFromSessionId(entry.session_id);
+    if (agent === UNATTRIBUTED_AGENT) {
+      unattributedRequests += 1;
+    } else {
+      attributedRequests += 1;
+    }
+    let bucket = buckets.get(agent);
+    if (!bucket) {
+      bucket = createBucket();
+      buckets.set(agent, bucket);
+    }
+    accumulate(bucket, entry);
+    accumulate(overall, entry);
+  }
+  const agents = Array.from(buckets.entries()).map(([agent, bucket]) => ({
+    agent,
+    ...finalizeBucket(bucket)
+  }));
+  agents.sort((a, b) => {
+    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
+    if (b.requests !== a.requests) return b.requests - a.requests;
+    return a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0;
+  });
+  const overallSummary = finalizeBucket(overall);
+  return {
+    agents,
+    totals: {
+      ...overallSummary,
+      attributed_requests: attributedRequests,
+      unattributed_requests: unattributedRequests
+    }
   };
 }
 function resolveNativeAgentActivityTab(ctx, target) {
@@ -3491,7 +4187,7 @@ function createNexusAgentActivityDrawer(ctx) {
     const rawAgent = (resolved == null ? void 0 : resolved.rawAgent) || null;
     const ActivityTabComponent = (resolved == null ? void 0 : resolved.ActivityTabComponent) || null;
     const displayName = (rawAgent == null ? void 0 : rawAgent.name) || target.name || target.agentKey || "Agente";
-    const modelLabel = ((_a = rawAgent == null ? void 0 : rawAgent.config) == null ? void 0 : _a.model) ? `${((_b = rawAgent == null ? void 0 : rawAgent.config) == null ? void 0 : _b.provider) || "goose"} · ${rawAgent.config.model}` : "";
+    const modelLabel = ((_a = rawAgent == null ? void 0 : rawAgent.config) == null ? void 0 : _a.model) ? `${((_b = rawAgent == null ? void 0 : rawAgent.config) == null ? void 0 : _b.provider) || "goose"} / ${rawAgent.config.model}` : "";
     const resetKey = `${(rawAgent == null ? void 0 : rawAgent.key) || target.agentKey || ""}:${target.channelId || ""}:${target.opening}`;
     return h(
       "div",
@@ -3558,19 +4254,31 @@ function createNexusAgentActivityDrawer(ctx) {
             src: rawAgent.picture,
             alt: displayName,
             style: {
-              width: "26px",
-              height: "26px",
-              borderRadius: "6px",
-              objectFit: "cover",
-              border: "1px solid var(--nm-border)",
+              width: "28px",
+              height: "28px",
+              objectFit: "contain",
+              display: "block",
               flexShrink: 0
             }
-          }) : h("span", { className: "nm-brand-icon", style: { width: "26px", height: "26px", fontSize: "11px" } }, displayName.charAt(0).toUpperCase()),
+          }) : h(
+            "span",
+            {
+              style: {
+                width: "28px",
+                textAlign: "center",
+                fontSize: "12px",
+                fontWeight: 600,
+                color: "var(--text-secondary, var(--nm-fg-secondary))",
+                flexShrink: 0
+              }
+            },
+            displayName.slice(0, 2).toUpperCase()
+          ),
           h(
             "div",
             { style: { flex: 1, minWidth: 0 } },
-            h("div", { style: { fontWeight: 600, fontSize: "13px", color: "var(--nm-fg)" } }, `${displayName} · Atividade`),
-            modelLabel && h("div", { className: "nm-mono", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, modelLabel)
+            h("div", { style: { fontWeight: 600, fontSize: "13px", color: "var(--nm-fg)" } }, `Atividade de ${displayName}`),
+            modelLabel && h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, modelLabel)
           ),
           h(
             "button",
@@ -3623,6 +4331,93 @@ function isFreeModel(modelId) {
   const low = String(modelId || "").toLowerCase();
   return low.includes(":free") || low.includes("-free") || low.endsWith("free");
 }
+function normalizeSlug(raw) {
+  return String(raw || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+function getAgentInitials(name) {
+  const clean = String(name || "").trim();
+  if (!clean) return "AG";
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0].charAt(0)}${parts[1].charAt(0)}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+function formatAgentSpendPtBr(usd) {
+  if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0) return "—";
+  return `US$ ${usd.toLocaleString("pt-BR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  })}`;
+}
+function formatAgentRequestsPtBr(requests) {
+  if (typeof requests !== "number" || !Number.isFinite(requests) || requests <= 0) return "—";
+  return Math.trunc(requests).toLocaleString("pt-BR");
+}
+function formatAgentRelativeUsage(iso, nowMs = Date.now()) {
+  if (!iso) return "—";
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return "—";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
+  if (diffSec < 60) return "agora";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `há ${diffMin} min`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `há ${diffHours} h`;
+  const diffDays = Math.floor(diffHours / 24);
+  return diffDays === 1 ? "há 1 dia" : `há ${diffDays} dias`;
+}
+function buildAgentUsage30dMap(logs) {
+  const map = {};
+  for (const entry of logs || []) {
+    if (!entry || typeof entry !== "object") continue;
+    const slug = extractAgentFromSessionId(entry.session_id);
+    if (!slug || slug === UNATTRIBUTED_AGENT) continue;
+    const key = normalizeSlug(slug);
+    if (!key) continue;
+    if (!map[key]) {
+      map[key] = { cost30dUsd: 0, requests30d: 0, lastUsedAt: null };
+    }
+    const bucket = map[key];
+    bucket.requests30d += 1;
+    const costRaw = entry.actual_cost ?? entry.total_cost;
+    const cost = typeof costRaw === "number" && Number.isFinite(costRaw) && costRaw > 0 ? costRaw : 0;
+    bucket.cost30dUsd += cost;
+    if (typeof entry.created_at === "string" && entry.created_at.trim()) {
+      const ts = Date.parse(entry.created_at);
+      const prevTs = bucket.lastUsedAt ? Date.parse(bucket.lastUsedAt) : NaN;
+      if (Number.isFinite(ts) && (!Number.isFinite(prevTs) || ts > prevTs)) {
+        bucket.lastUsedAt = entry.created_at;
+      }
+    }
+  }
+  return map;
+}
+function resolveAgentUsageMetric(agent, usageMap) {
+  if (!usageMap || typeof usageMap !== "object") {
+    return { cost30dUsd: 0, requests30d: 0, lastUsedAt: null };
+  }
+  const candidates = /* @__PURE__ */ new Set();
+  const keyNorm = normalizeSlug(agent.key);
+  const nameNorm = normalizeSlug(agent.name);
+  if (agent.key) candidates.add(agent.key);
+  if (keyNorm) candidates.add(keyNorm);
+  if (nameNorm) candidates.add(nameNorm);
+  for (const base of [keyNorm, nameNorm]) {
+    if (!base) continue;
+    if (base.startsWith("orgfy-")) candidates.add(base.slice("orgfy-".length));
+    if (base.startsWith("agent-")) candidates.add(base.slice("agent-".length));
+  }
+  for (const cand of candidates) {
+    const direct = usageMap[cand];
+    if (direct) return direct;
+  }
+  for (const [slug, metric] of Object.entries(usageMap)) {
+    const slugNorm = normalizeSlug(slug);
+    if (slugNorm && candidates.has(slugNorm)) return metric;
+  }
+  return { cost30dUsd: 0, requests30d: 0, lastUsedAt: null };
+}
 function readBuzzAgents(ctx) {
   var _a, _b;
   try {
@@ -3635,15 +4430,17 @@ function readBuzzAgents(ctx) {
     for (const pool of [snap.agents, snap.running]) {
       if (!Array.isArray(pool)) continue;
       for (const raw of pool) {
-        const key = String((raw == null ? void 0 : raw.key) || "");
+        const key = String((raw == null ? void 0 : raw.key) || "").trim();
         if (!key || seen.has(key)) continue;
         seen.add(key);
         const cfg = (raw == null ? void 0 : raw.config) && typeof raw.config === "object" ? raw.config : {};
+        const name = String((raw == null ? void 0 : raw.name) || (cfg == null ? void 0 : cfg.name) || key).trim() || key;
+        const picture = typeof (raw == null ? void 0 : raw.picture) === "string" && raw.picture.trim() ? raw.picture.trim() : void 0;
         list.push({
           key,
           pubkey: typeof (raw == null ? void 0 : raw.pubkey) === "string" ? raw.pubkey : void 0,
-          name: String((raw == null ? void 0 : raw.name) || (cfg == null ? void 0 : cfg.name) || key),
-          picture: typeof (raw == null ? void 0 : raw.picture) === "string" ? raw.picture : void 0,
+          name,
+          picture,
           running: runningKeys.has(key) || (raw == null ? void 0 : raw.status) === "running",
           provider: String((cfg == null ? void 0 : cfg.provider) || "padrão"),
           model: String((cfg == null ? void 0 : cfg.model) || "padrão"),
@@ -3654,7 +4451,7 @@ function readBuzzAgents(ctx) {
     }
     return list.sort((a, b) => {
       if (a.running !== b.running) return a.running ? -1 : 1;
-      return a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name, "pt-BR");
     });
   } catch {
     return [];
@@ -3671,7 +4468,12 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
     onNotify,
     vipPolicy,
     onToggleVipAgent,
-    onFailoverAgent
+    onFailoverAgent,
+    token,
+    loadToken,
+    agentUsageBySlug,
+    renderModelMark,
+    nowMs
   }) {
     const [agents, setAgents] = React.useState(() => readBuzzAgents(ctx));
     const [search, setSearch] = React.useState("");
@@ -3681,6 +4483,8 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
     const [bestModelInfo, setBestModelInfo] = React.useState(null);
     const [activityTarget, setActivityTarget] = React.useState(null);
     const [openMenuAgentKey, setOpenMenuAgentKey] = React.useState(null);
+    const [fetchedUsageMap, setFetchedUsageMap] = React.useState({});
+    const [unusedExpanded, setUnusedExpanded] = React.useState(false);
     const refreshAgents = React.useCallback(() => {
       setAgents(readBuzzAgents(ctx));
     }, []);
@@ -3700,6 +4504,46 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
       }
       return void 0;
     }, [refreshAgents]);
+    React.useEffect(() => {
+      if (agentUsageBySlug) return;
+      if (!token && typeof loadToken !== "function") return;
+      let active = true;
+      (async () => {
+        var _a;
+        try {
+          let tok = String(token || "").trim();
+          if (!tok && typeof loadToken === "function") {
+            tok = String(await loadToken() || "").trim();
+          }
+          if (!tok || tok === "connected") return;
+          const now = /* @__PURE__ */ new Date();
+          const start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1e3);
+          const pad = (n) => String(n).padStart(2, "0");
+          const fmtDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          const client = createNexusMindApiClient(ctx, {
+            getToken: () => tok,
+            userAgent: "BuzzDesktop/NexusMindPlugin-v3"
+          });
+          const res = await client.listUsage({
+            page: 1,
+            page_size: 200,
+            start_date: fmtDate(start),
+            end_date: fmtDate(now),
+            sort_by: "created_at",
+            sort_order: "desc"
+          });
+          if (!active) return;
+          const items = Array.isArray((_a = res.data) == null ? void 0 : _a.items) ? res.data.items : [];
+          if (items.length > 0) {
+            setFetchedUsageMap(buildAgentUsage30dMap(items));
+          }
+        } catch {
+        }
+      })();
+      return () => {
+        active = false;
+      };
+    }, [token, agentUsageBySlug]);
     React.useEffect(() => {
       let active = true;
       loadGatewayUsageByModel(ctx).then((loaded) => {
@@ -3725,25 +4569,56 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
         active = false;
       };
     }, [models, disabledModels, modelTests]);
+    const effectiveUsageMap = agentUsageBySlug ?? fetchedUsageMap;
     const activeCatalogOptions = React.useMemo(() => {
-      const disabledSet = new Set(disabledModels);
-      const list = models.filter((m) => (m == null ? void 0 : m.id) && !disabledSet.has(m.id)).map((m) => ({
+      const disabledSet = new Set(disabledModels || []);
+      const list = (models || []).filter((m) => (m == null ? void 0 : m.id) && !disabledSet.has(m.id)).map((m) => ({
         id: String(m.id),
         group: String(m.primaryGroup || Array.isArray(m.groups) && m.groups[0] || "nexusmind_openai")
       }));
       if (list.length > 0) return list;
-      return Object.values(groups).map((g) => ({ id: g.defaultModel, group: g.id }));
+      return Object.values(groups || {}).map((g) => ({ id: g.defaultModel, group: g.id }));
     }, [models, disabledModels]);
-    const filteredAgents = React.useMemo(() => {
+    const enrichedAgents = React.useMemo(() => {
+      return agents.map((agent) => {
+        const usage = resolveAgentUsageMetric(agent, effectiveUsageMap);
+        const hasUsage = usage.cost30dUsd > 0 || usage.requests30d > 0 || Boolean(usage.lastUsedAt);
+        return { agent, usage, hasUsage };
+      }).sort((a, b) => {
+        if (b.usage.cost30dUsd !== a.usage.cost30dUsd) {
+          return b.usage.cost30dUsd - a.usage.cost30dUsd;
+        }
+        if (b.usage.requests30d !== a.usage.requests30d) {
+          return b.usage.requests30d - a.usage.requests30d;
+        }
+        if (a.agent.running !== b.agent.running) {
+          return a.agent.running ? -1 : 1;
+        }
+        return a.agent.name.localeCompare(b.agent.name, "pt-BR");
+      });
+    }, [agents, effectiveUsageMap]);
+    const filteredEnriched = React.useMemo(() => {
       const q = search.trim().toLowerCase();
-      return agents.filter((a) => {
-        if (filterOnlyFree && !isFreeModel(a.model)) return false;
-        if (q && !a.name.toLowerCase().includes(q) && !a.model.toLowerCase().includes(q) && !a.provider.toLowerCase().includes(q)) {
+      return enrichedAgents.filter(({ agent }) => {
+        if (filterOnlyFree && !isFreeModel(agent.model)) return false;
+        if (q && !agent.name.toLowerCase().includes(q) && !agent.model.toLowerCase().includes(q) && !agent.provider.toLowerCase().includes(q)) {
           return false;
         }
         return true;
       });
-    }, [agents, search, filterOnlyFree]);
+    }, [enrichedAgents, search, filterOnlyFree]);
+    const usedAgents = React.useMemo(
+      () => filteredEnriched.filter((item) => item.hasUsage),
+      [filteredEnriched]
+    );
+    const unusedAgents = React.useMemo(
+      () => filteredEnriched.filter((item) => !item.hasUsage),
+      [filteredEnriched]
+    );
+    const hasAnyUsed = usedAgents.length > 0;
+    const primaryRows = hasAnyUsed ? usedAgents : filteredEnriched;
+    const collapsibleUnusedRows = hasAnyUsed ? unusedAgents : [];
+    const showUnusedRows = unusedExpanded || search.trim().length > 0;
     const freeAgentsCount = React.useMemo(
       () => agents.filter((a) => isFreeModel(a.model)).length,
       [agents]
@@ -3751,6 +4626,10 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
     const runningCount = React.useMemo(
       () => agents.filter((a) => a.running).length,
       [agents]
+    );
+    const totalSpend30d = React.useMemo(
+      () => enrichedAgents.reduce((acc, item) => acc + item.usage.cost30dUsd, 0),
+      [enrichedAgents]
     );
     const ROUTER_TIER_OPTIONS = [
       { id: "tier/vip-iris", group: "nexusmind_router", label: "tier/vip-iris (VIP Iris, sticky retry)" },
@@ -3873,10 +4752,355 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
       } catch {
       }
     };
+    const renderAgentRow = (item) => {
+      const { agent, usage } = item;
+      const isSaving = savingKey === agent.key;
+      const agentIsFree = isFreeModel(agent.model);
+      const selectedDraft = draftModelByAgent[agent.key] ?? agent.model;
+      const hasPendingChange = Boolean(selectedDraft && selectedDraft !== agent.model);
+      const isVip = Boolean(vipPolicy && isVipAgent(agent.name, vipPolicy));
+      const canUseTop1 = Boolean(
+        bestModelInfo && !isVip && agent.model !== bestModelInfo.model
+      );
+      const isMenuOpen = openMenuAgentKey === agent.key;
+      const modelMark = typeof renderModelMark === "function" ? renderModelMark(agent.model, agent.provider) : null;
+      const menuItemStyle = {
+        width: "100%",
+        textAlign: "left",
+        padding: "6px 10px",
+        borderRadius: "6px",
+        border: "none",
+        backgroundColor: "transparent",
+        color: "var(--text-primary, var(--nm-fg))",
+        fontSize: "12px",
+        fontFamily: "inherit",
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "8px",
+        whiteSpace: "nowrap"
+      };
+      return h(
+        "tr",
+        { key: agent.key, "data-agent-row": agent.key },
+        // Agente: avatar direto sem caixa/fundo/borda/border-radius + nome + estado LED
+        h(
+          "td",
+          null,
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 } },
+            agent.picture ? h("img", {
+              src: agent.picture,
+              alt: agent.name,
+              "data-agent-avatar": "image",
+              style: {
+                width: "30px",
+                height: "30px",
+                objectFit: "contain",
+                display: "block",
+                flexShrink: 0
+              }
+            }) : h(
+              "span",
+              {
+                "data-agent-avatar": "initials",
+                "aria-hidden": "true",
+                style: {
+                  width: "30px",
+                  display: "inline-block",
+                  textAlign: "center",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  color: "var(--text-secondary, var(--nm-fg-secondary))",
+                  flexShrink: 0
+                }
+              },
+              getAgentInitials(agent.name)
+            ),
+            h(
+              "div",
+              { style: { minWidth: 0 } },
+              h(
+                "div",
+                { style: { display: "flex", alignItems: "center", gap: "6px" } },
+                h("span", { style: { fontWeight: 600, color: "var(--text-primary, var(--nm-fg))" } }, agent.name),
+                isVip && h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "10px", padding: "1px 6px" } }, "VIP")
+              ),
+              h(
+                "div",
+                {
+                  style: {
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    fontSize: "11.5px",
+                    color: "var(--text-secondary, var(--nm-muted))"
+                  }
+                },
+                h("span", {
+                  "data-agent-led": agent.running ? "online" : "inactive",
+                  style: {
+                    width: "6px",
+                    height: "6px",
+                    borderRadius: "50%",
+                    backgroundColor: agent.running ? "var(--nm-ok)" : "var(--nm-muted)",
+                    flexShrink: 0
+                  }
+                }),
+                agent.running ? "Online" : "Inativo"
+              )
+            )
+          )
+        ),
+        // Modelo atual (com ponto de extensão renderModelMark sem criar SVG)
+        h(
+          "td",
+          { style: { fontSize: "12.5px", color: "var(--text-primary, var(--nm-fg))" } },
+          h(
+            "div",
+            { style: { display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
+            modelMark ? h("span", { "data-agent-model-mark": "true" }, modelMark) : null,
+            h("span", null, agent.model),
+            agentIsFree && h(
+              "span",
+              {
+                className: "nm-pill",
+                "data-tone": "warn",
+                style: { fontSize: "10px", padding: "1px 6px" }
+              },
+              "Grátis"
+            )
+          )
+        ),
+        // Gasto 30 d em US$ pt-BR
+        h(
+          "td",
+          {
+            className: "nm-num",
+            "data-agent-spend": agent.key,
+            style: {
+              fontSize: "12.5px",
+              fontWeight: usage.cost30dUsd > 0 ? 600 : 400,
+              color: usage.cost30dUsd > 0 ? "var(--text-primary, var(--nm-fg))" : "var(--text-tertiary, var(--nm-muted))",
+              whiteSpace: "nowrap"
+            }
+          },
+          formatAgentSpendPtBr(usage.cost30dUsd)
+        ),
+        // Requisições 30 d
+        h(
+          "td",
+          {
+            className: "nm-num",
+            "data-agent-requests": agent.key,
+            style: {
+              fontSize: "12.5px",
+              color: usage.requests30d > 0 ? "var(--text-secondary, var(--nm-fg-secondary))" : "var(--text-tertiary, var(--nm-muted))",
+              whiteSpace: "nowrap"
+            }
+          },
+          formatAgentRequestsPtBr(usage.requests30d)
+        ),
+        // Último uso relativo
+        h(
+          "td",
+          {
+            className: "nm-num",
+            "data-agent-last-used": agent.key,
+            style: {
+              fontSize: "12px",
+              color: "var(--text-secondary, var(--nm-muted))",
+              whiteSpace: "nowrap"
+            }
+          },
+          formatAgentRelativeUsage(usage.lastUsedAt, nowMs)
+        ),
+        // Select para trocar modelo
+        h(
+          "td",
+          null,
+          h(
+            "select",
+            {
+              className: "nm-select",
+              "data-agent-model-select": agent.key,
+              "aria-label": `Modelo de ${agent.name}`,
+              value: selectedDraft,
+              onChange: (e) => setDraftModelByAgent((prev) => ({ ...prev, [agent.key]: e.target.value })),
+              style: { fontSize: "12px", maxWidth: "200px" }
+            },
+            !ROUTER_TIER_OPTIONS.some((o) => o.id === agent.model) && !activeCatalogOptions.some((o) => o.id === agent.model) && h("option", { key: "__current", value: agent.model }, agent.model),
+            h(
+              "optgroup",
+              { key: "__tiers", label: "Roteador local (auto-fallback)" },
+              ROUTER_TIER_OPTIONS.map(
+                (opt) => h("option", { key: opt.id, value: opt.id }, opt.label)
+              )
+            ),
+            h(
+              "optgroup",
+              { key: "__models", label: "Modelos diretos (catálogo)" },
+              activeCatalogOptions.slice(0, 80).map(
+                (opt) => h(
+                  "option",
+                  { key: opt.id, value: opt.id },
+                  `${opt.id} (${opt.group.replace("nexusmind_", "")})`
+                )
+              )
+            )
+          )
+        ),
+        // Ações: Salvar apenas com mudança pendente + menu "…"
+        h(
+          "td",
+          { style: { whiteSpace: "nowrap" } },
+          h(
+            "div",
+            { style: { display: "inline-flex", alignItems: "center", gap: "6px", position: "relative" } },
+            hasPendingChange && h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "primary",
+                "data-agent-save": agent.key,
+                onClick: () => handleSaveAgentModel(agent, selectedDraft),
+                disabled: isSaving,
+                style: { padding: "4px 10px", fontSize: "11.5px" }
+              },
+              isSaving ? "Salvando..." : "Salvar"
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "ghost",
+                "data-agent-menu-trigger": agent.key,
+                "aria-label": `Mais ações para ${agent.name}`,
+                "aria-haspopup": "menu",
+                "aria-expanded": isMenuOpen ? "true" : "false",
+                onClick: () => setOpenMenuAgentKey((prev) => prev === agent.key ? null : agent.key),
+                title: `Mais ações para ${agent.name}`,
+                style: { padding: "4px 9px", fontSize: "14px", lineHeight: "16px", fontWeight: 600 }
+              },
+              "…"
+            ),
+            isMenuOpen && h(
+              "div",
+              {
+                role: "menu",
+                "aria-label": `Ações para ${agent.name}`,
+                "data-agent-menu-panel": agent.key,
+                style: {
+                  position: "absolute",
+                  right: 0,
+                  top: "calc(100% + 4px)",
+                  zIndex: 30,
+                  minWidth: "164px",
+                  backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                  border: "1px solid var(--border-primary, var(--nm-border))",
+                  borderRadius: "10px",
+                  padding: "4px",
+                  boxShadow: "0 8px 24px rgba(0, 0, 0, 0.22)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "2px"
+                }
+              },
+              h(
+                "button",
+                {
+                  type: "button",
+                  role: "menuitem",
+                  "data-agent-action": "activity",
+                  style: menuItemStyle,
+                  onClick: () => {
+                    setOpenMenuAgentKey(null);
+                    setActivityTarget({
+                      agentKey: agent.key,
+                      pubkey: agent.pubkey,
+                      name: agent.name,
+                      opening: Date.now()
+                    });
+                  },
+                  title: `Ver atividade nativa de ${agent.name}`
+                },
+                "Atividade"
+              ),
+              onToggleVipAgent && vipPolicy && h(
+                "button",
+                {
+                  type: "button",
+                  role: "menuitem",
+                  "data-agent-action": "vip",
+                  style: menuItemStyle,
+                  onClick: () => {
+                    setOpenMenuAgentKey(null);
+                    onToggleVipAgent(agent.name);
+                  },
+                  title: isVip ? "Agente VIP protegido contra troca automática (clique para liberar)" : "Proteger como agente VIP (Iris/Conselho)"
+                },
+                isVip ? "VIP ✓" : "VIP"
+              ),
+              onFailoverAgent && h(
+                "button",
+                {
+                  type: "button",
+                  role: "menuitem",
+                  "data-agent-action": "failover",
+                  disabled: isSaving,
+                  style: menuItemStyle,
+                  onClick: async () => {
+                    setOpenMenuAgentKey(null);
+                    setSavingKey(agent.key);
+                    try {
+                      await onFailoverAgent(agent.key);
+                      refreshAgents();
+                    } finally {
+                      setSavingKey(null);
+                    }
+                  },
+                  title: "Executar failover inteligente respeitando isolamento VIP"
+                },
+                "Failover"
+              ),
+              canUseTop1 && h(
+                "button",
+                {
+                  type: "button",
+                  role: "menuitem",
+                  "data-agent-action": "use-top1",
+                  disabled: isSaving,
+                  style: menuItemStyle,
+                  onClick: () => {
+                    setOpenMenuAgentKey(null);
+                    handleSaveAgentModel(agent, bestModelInfo.model, bestModelInfo.group);
+                  },
+                  title: `Aplicar modelo #1 do ranking (${bestModelInfo.model})`
+                },
+                "Usar #1"
+              )
+            )
+          )
+        )
+      );
+    };
+    const TABLE_COLUMNS = [
+      "Agente",
+      "Modelo atual",
+      "Gasto 30 d",
+      "Requisições",
+      "Último uso",
+      "Trocar modelo",
+      "Ações"
+    ];
     return h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "14px" } },
-      // 1. Barra de Resumo & Filtros (CodeDen + Buzz Theme)
+      { "data-agents-tab": "true", style: { display: "flex", flexDirection: "column", gap: "14px" } },
+      // 1. Barra de Resumo & Filtros
       h(
         "div",
         {
@@ -3887,23 +5111,29 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
             justifyContent: "space-between",
             flexWrap: "wrap",
             gap: "10px",
-            padding: "11px 14px",
-            fontSize: "12px"
+            padding: "12px 16px",
+            fontSize: "12.5px"
           }
         },
         h(
           "div",
-          { style: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", color: "var(--nm-fg-secondary)" } },
+          { style: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", color: "var(--text-secondary, var(--nm-fg-secondary))" } },
           h(
             "span",
             { className: "nm-num" },
             "Agentes: ",
-            h("strong", { style: { color: "var(--nm-fg)" } }, `${agents.length}`)
+            h("strong", { style: { color: "var(--text-primary, var(--nm-fg))" } }, `${agents.length}`)
           ),
           h(
             "span",
             { className: "nm-pill", "data-tone": "ok" },
             `${runningCount} online`
+          ),
+          totalSpend30d > 0 && h(
+            "span",
+            { className: "nm-num", style: { color: "var(--text-secondary, var(--nm-fg-secondary))" } },
+            "Gasto 30 d: ",
+            h("strong", { style: { color: "var(--text-primary, var(--nm-fg))" } }, formatAgentSpendPtBr(totalSpend30d))
           ),
           freeAgentsCount > 0 && h(
             "span",
@@ -3922,10 +5152,11 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
           h("input", {
             type: "text",
             className: "nm-input",
-            placeholder: "Filtrar agente ou modelo...",
+            placeholder: "Buscar agente ou modelo",
+            "aria-label": "Buscar agente ou modelo",
             value: search,
             onChange: (e) => setSearch(e.target.value),
-            style: { width: "185px", fontSize: "11.5px" }
+            style: { width: "185px", fontSize: "12px" }
           }),
           freeAgentsCount > 0 && h(
             "label",
@@ -3934,7 +5165,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "5px",
-                fontSize: "11px",
+                fontSize: "11.5px",
                 color: filterOnlyFree ? "var(--nm-warn)" : "var(--nm-muted)",
                 cursor: "pointer"
               }
@@ -3955,8 +5186,8 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
               "data-variant": "primary",
               disabled: applyingAllTiers,
               onClick: handleApplyTiersToAll,
-              title: "Padroniza todos os agentes (incluindo OrgFy Iris) no Roteador Local (nexusmind_router / tier/*)",
-              style: { padding: "5px 10px", fontSize: "11.5px" }
+              title: "Padroniza todos os agentes no Roteador Local (nexusmind_router / tier/*)",
+              style: { padding: "5px 10px", fontSize: "12px" }
             },
             applyingAllTiers ? "Aplicando tiers..." : "Aplicar tiers em todos"
           ),
@@ -3966,7 +5197,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
               type: "button",
               className: "nm-btn",
               onClick: refreshAgents,
-              style: { padding: "5px 10px", fontSize: "11.5px" }
+              style: { padding: "5px 10px", fontSize: "12px" }
             },
             "Atualizar"
           ),
@@ -3978,13 +5209,13 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
               "data-variant": "soft",
               onClick: handleOpenOrgfyFactory,
               title: "Abrir OrgFy Factory via navegação nativa do Buzz",
-              style: { padding: "5px 10px", fontSize: "11.5px" }
+              style: { padding: "5px 10px", fontSize: "12px" }
             },
             "OrgFy Factory ↗"
           )
         )
       ),
-      // 2. Tabela limpa de Agentes Buzz com Troca Direta de Modelo
+      // 2. Tabela principal de agentes (ordenados por gasto 30 d)
       h(
         "div",
         { className: "nm-card", style: { overflowX: "auto" } },
@@ -3997,320 +5228,69 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
             h(
               "tr",
               null,
-              ["Agente", "Estado", "Provedor", "Modelo atual", "Trocar modelo", "Ações"].map(
-                (col) => h("th", { key: col }, col)
-              )
+              TABLE_COLUMNS.map((col) => h("th", { key: col }, col))
             )
           ),
           h(
             "tbody",
             null,
-            filteredAgents.length === 0 ? h(
+            primaryRows.length === 0 ? h(
               "tr",
               null,
               h(
                 "td",
-                { colSpan: 6, style: { padding: "24px", textAlign: "center", color: "var(--nm-muted)" } },
+                { colSpan: TABLE_COLUMNS.length, style: { padding: "24px", textAlign: "center", color: "var(--nm-muted)" } },
                 agents.length === 0 ? "Nenhum agente retornado por ctx.agents.snapshot()." : "Nenhum agente corresponde ao filtro atual."
               )
-            ) : filteredAgents.map((agent) => {
-              const isSaving = savingKey === agent.key;
-              const agentIsFree = isFreeModel(agent.model);
-              const selectedDraft = draftModelByAgent[agent.key] ?? agent.model;
-              const hasPendingChange = Boolean(selectedDraft && selectedDraft !== agent.model);
-              const isVip = Boolean(vipPolicy && isVipAgent(agent.name, vipPolicy));
-              const canUseTop1 = Boolean(
-                bestModelInfo && !isVip && agent.model !== bestModelInfo.model
-              );
-              const isMenuOpen = openMenuAgentKey === agent.key;
-              const menuItemStyle = {
+            ) : primaryRows.map(renderAgentRow)
+          )
+        ),
+        // 3. Agentes sem uso nos últimos 30 dias (recolhido por padrão)
+        collapsibleUnusedRows.length > 0 && h(
+          "div",
+          {
+            "data-agents-unused-group": "true",
+            style: {
+              borderTop: "1px solid var(--border-primary, var(--nm-border))"
+            }
+          },
+          h(
+            "button",
+            {
+              type: "button",
+              "data-agents-unused-toggle": "true",
+              "aria-expanded": showUnusedRows ? "true" : "false",
+              onClick: () => setUnusedExpanded((prev) => !prev),
+              style: {
                 width: "100%",
-                textAlign: "left",
-                padding: "6px 10px",
-                borderRadius: "6px",
-                border: "none",
-                backgroundColor: "transparent",
-                color: "var(--text-primary, var(--nm-fg))",
-                fontSize: "12px",
-                fontFamily: "inherit",
-                cursor: "pointer",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
-                gap: "8px",
-                whiteSpace: "nowrap"
-              };
-              return h(
-                "tr",
-                { key: agent.key, "data-agent-row": agent.key },
-                // Agente (avatar real do Buzz + nome)
-                h(
-                  "td",
-                  null,
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                    agent.picture ? h("img", {
-                      src: agent.picture,
-                      alt: agent.name,
-                      style: {
-                        width: "24px",
-                        height: "24px",
-                        borderRadius: "6px",
-                        objectFit: "cover",
-                        backgroundColor: "var(--nm-inset)",
-                        border: "1px solid var(--nm-border)"
-                      }
-                    }) : h(
-                      "div",
-                      {
-                        style: {
-                          width: "24px",
-                          height: "24px",
-                          borderRadius: "6px",
-                          backgroundColor: "var(--nm-surface)",
-                          color: "var(--nm-fg-secondary)",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          fontSize: "10px",
-                          fontWeight: "600"
-                        }
-                      },
-                      agent.name.slice(0, 2).toUpperCase()
-                    ),
-                    h(
-                      "div",
-                      null,
-                      h(
-                        "div",
-                        { style: { display: "flex", alignItems: "center", gap: "6px" } },
-                        h("span", { style: { fontWeight: "600", color: "var(--nm-fg)" } }, agent.name),
-                        isVip && h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "10px", padding: "1px 6px" } }, "VIP")
-                      ),
-                      h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, agent.harness)
-                    )
-                  )
-                ),
-                // Estado (LED)
-                h(
-                  "td",
-                  null,
-                  h(
-                    "span",
-                    {
-                      style: {
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        fontSize: "12px",
-                        color: agent.running ? "var(--nm-ok)" : "var(--nm-muted)"
-                      }
-                    },
-                    h("span", {
-                      "data-agent-led": agent.running ? "online" : "inactive",
-                      style: {
-                        width: "7px",
-                        height: "7px",
-                        borderRadius: "50%",
-                        backgroundColor: agent.running ? "var(--nm-ok)" : "var(--nm-muted)",
-                        flexShrink: 0
-                      }
-                    }),
-                    agent.running ? "Online" : "Inativo"
-                  )
-                ),
-                // Provedor
-                h(
-                  "td",
-                  { style: { fontSize: "12px", color: "var(--nm-fg-secondary)" } },
-                  agent.provider.replace("nexusmind_", "")
-                ),
-                // Modelo atual
-                h(
-                  "td",
-                  { style: { fontSize: "12px", color: "var(--nm-fg)" } },
-                  h("span", null, agent.model),
-                  agentIsFree && h(
-                    "span",
-                    {
-                      className: "nm-pill",
-                      "data-tone": "warn",
-                      style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" }
-                    },
-                    "Grátis"
-                  )
-                ),
-                // Select para trocar modelo
-                h(
-                  "td",
-                  null,
-                  h(
-                    "select",
-                    {
-                      className: "nm-select",
-                      "data-agent-model-select": agent.key,
-                      value: selectedDraft,
-                      onChange: (e) => setDraftModelByAgent((prev) => ({ ...prev, [agent.key]: e.target.value })),
-                      style: { fontSize: "12px", maxWidth: "220px" }
-                    },
-                    !ROUTER_TIER_OPTIONS.some((o) => o.id === agent.model) && !activeCatalogOptions.some((o) => o.id === agent.model) && h("option", { key: "__current", value: agent.model }, agent.model),
-                    h(
-                      "optgroup",
-                      { key: "__tiers", label: "Roteador local (auto-fallback)" },
-                      ROUTER_TIER_OPTIONS.map(
-                        (opt) => h("option", { key: opt.id, value: opt.id }, opt.label)
-                      )
-                    ),
-                    h(
-                      "optgroup",
-                      { key: "__models", label: "Modelos diretos (catálogo)" },
-                      activeCatalogOptions.slice(0, 80).map(
-                        (opt) => h(
-                          "option",
-                          { key: opt.id, value: opt.id },
-                          `${opt.id} (${opt.group.replace("nexusmind_", "")})`
-                        )
-                      )
-                    )
-                  )
-                ),
-                // Ações: Salvar apenas com mudança pendente + menu "…"
-                h(
-                  "td",
-                  { style: { whiteSpace: "nowrap" } },
-                  h(
-                    "div",
-                    { style: { display: "inline-flex", alignItems: "center", gap: "6px", position: "relative" } },
-                    hasPendingChange && h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": "primary",
-                        "data-agent-save": agent.key,
-                        onClick: () => handleSaveAgentModel(agent, selectedDraft),
-                        disabled: isSaving,
-                        style: { padding: "4px 10px", fontSize: "11.5px" }
-                      },
-                      isSaving ? "Salvando..." : "Salvar"
-                    ),
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": "ghost",
-                        "data-agent-menu-trigger": agent.key,
-                        "aria-label": `Mais ações para ${agent.name}`,
-                        "aria-haspopup": "menu",
-                        "aria-expanded": isMenuOpen ? "true" : "false",
-                        onClick: () => setOpenMenuAgentKey((prev) => prev === agent.key ? null : agent.key),
-                        title: `Mais ações para ${agent.name}`,
-                        style: { padding: "4px 9px", fontSize: "14px", lineHeight: "16px", fontWeight: "600" }
-                      },
-                      "…"
-                    ),
-                    isMenuOpen && h(
-                      "div",
-                      {
-                        role: "menu",
-                        "aria-label": `Ações para ${agent.name}`,
-                        "data-agent-menu-panel": agent.key,
-                        style: {
-                          position: "absolute",
-                          right: 0,
-                          top: "calc(100% + 4px)",
-                          zIndex: 30,
-                          minWidth: "164px",
-                          backgroundColor: "var(--bg-panel, var(--nm-surface))",
-                          border: "1px solid var(--border-primary, var(--nm-border))",
-                          borderRadius: "10px",
-                          padding: "4px",
-                          boxShadow: "0 8px 24px rgba(0, 0, 0, 0.22)",
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: "2px"
-                        }
-                      },
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "menuitem",
-                          "data-agent-action": "activity",
-                          style: menuItemStyle,
-                          onClick: () => {
-                            setOpenMenuAgentKey(null);
-                            setActivityTarget({
-                              agentKey: agent.key,
-                              pubkey: agent.pubkey,
-                              name: agent.name,
-                              opening: Date.now()
-                            });
-                          },
-                          title: `Ver atividade / transcript nativo de ${agent.name}`
-                        },
-                        "Atividade"
-                      ),
-                      onToggleVipAgent && vipPolicy && h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "menuitem",
-                          "data-agent-action": "vip",
-                          style: menuItemStyle,
-                          onClick: () => {
-                            setOpenMenuAgentKey(null);
-                            onToggleVipAgent(agent.name);
-                          },
-                          title: isVip ? "Agente VIP protegido contra troca automática (clique para liberar)" : "Proteger como agente VIP (Iris/Conselho)"
-                        },
-                        isVip ? "VIP ✓" : "VIP"
-                      ),
-                      onFailoverAgent && h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "menuitem",
-                          "data-agent-action": "failover",
-                          disabled: isSaving,
-                          style: menuItemStyle,
-                          onClick: async () => {
-                            setOpenMenuAgentKey(null);
-                            setSavingKey(agent.key);
-                            try {
-                              await onFailoverAgent(agent.key);
-                              refreshAgents();
-                            } finally {
-                              setSavingKey(null);
-                            }
-                          },
-                          title: "Executar failover inteligente respeitando isolamento VIP"
-                        },
-                        "Failover"
-                      ),
-                      canUseTop1 && h(
-                        "button",
-                        {
-                          type: "button",
-                          role: "menuitem",
-                          "data-agent-action": "use-top1",
-                          disabled: isSaving,
-                          style: menuItemStyle,
-                          onClick: () => {
-                            setOpenMenuAgentKey(null);
-                            handleSaveAgentModel(agent, bestModelInfo.model, bestModelInfo.group);
-                          },
-                          title: `Aplicar modelo #1 do ranking (${bestModelInfo.model})`
-                        },
-                        "Usar #1"
-                      )
-                    )
-                  )
-                )
-              );
-            })
+                padding: "11px 16px",
+                border: "none",
+                backgroundColor: "transparent",
+                color: "var(--text-secondary, var(--nm-fg-secondary))",
+                fontSize: "12.5px",
+                fontWeight: 500,
+                cursor: "pointer",
+                textAlign: "left"
+              }
+            },
+            h(
+              "span",
+              { className: "nm-num" },
+              `Sem uso nos últimos 30 dias (${collapsibleUnusedRows.length})`
+            ),
+            h(
+              "span",
+              { style: { color: "var(--affordance-accent-prominent, var(--nm-primary-text))", fontWeight: 600 } },
+              showUnusedRows ? "Ocultar" : "Mostrar"
+            )
+          ),
+          showUnusedRows && h(
+            "table",
+            { className: "nm-table", "data-agents-unused-table": "true" },
+            h("tbody", null, collapsibleUnusedRows.map(renderAgentRow))
           )
         )
       ),
@@ -5061,7 +6041,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         setBenchProgress(`Testando 0/${candidates.length} (${scopeLabel})...`);
         const updated = await runBatchQualityBench(ctx, candidates, (done, total, latest) => {
           setBenchProgress(
-            `${done}/${total} · ${latest.model} (${latest.online ? latest.toolCallOk ? `TC OK · ${latest.qualityScore}` : `Sem TC · ${latest.qualityScore}` : latest.errorKind})`
+            `${done}/${total} — ${latest.model} (${latest.online ? latest.toolCallOk ? `TC OK (${latest.qualityScore})` : `Sem TC (${latest.qualityScore})` : latest.errorKind})`
           );
         });
         onUpdateQualityBench(updated);
@@ -5071,7 +6051,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         const failed = testedResults.filter((r) => !r.online || !r.toolCallOk).length;
         onNotify({
           type: failed > 0 ? "info" : "success",
-          text: `Bench ${scopeLabel}: ${okTc}/${testedResults.length} OK em Tool-Calling${failed > 0 ? ` · ${failed} com falha` : ""}. Ranking e OrgFy sincronizados.`
+          text: `Bench ${scopeLabel}: ${okTc}/${testedResults.length} OK em Tool-Calling${failed > 0 ? `, ${failed} com falha` : ""}. Ranking e OrgFy sincronizados.`
         });
       } finally {
         setBenchRunning(false);
@@ -5090,7 +6070,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         onUpdateQualityBench(next);
         onNotify({
           type: res.online && res.toolCallOk ? "success" : "error",
-          text: res.online && res.toolCallOk ? `${modelId}: OK (Tool-Calling + ${res.latencyMs}ms · ${res.qualityScore}/100).` : `${modelId}: ${res.errorMsg || res.errorKind} (${res.qualityScore}/100).`
+          text: res.online && res.toolCallOk ? `${modelId}: OK (Tool-Calling, ${res.latencyMs} ms, ${res.qualityScore}/100).` : `${modelId}: ${res.errorMsg || res.errorKind} (${res.qualityScore}/100).`
         });
       } finally {
         setSingleTestingModel(null);
@@ -5465,7 +6445,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           "div",
           { style: { fontSize: "11px", color: "var(--nm-muted)", lineHeight: "1.45" } },
           h("strong", { style: { color: "var(--nm-fg-secondary)", fontWeight: 600 } }, `Modelos incluídos em "Testar VIPs (${allVipTargetModels.length})": `),
-          h("span", { className: "nm-mono" }, allVipTargetModels.join(" · "))
+          h("span", { className: "nm-mono" }, allVipTargetModels.join(", "))
         ),
         buzzAgents.length > 0 && h(
           "div",
@@ -5477,7 +6457,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
             const shortModel = rawModel.split("/").pop() || rawModel;
             const bench = findBenchForModel(rawModel);
             const healthDotColor = !bench ? null : !bench.online ? "var(--nm-danger)" : bench.toolCallOk ? "var(--nm-ok)" : "var(--nm-warn)";
-            const healthTitle = !bench ? "Modelo ainda não testado no Bench" : !bench.online ? `Falha no Bench: ${bench.errorMsg || bench.errorKind}` : bench.toolCallOk ? `Bench OK · Tool-Calling válido (${bench.latencyMs ?? "?"}ms · ${bench.qualityScore}/100)` : `Respondeu mas falhou em Tool-Calling (${bench.qualityScore}/100)`;
+            const healthTitle = !bench ? "Modelo ainda não testado no Bench" : !bench.online ? `Falha no Bench: ${bench.errorMsg || bench.errorKind}` : bench.toolCallOk ? `Bench OK, Tool-Calling válido (${bench.latencyMs ?? "?"} ms, ${bench.qualityScore}/100)` : `Respondeu mas falhou em Tool-Calling (${bench.qualityScore}/100)`;
             return h(
               "div",
               {
@@ -5753,7 +6733,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
   };
 }
 const TIER_DISPLAY = [
-  { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP · Sticky Retry 2×5s" },
+  { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP (Sticky Retry 2×5s)" },
   { alias: "tier/diretoria", groupKey: "group/vip-leadership", label: "Diretoria & Conselho", badge: "VIP" },
   { alias: "tier/frontier", groupKey: "group/frontier", label: "Frontier / Arquitetura (Pool Auto)" },
   { alias: "tier/reasoning", groupKey: "group/reasoning", label: "Raciocínio / QA (Pool Auto)" },
@@ -6298,7 +7278,7 @@ function createLocalRouterTabComponent(ctx) {
                         h(
                           "span",
                           { style: { opacity: 0.72, fontSize: "9.5px" } },
-                          `· ${providerShortLabel(item.provider)}`
+                          `(${providerShortLabel(item.provider)})`
                         ),
                         isEditing && h(
                           "span",
@@ -7122,7 +8102,7 @@ function createQualityTabComponent(ctx) {
           h(
             "span",
             { style: { fontSize: "14px", fontWeight: 600, color: "var(--text-primary)" } },
-            "Qualidade do Gateway"
+            "Qualidade do gateway"
           ),
           h(SemanticBadge, {
             tone,
@@ -7132,14 +8112,15 @@ function createQualityTabComponent(ctx) {
           h(
             "span",
             {
+              "data-quality-summary-meta": "true",
               title: "Fonte: /api/v1/channel-monitor-v2",
               style: {
-                fontSize: "11px",
+                fontSize: "11.5px",
                 color: "var(--text-secondary)",
                 ...TABULAR_STYLE
               }
             },
-            aggStatus.fetched_at ? `Atualizado ${formatRelativeAge$1(aggStatus.fetched_at)}` : "Monitor de canais"
+            `${props.measuredCount} ${props.measuredCount === 1 ? "modelo medido" : "modelos medidos"}, última medição ${props.lastMeasuredIso ? formatRelativeAge$1(props.lastMeasuredIso) : "nunca"}, ${props.approvedCount} aprovados e ${props.rejectedCount} reprovados`
           )
         ),
         h(
@@ -7152,6 +8133,9 @@ function createQualityTabComponent(ctx) {
               "aria-label": "Período",
               style: {
                 display: "inline-flex",
+                flexWrap: "nowrap",
+                overflowX: "auto",
+                maxWidth: "100%",
                 backgroundColor: "var(--surface-inset)",
                 border: "1px solid var(--border-primary)",
                 borderRadius: "8px",
@@ -7177,6 +8161,7 @@ function createQualityTabComponent(ctx) {
                     borderRadius: "6px",
                     border: "none",
                     cursor: "pointer",
+                    whiteSpace: "nowrap",
                     backgroundColor: active ? "var(--affordance-selected)" : "transparent",
                     color: active ? "var(--text-primary)" : "var(--text-secondary)"
                   }
@@ -7210,7 +8195,30 @@ function createQualityTabComponent(ctx) {
             "button",
             {
               type: "button",
-              disabled: props.loading,
+              "data-quality-measure-now": "true",
+              disabled: props.measuring || props.loading,
+              onClick: props.onMeasureNow,
+              style: {
+                fontFamily: "inherit",
+                fontSize: "11.5px",
+                fontWeight: 600,
+                padding: "5px 11px",
+                borderRadius: "8px",
+                border: "1px solid var(--affordance-accent-prominent, var(--border-primary))",
+                backgroundColor: "var(--affordance-accent-prominent, var(--affordance-selected))",
+                color: "var(--text-on-accent, var(--text-primary))",
+                cursor: props.measuring || props.loading ? "not-allowed" : "pointer",
+                opacity: props.measuring || props.loading ? 0.65 : 1,
+                whiteSpace: "nowrap"
+              }
+            },
+            props.measuring ? props.measureProgress || "Medindo..." : "Medir agora"
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: props.loading || props.measuring,
               onClick: props.onRefresh,
               style: {
                 fontFamily: "inherit",
@@ -7221,7 +8229,7 @@ function createQualityTabComponent(ctx) {
                 border: "1px solid var(--border-primary)",
                 backgroundColor: "var(--affordance-subtle)",
                 color: "var(--text-primary)",
-                cursor: props.loading ? "not-allowed" : "pointer"
+                cursor: props.loading || props.measuring ? "not-allowed" : "pointer"
               }
             },
             props.loading ? "Atualizando..." : "Atualizar"
@@ -7351,7 +8359,6 @@ function createQualityTabComponent(ctx) {
     );
   }
   function QualityModelsTable(props) {
-    var _a;
     return h(
       "div",
       {
@@ -7383,13 +8390,52 @@ function createQualityTabComponent(ctx) {
         h(
           "span",
           { style: { fontSize: "11px", color: "var(--text-secondary)" } },
-          "Gateway (disponibilidade & latência real) + Benchmark local (Tool-calling)"
+          "Disponibilidade e latência do gateway com benchmark local de tool-calling"
         )
       ),
       props.rows.length === 0 ? h(
         "div",
-        { style: { fontSize: "12px", color: "var(--text-secondary)", padding: "12px 0" } },
-        ((_a = props.modelsState) == null ? void 0 : _a.status) === "error" ? "Sem dados de modelos do gateway e nenhum benchmark local salvo." : "Nenhum modelo medido no período selecionado."
+        {
+          "data-quality-empty-state": "true",
+          style: {
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "10px",
+            padding: "24px 16px",
+            borderRadius: "12px",
+            backgroundColor: "var(--surface-inset)",
+            border: "1px dashed var(--border-primary)",
+            textAlign: "center"
+          }
+        },
+        h(
+          "span",
+          { style: { fontSize: "13px", fontWeight: 500, color: "var(--text-primary)" } },
+          "Nenhuma medição ainda. Medir agora leva ~1 min."
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            "data-quality-empty-measure": "true",
+            disabled: props.measuring,
+            onClick: props.onMeasureNow,
+            style: {
+              fontFamily: "inherit",
+              fontSize: "12px",
+              fontWeight: 600,
+              padding: "6px 14px",
+              borderRadius: "8px",
+              border: "1px solid var(--affordance-accent-prominent, var(--border-primary))",
+              backgroundColor: "var(--affordance-accent-prominent, var(--affordance-selected))",
+              color: "var(--text-on-accent, var(--text-primary))",
+              cursor: props.measuring ? "not-allowed" : "pointer"
+            }
+          },
+          props.measuring ? props.measureProgress || "Medindo..." : "Medir agora"
+        )
       ) : h(
         "div",
         { style: { overflowX: "auto" } },
@@ -7418,6 +8464,7 @@ function createQualityTabComponent(ctx) {
               [
                 "Modelo",
                 "Canal",
+                "Score",
                 "Disponibilidade",
                 "TTFT p50 / p95",
                 "Duração p50 / p95",
@@ -7448,6 +8495,8 @@ function createQualityTabComponent(ctx) {
               const bench = row.bench;
               const benchTone = !bench ? "neutral" : bench.toolCallOk && bench.online ? "ok" : bench.online ? "warn" : "error";
               const benchLabel = !bench ? "Sem bench" : bench.toolCallOk ? `OK (${bench.qualityScore}/100)` : `Falha (${bench.qualityScore}/100)`;
+              const barScore = typeof (bench == null ? void 0 : bench.qualityScore) === "number" ? Math.max(0, Math.min(100, Math.round(bench.qualityScore))) : typeof row.healthScore === "number" ? Math.max(0, Math.min(100, Math.round(row.healthScore))) : typeof row.availabilityPct === "number" ? Math.max(0, Math.min(100, Math.round(row.availabilityPct))) : null;
+              const barTone = barScore === null ? "neutral" : barScore >= 80 ? "ok" : barScore >= 50 ? "warn" : "error";
               return h(
                 "tr",
                 {
@@ -7477,7 +8526,42 @@ function createQualityTabComponent(ctx) {
                       whiteSpace: "nowrap"
                     }
                   },
-                  row.platform
+                  row.platform || "—"
+                ),
+                h(
+                  "td",
+                  { style: { padding: "8px", whiteSpace: "nowrap", minWidth: "116px" } },
+                  h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "8px" } },
+                    h(
+                      "div",
+                      {
+                        "data-quality-score-bar": "true",
+                        style: {
+                          width: "64px",
+                          height: "5px",
+                          borderRadius: "999px",
+                          backgroundColor: "var(--surface-inset)",
+                          overflow: "hidden",
+                          flexShrink: 0
+                        }
+                      },
+                      barScore !== null && h("div", {
+                        style: {
+                          width: `${Math.max(4, barScore)}%`,
+                          height: "100%",
+                          borderRadius: "999px",
+                          backgroundColor: toneColor(barTone)
+                        }
+                      })
+                    ),
+                    h(
+                      "span",
+                      { style: { fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" } },
+                      barScore !== null ? `${barScore}` : "—"
+                    )
+                  )
                 ),
                 h(
                   "td",
@@ -7832,6 +8916,8 @@ function createQualityTabComponent(ctx) {
     const [platform, setPlatform] = React.useState("all");
     const [groupBy, setGroupBy] = React.useState("platform_model");
     const [loading, setLoading] = React.useState(false);
+    const [measuring, setMeasuring] = React.useState(false);
+    const [measureProgress, setMeasureProgress] = React.useState(null);
     const [bundle, setBundle] = React.useState(
       () => props.initialBundle ?? null
     );
@@ -7853,6 +8939,20 @@ function createQualityTabComponent(ctx) {
         setLoading(false);
       }
     }, [range, platform, groupBy, props.token]);
+    const handleMeasureNow = React.useCallback(async () => {
+      if (measuring) return;
+      setMeasuring(true);
+      setMeasureProgress("Medindo...");
+      try {
+        if (typeof props.onMeasureNow === "function") {
+          await props.onMeasureNow((msg) => setMeasureProgress(msg));
+        }
+        await refresh();
+      } finally {
+        setMeasuring(false);
+        setMeasureProgress(null);
+      }
+    }, [measuring, props.onMeasureNow, refresh]);
     React.useEffect(() => {
       if (props.initialBundle) return;
       void refresh();
@@ -7876,6 +8976,40 @@ function createQualityTabComponent(ctx) {
       [bundle, props.qualityBench]
     );
     const aggStatus = React.useMemo(() => resolveAggregateStatus(bundle), [bundle]);
+    const summaryStats = React.useMemo(() => {
+      let approved = 0;
+      let rejected = 0;
+      let latestMs = 0;
+      let latestIso = aggStatus.fetched_at || null;
+      if (latestIso) {
+        const t = Date.parse(latestIso);
+        if (Number.isFinite(t)) latestMs = t;
+      }
+      for (const row of mergedRows) {
+        const b = row.bench;
+        if (b == null ? void 0 : b.testedAt) {
+          const t = Date.parse(b.testedAt);
+          if (Number.isFinite(t) && t > latestMs) {
+            latestMs = t;
+            latestIso = b.testedAt;
+          }
+        }
+        if (b) {
+          if (b.online && b.toolCallOk) approved += 1;
+          else rejected += 1;
+        } else {
+          const tone = healthToTone(row.healthBand);
+          if (tone === "ok") approved += 1;
+          else if (tone === "error") rejected += 1;
+        }
+      }
+      return {
+        measuredCount: mergedRows.length,
+        approvedCount: approved,
+        rejectedCount: rejected,
+        lastMeasuredIso: latestIso
+      };
+    }, [mergedRows, aggStatus.fetched_at]);
     return h(
       "div",
       {
@@ -7894,11 +9028,24 @@ function createQualityTabComponent(ctx) {
         platforms,
         onChangePlatform: setPlatform,
         loading,
+        measuring,
+        measureProgress,
+        onMeasureNow: () => void handleMeasureNow(),
         onRefresh: () => void refresh(),
-        aggStatus
+        aggStatus,
+        measuredCount: summaryStats.measuredCount,
+        approvedCount: summaryStats.approvedCount,
+        rejectedCount: summaryStats.rejectedCount,
+        lastMeasuredIso: summaryStats.lastMeasuredIso
       }),
       h(QualityKpiStrip, { snapshot: (bundle == null ? void 0 : bundle.snapshot) ?? null }),
-      h(QualityModelsTable, { rows: mergedRows, modelsState: (bundle == null ? void 0 : bundle.models) ?? null }),
+      h(QualityModelsTable, {
+        rows: mergedRows,
+        modelsState: (bundle == null ? void 0 : bundle.models) ?? null,
+        measuring,
+        measureProgress,
+        onMeasureNow: () => void handleMeasureNow()
+      }),
       h(QualityMatrixGrid, {
         matrixState: (bundle == null ? void 0 : bundle.matrix) ?? null,
         groupBy,
@@ -7932,15 +9079,28 @@ function renderRoutingSubnav(React, props) {
   var _a;
   const h = React.createElement;
   const HostTabs = (_a = props.hostUI) == null ? void 0 : _a.Tabs;
-  const qCount = Number(props.quarantinesCount || 0);
+  const rawQ = Number(props.quarantinesCount);
+  const qCount = Number.isFinite(rawQ) && rawQ > 0 ? Math.trunc(rawQ) : 0;
   const items = ROUTING_SUBSECTIONS.map((sub) => ({
     value: sub.id,
     label: sub.id === "autopilot" && qCount > 0 ? `${sub.label} (${qCount})` : sub.label
   }));
+  const subnavStyle = {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "nowrap",
+    overflowX: "auto",
+    maxWidth: "100%"
+  };
   if (typeof HostTabs === "function") {
     return h(
       "div",
-      { className: "nm-routing-subnav", "data-testid": "routing-subnav", "data-host-ui-segmented": "true" },
+      {
+        className: "nm-routing-subnav",
+        "data-testid": "routing-subnav",
+        "data-host-ui-segmented": "true",
+        style: subnavStyle
+      },
       h(HostTabs, {
         value: props.active,
         items,
@@ -7955,14 +9115,21 @@ function renderRoutingSubnav(React, props) {
     {
       className: "nm-routing-subnav",
       "data-testid": "routing-subnav",
-      "data-host-ui-segmented": "false"
+      "data-host-ui-segmented": "false",
+      style: subnavStyle
     },
     h(
       "div",
       {
         className: "nm-segmented",
         role: "tablist",
-        "aria-label": "Subseções de Roteamento"
+        "aria-label": "Subseções de Roteamento",
+        style: {
+          display: "inline-flex",
+          flexWrap: "nowrap",
+          whiteSpace: "nowrap",
+          flexShrink: 0
+        }
       },
       items.map((item) => {
         const active = props.active === item.value;
@@ -7972,9 +9139,11 @@ function renderRoutingSubnav(React, props) {
             key: item.value,
             type: "button",
             role: "tab",
+            className: "nm-seg-btn",
             "aria-selected": active ? "true" : "false",
             "data-active": active ? "true" : "false",
-            onClick: () => props.onChange(item.value)
+            onClick: () => props.onChange(item.value),
+            style: { whiteSpace: "nowrap", flexShrink: 0 }
           },
           item.label
         );
@@ -8461,677 +9630,6 @@ function createTrendAreaChartComponent(React) {
         )
       )
     );
-  };
-}
-const SESSION_ID_PREFIX = "buzz-agent:";
-const UNATTRIBUTED_AGENT = "não atribuído";
-function extractAgentFromSessionId(sessionId) {
-  if (typeof sessionId !== "string") return UNATTRIBUTED_AGENT;
-  const raw = sessionId.trim();
-  if (!raw || !raw.toLowerCase().startsWith(SESSION_ID_PREFIX)) {
-    return UNATTRIBUTED_AGENT;
-  }
-  const rest = raw.slice(SESSION_ID_PREFIX.length);
-  const colonIdx = rest.indexOf(":");
-  const slug = (colonIdx === -1 ? rest : rest.slice(0, colonIdx)).trim().toLowerCase();
-  return slug || UNATTRIBUTED_AGENT;
-}
-function computePercentile(values, p) {
-  if (!Array.isArray(values) || values.length === 0) return null;
-  const ordered = [...values].sort((a, b) => a - b);
-  const n = ordered.length;
-  const idx = Math.max(0, Math.min(n - 1, Math.ceil(p / 100 * n) - 1));
-  const val = ordered[idx];
-  return Number.isInteger(val) ? val : Math.round(val * 1e3) / 1e3;
-}
-function toNonNegInt(value) {
-  if (typeof value === "boolean" || value == null) return 0;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.trunc(num);
-}
-function toNonNegFloat(value) {
-  if (typeof value === "boolean" || value == null) return 0;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return num;
-}
-function toOptionalMs(value) {
-  if (typeof value === "boolean" || value == null) return null;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num < 0) return null;
-  return num;
-}
-function round6(value) {
-  return Math.round(value * 1e6) / 1e6;
-}
-function isUsageLogError(entry) {
-  if (!entry || typeof entry !== "object") return false;
-  if (entry.is_error === true) return true;
-  if (typeof entry.error === "string" && entry.error.trim().length > 0) return true;
-  if (entry.error && typeof entry.error === "object" && Object.keys(entry.error).length > 0) {
-    return true;
-  }
-  const st = String(entry.status || "").trim().toLowerCase();
-  if (st === "error" || st === "failed" || st === "failure") return true;
-  for (const rawCode of [entry.status_code, entry.http_status]) {
-    if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode >= 400) {
-      return true;
-    }
-  }
-  return false;
-}
-function createBucket() {
-  return {
-    requests: 0,
-    errorCount: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheCreationTokens: 0,
-    cacheReadTokens: 0,
-    actualCost: 0,
-    totalCost: 0,
-    durations: [],
-    firstTokens: []
-  };
-}
-function accumulate(bucket, entry) {
-  bucket.requests += 1;
-  if (isUsageLogError(entry)) {
-    bucket.errorCount += 1;
-  }
-  bucket.inputTokens += toNonNegInt(entry.input_tokens);
-  bucket.outputTokens += toNonNegInt(entry.output_tokens);
-  bucket.cacheCreationTokens += toNonNegInt(entry.cache_creation_tokens);
-  bucket.cacheReadTokens += toNonNegInt(entry.cache_read_tokens);
-  bucket.actualCost += toNonNegFloat(entry.actual_cost);
-  bucket.totalCost += toNonNegFloat(entry.total_cost);
-  const dur = toOptionalMs(entry.duration_ms);
-  if (dur !== null) bucket.durations.push(dur);
-  const ft = toOptionalMs(entry.first_token_ms);
-  if (ft !== null) bucket.firstTokens.push(ft);
-}
-function finalizeBucket(bucket) {
-  const reqs = bucket.requests;
-  const errs = bucket.errorCount;
-  const cacheTotal = bucket.cacheCreationTokens + bucket.cacheReadTokens;
-  const totalTokens = bucket.inputTokens + bucket.outputTokens + cacheTotal;
-  return {
-    requests: reqs,
-    error_count: errs,
-    error_rate: reqs > 0 ? round6(errs / reqs) : 0,
-    tokens: {
-      input: bucket.inputTokens,
-      output: bucket.outputTokens,
-      cache_creation: bucket.cacheCreationTokens,
-      cache_read: bucket.cacheReadTokens,
-      cache: cacheTotal,
-      total: totalTokens
-    },
-    actual_cost: round6(bucket.actualCost),
-    total_cost: round6(bucket.totalCost),
-    duration_ms: {
-      p50: computePercentile(bucket.durations, 50),
-      p95: computePercentile(bucket.durations, 95)
-    },
-    first_token_ms: {
-      p50: computePercentile(bucket.firstTokens, 50),
-      p95: computePercentile(bucket.firstTokens, 95)
-    }
-  };
-}
-function aggregateUsageByAgent(logs) {
-  const buckets = /* @__PURE__ */ new Map();
-  const overall = createBucket();
-  let attributedRequests = 0;
-  let unattributedRequests = 0;
-  for (const entry of logs || []) {
-    if (!entry || typeof entry !== "object") continue;
-    const agent = extractAgentFromSessionId(entry.session_id);
-    if (agent === UNATTRIBUTED_AGENT) {
-      unattributedRequests += 1;
-    } else {
-      attributedRequests += 1;
-    }
-    let bucket = buckets.get(agent);
-    if (!bucket) {
-      bucket = createBucket();
-      buckets.set(agent, bucket);
-    }
-    accumulate(bucket, entry);
-    accumulate(overall, entry);
-  }
-  const agents = Array.from(buckets.entries()).map(([agent, bucket]) => ({
-    agent,
-    ...finalizeBucket(bucket)
-  }));
-  agents.sort((a, b) => {
-    if (b.actual_cost !== a.actual_cost) return b.actual_cost - a.actual_cost;
-    if (b.requests !== a.requests) return b.requests - a.requests;
-    return a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0;
-  });
-  const overallSummary = finalizeBucket(overall);
-  return {
-    agents,
-    totals: {
-      ...overallSummary,
-      attributed_requests: attributedRequests,
-      unattributed_requests: unattributedRequests
-    }
-  };
-}
-const NEXUSMIND_API_BASE_URL = "https://nexusmind.digital/api/v1";
-const NEXUSMIND_MCP_ENDPOINT = `${NEXUSMIND_API_BASE_URL}/mcp`;
-const NEXUSMIND_CACHE_PREFIX = "nm_api_cache_v2:";
-function isMcpToken(token) {
-  if (!token) return false;
-  const trimmed = token.trim();
-  return trimmed.startsWith("mcp_at_") || trimmed.startsWith("mcp_");
-}
-function buildQueryString(params) {
-  if (!params) return "";
-  const parts = [];
-  for (const [key, rawVal] of Object.entries(params)) {
-    if (rawVal === void 0 || rawVal === null || rawVal === "") continue;
-    if (Array.isArray(rawVal)) {
-      const cleaned = rawVal.filter((v) => v !== void 0 && v !== null && String(v) !== "");
-      if (cleaned.length === 0) continue;
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(cleaned.map(String).join(","))}`);
-    } else {
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(rawVal))}`);
-    }
-  }
-  return parts.length > 0 ? `?${parts.join("&")}` : "";
-}
-function unwrapApiEnvelope(rawBody, httpStatus) {
-  let parsed;
-  try {
-    parsed = rawBody ? JSON.parse(rawBody) : null;
-  } catch {
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        message: httpStatus >= 200 && httpStatus < 300 ? "Resposta JSON inválida da API" : `HTTP ${httpStatus}`
-      }
-    };
-  }
-  if (httpStatus < 200 || httpStatus >= 300) {
-    const msg = parsed && typeof parsed.message === "string" && parsed.message || (parsed == null ? void 0 : parsed.error) && typeof parsed.error.message === "string" && parsed.error.message || `HTTP ${httpStatus}`;
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        message: msg,
-        code: typeof (parsed == null ? void 0 : parsed.code) === "number" ? parsed.code : void 0
-      }
-    };
-  }
-  if (parsed && typeof parsed === "object" && "code" in parsed) {
-    const code = Number(parsed.code);
-    if (Number.isFinite(code) && code !== 0) {
-      return {
-        ok: false,
-        error: {
-          http_status: httpStatus,
-          code,
-          message: typeof parsed.message === "string" && parsed.message ? parsed.message : `Erro da API (code ${code})`
-        }
-      };
-    }
-    if ("data" in parsed) {
-      return { ok: true, data: parsed.data };
-    }
-  }
-  return { ok: true, data: parsed };
-}
-function parseMcpToolResponse$1(rawBody, httpStatus) {
-  var _a, _b, _c, _d, _e, _f, _g;
-  if (httpStatus < 200 || httpStatus >= 300) {
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: `MCP HTTP ${httpStatus}` }
-    };
-  }
-  let jsonPayloadText = rawBody.trim();
-  if (jsonPayloadText.startsWith("event:") || jsonPayloadText.startsWith("data:")) {
-    const dataLines = jsonPayloadText.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).filter(Boolean);
-    if (dataLines.length > 0) {
-      jsonPayloadText = dataLines[dataLines.length - 1];
-    }
-  }
-  let rpc;
-  try {
-    rpc = JSON.parse(jsonPayloadText);
-  } catch {
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: "Resposta MCP JSON inválida" }
-    };
-  }
-  if (rpc == null ? void 0 : rpc.error) {
-    return {
-      ok: false,
-      error: {
-        http_status: httpStatus,
-        code: typeof rpc.error.code === "number" ? rpc.error.code : void 0,
-        message: rpc.error.message || "Erro JSON-RPC MCP"
-      }
-    };
-  }
-  if ((_a = rpc == null ? void 0 : rpc.result) == null ? void 0 : _a.isError) {
-    const errText = ((_d = (_c = (_b = rpc.result) == null ? void 0 : _b.content) == null ? void 0 : _c[0]) == null ? void 0 : _d.text) || "MCP tool retornou isError";
-    return {
-      ok: false,
-      error: { http_status: httpStatus, message: String(errText) }
-    };
-  }
-  const innerText = (_g = (_f = (_e = rpc == null ? void 0 : rpc.result) == null ? void 0 : _e.content) == null ? void 0 : _f[0]) == null ? void 0 : _g.text;
-  if (typeof innerText === "string" && innerText.trim()) {
-    try {
-      const inner = JSON.parse(innerText);
-      if (inner && typeof inner === "object") {
-        if ("result" in inner && inner.result && typeof inner.result === "object" && "data" in inner.result) {
-          return { ok: true, data: inner.result.data };
-        }
-        if ("code" in inner && Number(inner.code) !== 0) {
-          return {
-            ok: false,
-            error: {
-              http_status: httpStatus,
-              code: Number(inner.code),
-              message: inner.message || `MCP erro code ${inner.code}`
-            }
-          };
-        }
-        if ("data" in inner) {
-          return { ok: true, data: inner.data };
-        }
-        return { ok: true, data: inner };
-      }
-    } catch {
-      return {
-        ok: false,
-        error: { http_status: httpStatus, message: "Conteúdo interno MCP inválido" }
-      };
-    }
-  }
-  if ((rpc == null ? void 0 : rpc.result) && typeof rpc.result === "object" && "structuredContent" in rpc.result) {
-    const sc = rpc.result.structuredContent;
-    if (sc && typeof sc === "object" && "data" in sc) {
-      return { ok: true, data: sc.data };
-    }
-    return { ok: true, data: sc };
-  }
-  return {
-    ok: false,
-    error: { http_status: httpStatus, message: "Resposta MCP sem payload" }
-  };
-}
-function formatDataAge(fetchedAt, nowMs = Date.now()) {
-  if (!fetchedAt) return "sem data";
-  const parsed = Date.parse(fetchedAt);
-  if (!Number.isFinite(parsed)) return "sem data";
-  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1e3));
-  if (diffSec < 45) return "agora";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `há ${diffMin} min`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `há ${diffHours} h`;
-  const diffDays = Math.floor(diffHours / 24);
-  return `há ${diffDays} d`;
-}
-function formatResourceStatusLabel(state, nowMs = Date.now()) {
-  var _a, _b, _c;
-  if (state.status === "live") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    const via = state.source === "mcp" ? "MCP" : "ao vivo";
-    return age === "agora" ? `${via} · agora` : `${via} · ${age}`;
-  }
-  if (state.status === "stale") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    const httpHint = ((_a = state.error) == null ? void 0 : _a.http_status) ? ` · HTTP ${state.error.http_status}` : "";
-    return age === "agora" ? `desatualizado${httpHint}` : `desatualizado ${age}${httpHint}`;
-  }
-  if (state.status === "empty") {
-    const age = formatDataAge(state.fetched_at, nowMs);
-    return age === "agora" ? "sem registros · agora" : `sem registros · ${age}`;
-  }
-  if ((_b = state.error) == null ? void 0 : _b.http_status) {
-    return `erro HTTP ${state.error.http_status}`;
-  }
-  return ((_c = state.error) == null ? void 0 : _c.message) ? `erro: ${state.error.message}` : "indisponível";
-}
-function createInitialResourceState(route, cacheKey, storage) {
-  const store = resolveStorage(storage);
-  if (cacheKey && store) {
-    const cached = readCacheEntry(store, cacheKey);
-    if (cached) {
-      return {
-        status: "stale",
-        data: cached.data,
-        fetched_at: cached.fetched_at,
-        source: "cache",
-        route
-      };
-    }
-  }
-  return {
-    status: "empty",
-    data: null,
-    fetched_at: null,
-    source: "none",
-    route
-  };
-}
-function resolveStorage(explicit) {
-  if (explicit !== void 0) return explicit;
-  try {
-    if (typeof localStorage !== "undefined") return localStorage;
-  } catch {
-  }
-  return null;
-}
-function readCacheEntry(storage, cacheKey) {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && typeof parsed.fetched_at === "string" && "data" in parsed) {
-      return parsed;
-    }
-  } catch {
-  }
-  return null;
-}
-function writeCacheEntry(storage, cacheKey, entry) {
-  if (!storage) return;
-  try {
-    storage.setItem(`${NEXUSMIND_CACHE_PREFIX}${cacheKey}`, JSON.stringify(entry));
-  } catch {
-  }
-}
-function createNexusMindApiClient(ctx, options) {
-  const baseUrl = (options.baseUrl || NEXUSMIND_API_BASE_URL).replace(/\/+$/, "");
-  const mcpUrl = options.mcpUrl || `${baseUrl}/mcp`;
-  const timeoutMs = options.timeoutMs ?? 1e4;
-  const nowFn = options.now || (() => /* @__PURE__ */ new Date());
-  const userAgent = options.userAgent || "BuzzDesktop/NexusMindPlugin-v2";
-  const storage = resolveStorage(options.storage);
-  async function requestResource(params) {
-    var _a;
-    const qs = buildQueryString(params.query);
-    const route = `${params.path}${qs}`;
-    const fullUrl = `${baseUrl}${route}`;
-    const cached = readCacheEntry(storage, params.cacheKey);
-    const buildFailureState = (error) => {
-      if (cached) {
-        return {
-          status: "stale",
-          data: cached.data,
-          fetched_at: cached.fetched_at,
-          source: "cache",
-          route,
-          error
-        };
-      }
-      return {
-        status: "error",
-        data: null,
-        fetched_at: null,
-        source: "none",
-        route,
-        error
-      };
-    };
-    const buildSuccessState = (data, source) => {
-      const fetched_at = nowFn().toISOString();
-      writeCacheEntry(storage, params.cacheKey, { data, fetched_at, source });
-      const empty = data === null || data === void 0 || (params.isEmpty ? params.isEmpty(data) : false);
-      return {
-        status: empty ? "empty" : "live",
-        data,
-        fetched_at,
-        source,
-        route
-      };
-    };
-    if (!((_a = ctx == null ? void 0 : ctx.host) == null ? void 0 : _a.request)) {
-      return buildFailureState({ http_status: null, message: "ctx.host.request indisponível" });
-    }
-    const rawToken = await options.getToken();
-    const token = typeof rawToken === "string" ? rawToken.trim() : "";
-    if (!token) {
-      return buildFailureState({ http_status: 401, message: "Token de autenticação ausente" });
-    }
-    const headers = {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json",
-      "User-Agent": userAgent
-    };
-    let serializedBody;
-    if (params.method === "POST" && params.body !== void 0) {
-      headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(params.body);
-    }
-    let restError = null;
-    try {
-      const res = await ctx.host.request({
-        url: fullUrl,
-        method: params.method,
-        headers,
-        body: serializedBody,
-        timeoutMs
-      });
-      const unwrapped = unwrapApiEnvelope(res.body, res.status);
-      if (unwrapped.ok) {
-        return buildSuccessState(unwrapped.data, "rest");
-      }
-      restError = unwrapped.error;
-    } catch (err) {
-      restError = {
-        http_status: null,
-        message: (err == null ? void 0 : err.message) ? String(err.message) : "Erro de rede ao consultar NexusMind"
-      };
-    }
-    const shouldTryMcp = Boolean(params.mcpFallback) && (restError.http_status === 401 || restError.http_status === 403) && isMcpToken(token);
-    if (shouldTryMcp && params.mcpFallback) {
-      try {
-        const mcpArgs = params.mcpFallback.buildArguments ? params.mcpFallback.buildArguments() : {};
-        const mcpRes = await ctx.host.request({
-          url: mcpUrl,
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-            Accept: "application/json, text/event-stream",
-            "User-Agent": userAgent
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "tools/call",
-            params: {
-              name: params.mcpFallback.toolName,
-              arguments: mcpArgs
-            }
-          }),
-          timeoutMs
-        });
-        const parsedMcp = parseMcpToolResponse$1(mcpRes.body, mcpRes.status);
-        if (parsedMcp.ok) {
-          return buildSuccessState(parsedMcp.data, "mcp");
-        }
-        return buildFailureState(parsedMcp.error);
-      } catch (err) {
-        return buildFailureState({
-          http_status: restError.http_status,
-          message: (err == null ? void 0 : err.message) ? String(err.message) : restError.message
-        });
-      }
-    }
-    return buildFailureState(restError);
-  }
-  return {
-    getUserProfile() {
-      return requestResource({
-        method: "GET",
-        path: "/user/profile",
-        cacheKey: "user_profile",
-        mcpFallback: { toolName: "user_get_profile" }
-      });
-    },
-    getWalletBalance() {
-      return requestResource({
-        method: "GET",
-        path: "/wallet/balance",
-        cacheKey: "wallet_balance"
-      });
-    },
-    getPlatformQuotas() {
-      return requestResource({
-        method: "GET",
-        path: "/user/platform-quotas",
-        cacheKey: "user_platform_quotas",
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.platform_quotas) || d.platform_quotas.length === 0
-      });
-    },
-    getDashboardSnapshotV2(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/snapshot-v2",
-        query: params,
-        cacheKey: `dashboard_snapshot_v2:${qs || "default"}`
-      });
-    },
-    getDashboardStats() {
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/stats",
-        cacheKey: "dashboard_stats",
-        mcpFallback: { toolName: "user_get_dashboard" }
-      });
-    },
-    getDashboardTrend(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/trend",
-        query: params,
-        cacheKey: `dashboard_trend:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.trend) || d.trend.length === 0
-      });
-    },
-    getDashboardModels(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/dashboard/models",
-        query: params,
-        cacheKey: `dashboard_models:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.models) || d.models.length === 0
-      });
-    },
-    getUsageStats(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/stats",
-        query: params,
-        cacheKey: `usage_stats:${qs || "default"}`,
-        mcpFallback: {
-          toolName: "user_get_usage_stats",
-          buildArguments: () => params ? { query: params } : {}
-        }
-      });
-    },
-    listUsage(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage",
-        query: params,
-        cacheKey: `usage_list:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0,
-        mcpFallback: {
-          toolName: "user_list_usage",
-          buildArguments: () => params ? { query: params } : {}
-        }
-      });
-    },
-    listUsageErrors(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/usage/errors",
-        query: params,
-        cacheKey: `usage_errors:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
-      });
-    },
-    listApiKeys(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/keys",
-        query: params,
-        cacheKey: `api_keys:${qs || "default"}`,
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.items) || d.items.length === 0
-      });
-    },
-    listAvailableGroups() {
-      return requestResource({
-        method: "GET",
-        path: "/groups/available",
-        cacheKey: "groups_available",
-        isEmpty: (d) => !Array.isArray(d) || d.length === 0
-      });
-    },
-    getUserGroupRates() {
-      return requestResource({
-        method: "GET",
-        path: "/groups/rates",
-        cacheKey: "groups_rates",
-        isEmpty: (d) => !d || typeof d !== "object" || Object.keys(d).length === 0
-      });
-    },
-    getApiKeysUsage(apiKeyIds) {
-      const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
-      return requestResource({
-        method: "POST",
-        path: "/usage/dashboard/api-keys-usage",
-        body: { api_key_ids: apiKeyIds },
-        cacheKey: `api_keys_usage:${sortedIds.join(",") || "empty"}`,
-        isEmpty: (d) => !(d == null ? void 0 : d.stats) || Object.keys(d.stats).length === 0
-      });
-    },
-    listAvailableChannels() {
-      return requestResource({
-        method: "GET",
-        path: "/channels/available",
-        cacheKey: "channels_available",
-        isEmpty: (d) => !Array.isArray(d) || d.length === 0
-      });
-    },
-    getSubscriptionsSummary() {
-      return requestResource({
-        method: "GET",
-        path: "/subscriptions/summary",
-        cacheKey: "subscriptions_summary",
-        isEmpty: (d) => !Array.isArray(d == null ? void 0 : d.subscriptions) || d.subscriptions.length === 0
-      });
-    },
-    getChannelMonitorV2Snapshot(params) {
-      const qs = buildQueryString(params);
-      return requestResource({
-        method: "GET",
-        path: "/channel-monitor-v2/snapshot",
-        query: params,
-        cacheKey: `channel_monitor_v2_snapshot:${qs || "default"}`
-      });
-    }
   };
 }
 const NEXUSMIND_MCP_API_URL = "https://api.nexusmind.digital/api/v1/mcp";
@@ -15853,8 +16351,15 @@ const NEXUSMIND_THEME_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
   gap: var(--nm-space-2);
+}
+
+.nm-routing-subnav::-webkit-scrollbar {
+  display: none;
 }
 
 .nm-shell-body {
@@ -16305,12 +16810,19 @@ const NEXUSMIND_THEME_CSS = `
 .nm-segmented {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 2px;
   padding: 2px;
   border-radius: var(--nm-radius-control);
   border: 1px solid var(--nm-border);
   background: var(--nm-card);
   max-width: 100%;
+}
+
+.nm-segmented::-webkit-scrollbar {
+  display: none;
 }
 
 .nm-seg-btn {
@@ -19177,7 +19689,25 @@ print("SYNC_SUCCESS", json.dumps(res))
             token: mcpToken !== "connected" ? mcpToken : "",
             loadToken: () => loadPersistedAccountToken(ctx),
             qualityBench,
-            onNotify: setStatusMessage
+            onNotify: setStatusMessage,
+            onMeasureNow: async (onProgress) => {
+              const candidates = ((liveRankingSnapshot == null ? void 0 : liveRankingSnapshot.models) || []).filter((r) => !r.isDisabled).slice(0, 8).map((r) => ({
+                model: r.model,
+                group: activeGroupsMap[r.group] || activeGroups[0]
+              }));
+              if (candidates.length === 0) return;
+              onProgress(`Medindo 0/${candidates.length}...`);
+              const updated = await runBatchQualityBench(
+                ctx,
+                candidates,
+                (done, total) => onProgress(`Medindo ${done}/${total}...`)
+              );
+              setQualityBench(updated);
+              setStatusMessage({
+                type: "success",
+                text: `Medição concluída para ${candidates.length} modelos.`
+              });
+            }
           }) : activeSection === "agents" ? h(NexusMindAgentsTab, {
             models,
             disabledModels,
@@ -19185,7 +19715,9 @@ print("SYNC_SUCCESS", json.dumps(res))
             onNotify: setStatusMessage,
             vipPolicy,
             onToggleVipAgent: handleToggleVipAgent,
-            onFailoverAgent: (agentKey) => handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual")
+            onFailoverAgent: (agentKey) => handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual"),
+            token: mcpToken !== "connected" ? mcpToken : "",
+            loadToken: () => loadPersistedAccountToken(ctx)
           }) : h(ModelsTab, {
             models,
             disabledModels,

@@ -18,7 +18,7 @@ import {
 } from "../services/local-router";
 
 const TIER_DISPLAY: Array<{ alias: string; groupKey: string; label: string; badge?: string }> = [
-  { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP · Sticky Retry 2×5s" },
+  { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP (Sticky Retry 2×5s)" },
   { alias: "tier/diretoria", groupKey: "group/vip-leadership", label: "Diretoria & Conselho", badge: "VIP" },
   { alias: "tier/frontier", groupKey: "group/frontier", label: "Frontier / Arquitetura (Pool Auto)" },
   { alias: "tier/reasoning", groupKey: "group/reasoning", label: "Raciocínio / QA (Pool Auto)" },
@@ -624,7 +624,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                             h(
                               "span",
                               { style: { opacity: 0.72, fontSize: "9.5px" } },
-                              `· ${providerShortLabel(item.provider)}`
+                              `(${providerShortLabel(item.provider)})`
                             ),
                             isEditing &&
                               h(

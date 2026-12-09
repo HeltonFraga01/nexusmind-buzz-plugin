@@ -2921,6 +2921,29 @@ print("SYNC_SUCCESS", json.dumps(res))
                       loadToken: () => loadPersistedAccountToken(ctx),
                       qualityBench,
                       onNotify: setStatusMessage,
+                      onMeasureNow: async (onProgress: (msg: string) => void) => {
+                        const candidates = (liveRankingSnapshot?.models || [])
+                          .filter((r) => !r.isDisabled)
+                          .slice(0, 8)
+                          .map((r) => ({
+                            model: r.model,
+                            group:
+                              (activeGroupsMap as any)[r.group] ||
+                              activeGroups[0],
+                          }));
+                        if (candidates.length === 0) return;
+                        onProgress(`Medindo 0/${candidates.length}...`);
+                        const updated = await runBatchQualityBench(
+                          ctx,
+                          candidates,
+                          (done, total) => onProgress(`Medindo ${done}/${total}...`)
+                        );
+                        setQualityBench(updated);
+                        setStatusMessage({
+                          type: "success",
+                          text: `Medição concluída para ${candidates.length} modelos.`,
+                        });
+                      },
                     })
                   : activeSection === "agents"
                   ? h(NexusMindAgentsTab, {
@@ -2932,6 +2955,8 @@ print("SYNC_SUCCESS", json.dumps(res))
                       onToggleVipAgent: handleToggleVipAgent,
                       onFailoverAgent: (agentKey: string) =>
                         handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual"),
+                      token: mcpToken !== "connected" ? mcpToken : "",
+                      loadToken: () => loadPersistedAccountToken(ctx),
                     })
                   : h(ModelsTab, {
                       models,

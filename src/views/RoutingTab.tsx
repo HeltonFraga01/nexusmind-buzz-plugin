@@ -41,17 +41,31 @@ export interface RoutingSubnavProps {
 export function renderRoutingSubnav(React: any, props: RoutingSubnavProps) {
   const h = React.createElement;
   const HostTabs = props.hostUI?.Tabs;
-  const qCount = Number(props.quarantinesCount || 0);
+  const rawQ = Number(props.quarantinesCount);
+  const qCount = Number.isFinite(rawQ) && rawQ > 0 ? Math.trunc(rawQ) : 0;
 
   const items: HostUITabItem<RoutingSubsection>[] = ROUTING_SUBSECTIONS.map((sub) => ({
     value: sub.id,
     label: sub.id === "autopilot" && qCount > 0 ? `${sub.label} (${qCount})` : sub.label,
   }));
 
+  const subnavStyle = {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "nowrap" as const,
+    overflowX: "auto" as const,
+    maxWidth: "100%",
+  };
+
   if (typeof HostTabs === "function") {
     return h(
       "div",
-      { className: "nm-routing-subnav", "data-testid": "routing-subnav", "data-host-ui-segmented": "true" },
+      {
+        className: "nm-routing-subnav",
+        "data-testid": "routing-subnav",
+        "data-host-ui-segmented": "true",
+        style: subnavStyle,
+      },
       h(HostTabs, {
         value: props.active,
         items,
@@ -68,6 +82,7 @@ export function renderRoutingSubnav(React: any, props: RoutingSubnavProps) {
       className: "nm-routing-subnav",
       "data-testid": "routing-subnav",
       "data-host-ui-segmented": "false",
+      style: subnavStyle,
     },
     h(
       "div",
@@ -75,6 +90,12 @@ export function renderRoutingSubnav(React: any, props: RoutingSubnavProps) {
         className: "nm-segmented",
         role: "tablist",
         "aria-label": "Subseções de Roteamento",
+        style: {
+          display: "inline-flex",
+          flexWrap: "nowrap",
+          whiteSpace: "nowrap",
+          flexShrink: 0,
+        },
       },
       items.map((item) => {
         const active = props.active === item.value;
@@ -84,9 +105,11 @@ export function renderRoutingSubnav(React: any, props: RoutingSubnavProps) {
             key: item.value,
             type: "button",
             role: "tab",
+            className: "nm-seg-btn",
             "aria-selected": active ? "true" : "false",
             "data-active": active ? "true" : "false",
             onClick: () => props.onChange(item.value),
+            style: { whiteSpace: "nowrap", flexShrink: 0 },
           },
           item.label
         );

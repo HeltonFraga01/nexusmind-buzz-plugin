@@ -329,8 +329,8 @@ export function createAutopilotFailoverTabComponent(
         setBenchProgress(`Testando 0/${candidates.length} (${scopeLabel})...`);
         const updated = await runBatchQualityBench(ctx, candidates, (done, total, latest) => {
           setBenchProgress(
-            `${done}/${total} · ${latest.model} (${
-              latest.online ? (latest.toolCallOk ? `TC OK · ${latest.qualityScore}` : `Sem TC · ${latest.qualityScore}`) : latest.errorKind
+            `${done}/${total} — ${latest.model} (${
+              latest.online ? (latest.toolCallOk ? `TC OK (${latest.qualityScore})` : `Sem TC (${latest.qualityScore})`) : latest.errorKind
             })`
           );
         });
@@ -342,7 +342,7 @@ export function createAutopilotFailoverTabComponent(
         const failed = testedResults.filter((r) => !r.online || !r.toolCallOk).length;
         onNotify({
           type: failed > 0 ? "info" : "success",
-          text: `Bench ${scopeLabel}: ${okTc}/${testedResults.length} OK em Tool-Calling${failed > 0 ? ` · ${failed} com falha` : ""}. Ranking e OrgFy sincronizados.`,
+          text: `Bench ${scopeLabel}: ${okTc}/${testedResults.length} OK em Tool-Calling${failed > 0 ? `, ${failed} com falha` : ""}. Ranking e OrgFy sincronizados.`,
         });
       } finally {
         setBenchRunning(false);
@@ -364,7 +364,7 @@ export function createAutopilotFailoverTabComponent(
           type: res.online && res.toolCallOk ? "success" : "error",
           text:
             res.online && res.toolCallOk
-              ? `${modelId}: OK (Tool-Calling + ${res.latencyMs}ms · ${res.qualityScore}/100).`
+              ? `${modelId}: OK (Tool-Calling, ${res.latencyMs} ms, ${res.qualityScore}/100).`
               : `${modelId}: ${res.errorMsg || res.errorKind} (${res.qualityScore}/100).`,
         });
       } finally {
@@ -759,7 +759,7 @@ export function createAutopilotFailoverTabComponent(
             "div",
             { style: { fontSize: "11px", color: "var(--nm-muted)", lineHeight: "1.45" } },
             h("strong", { style: { color: "var(--nm-fg-secondary)", fontWeight: 600 } }, `Modelos incluídos em "Testar VIPs (${allVipTargetModels.length})": `),
-            h("span", { className: "nm-mono" }, allVipTargetModels.join(" · "))
+            h("span", { className: "nm-mono" }, allVipTargetModels.join(", "))
           ),
         buzzAgents.length > 0 &&
           h(
@@ -782,7 +782,7 @@ export function createAutopilotFailoverTabComponent(
                 : !bench.online
                 ? `Falha no Bench: ${bench.errorMsg || bench.errorKind}`
                 : bench.toolCallOk
-                ? `Bench OK · Tool-Calling válido (${bench.latencyMs ?? "?"}ms · ${bench.qualityScore}/100)`
+                ? `Bench OK, Tool-Calling válido (${bench.latencyMs ?? "?"} ms, ${bench.qualityScore}/100)`
                 : `Respondeu mas falhou em Tool-Calling (${bench.qualityScore}/100)`;
 
               return h(
