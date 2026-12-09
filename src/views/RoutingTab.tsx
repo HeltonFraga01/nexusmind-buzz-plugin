@@ -6,12 +6,29 @@ export type RoutingSubsection = "ranking" | "router" | "autopilot";
 export interface RoutingSubsectionDef {
   id: RoutingSubsection;
   label: string;
+  title: string;
+  description: string;
 }
 
 export const ROUTING_SUBSECTIONS: readonly RoutingSubsectionDef[] = [
-  { id: "ranking", label: "Ranking" },
-  { id: "router", label: "Roteador Local" },
-  { id: "autopilot", label: "Autopiloto & VIP" },
+  {
+    id: "ranking",
+    label: "Ranking",
+    title: "Ranking de modelos",
+    description: "Compara disponibilidade, latência, custo e qualidade dos modelos disponíveis para escolha automática.",
+  },
+  {
+    id: "router",
+    label: "Roteador Local",
+    title: "Roteador Local",
+    description: "Gerencia os tiers locais, cobertura das APIs, circuit breakers e registros recentes de failover.",
+  },
+  {
+    id: "autopilot",
+    label: "Autopiloto & VIP",
+    title: "Autopiloto & VIP",
+    description: "Controla a troca automática em caso de falha, proteção prioritária dos agentes VIP e quarentenas ativas.",
+  },
 ];
 
 export interface RoutingSubnavProps {
@@ -94,6 +111,9 @@ export function createRoutingTabComponent(ctx: Context) {
   return function RoutingTab(props: RoutingTabProps) {
     const [sub, setSub] = React.useState<RoutingSubsection>(props.initialSubsection ?? "ranking");
 
+    const activeDef =
+      ROUTING_SUBSECTIONS.find((item) => item.id === sub) ?? ROUTING_SUBSECTIONS[0];
+
     const body =
       sub === "router"
         ? props.routerElement
@@ -115,6 +135,41 @@ export function createRoutingTabComponent(ctx: Context) {
         quarantinesCount: props.quarantinesCount,
         hostUI: props.hostUI,
       }),
+      h(
+        "header",
+        {
+          className: "nm-routing-sub-header",
+          "data-testid": "routing-subsection-header",
+          style: { display: "flex", flexDirection: "column", gap: "2px" },
+        },
+        h(
+          "h3",
+          {
+            "data-testid": "routing-subsection-title",
+            style: {
+              margin: 0,
+              fontSize: "15px",
+              fontWeight: 600,
+              lineHeight: "20px",
+              color: "var(--text-primary, var(--nm-fg))",
+            },
+          },
+          activeDef.title
+        ),
+        h(
+          "p",
+          {
+            "data-testid": "routing-subsection-description",
+            style: {
+              margin: 0,
+              fontSize: "12.5px",
+              lineHeight: "18px",
+              color: "var(--text-secondary, var(--nm-muted))",
+            },
+          },
+          activeDef.description
+        )
+      ),
       body
     );
   };

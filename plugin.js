@@ -2574,14 +2574,20 @@ function fmtMs(ms) {
   if (ms >= 1e3) return `${(ms / 1e3).toFixed(1)}s`;
   return `${Math.round(ms)}ms`;
 }
+function fmtUsdPtBr(val, decimals) {
+  return `US$ ${val.toLocaleString("pt-BR", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  })}`;
+}
 function fmtCost(usd, opts) {
-  if (opts == null ? void 0 : opts.isFree) return "FREE";
+  if (opts == null ? void 0 : opts.isFree) return "Grátis";
   if (Number.isFinite(usd) && usd > 0) {
-    if (usd < 1e-3) return `$${(usd * 1e3).toFixed(2)}/1k`;
-    return `$${usd.toFixed(4)}`;
+    if (usd < 1e-3) return `${fmtUsdPtBr(usd * 1e3, 2)}/1k`;
+    return fmtUsdPtBr(usd, 4);
   }
   if (typeof (opts == null ? void 0 : opts.estimatedProbeUsd) === "number" && opts.estimatedProbeUsd > 0) {
-    return `~$${opts.estimatedProbeUsd.toFixed(4)}`;
+    return `~${fmtUsdPtBr(opts.estimatedProbeUsd, 4)}`;
   }
   return "—";
 }
@@ -2838,24 +2844,24 @@ function createModelRankingTabComponent(ctx, groups) {
             (k) => h(
               "div",
               { key: k.label, className: "nm-card-pad", style: { padding: "11px 13px" } },
-              h("div", { style: { fontSize: "10px", textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--nm-muted)" } }, k.label),
-              h("div", { className: "nm-mono nm-num", style: { fontSize: "18px", fontWeight: 700, marginTop: "4px", color: k.tone === "ok" ? "var(--green-11, #3dd68c)" : k.tone === "warn" ? "var(--amber-11, #fbbf24)" : "var(--nm-fg)" } }, k.val),
-              h("div", { style: { fontSize: "10.5px", color: "var(--nm-muted)", marginTop: "2px" } }, k.sub)
+              h("div", { style: { fontSize: "11.5px", fontWeight: 500, color: "var(--nm-muted)" } }, k.label),
+              h("div", { className: "nm-num", style: { fontSize: "18px", fontWeight: 700, marginTop: "4px", color: k.tone === "ok" ? "var(--nm-ok)" : k.tone === "warn" ? "var(--nm-warn)" : "var(--nm-fg)" } }, k.val),
+              h("div", { style: { fontSize: "11px", color: "var(--nm-muted)", marginTop: "2px" } }, k.sub)
             )
           )
         ),
         h(
           "div",
           { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "12px" } },
-          // Gráfico 1: SVG Eval Score × Latência × Sucesso 24h (Top 9)
+          // Gráfico 1: SVG Eval Score × Latência × Sucesso 24h (Top 8)
           h(
             "div",
             { className: "nm-card-pad", style: { display: "flex", flexDirection: "column", gap: "8px", padding: "12px 14px" } },
             h(
               "div",
               { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-              h("span", { style: { fontSize: "12.5px", fontWeight: 700 } }, "Eval SOTA v2 · Score × Latência × Prod 24h"),
-              h("span", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, "0–100 pts")
+              h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Eval SOTA v2 (score, latência e prod 24h)"),
+              h("span", { className: "nm-num", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, "0–100 pts")
             ),
             h(
               "svg",
@@ -2865,19 +2871,19 @@ function createModelRankingTabComponent(ctx, groups) {
                 const y = 8 + i * 25;
                 const score = Math.max(0, Math.min(100, Number(m.evalScore || 0)));
                 const barW = Math.max(4, score / 100 * 190);
-                const color = !m.online ? "var(--red-11, #f87171)" : m.policyState === "blocked" ? "var(--amber-11, #fbbf24)" : m.policyState === "vip" ? "#c084fc" : "var(--green-11, #3dd68c)";
+                const color = !m.online ? "var(--nm-danger)" : m.policyState === "blocked" ? "var(--nm-warn)" : m.policyState === "vip" ? "var(--nm-primary)" : "var(--nm-ok)";
                 const shortName = String(m.model || "").split("/").pop() || m.model;
                 const label = shortName.length > 22 ? shortName.slice(0, 20) + "…" : shortName;
                 const prodPct = (_a2 = m.prod24h) == null ? void 0 : _a2.successRate24hPct;
                 return h(
                   "g",
                   { key: m.model },
-                  h("text", { x: 0, y: y + 12, fill: "var(--text-secondary, #c7c7c7)", fontSize: "10.5", fontFamily: "ui-monospace, monospace" }, label),
-                  h("rect", { x: 150, y: y + 2, width: 190, height: 13, rx: 4, fill: "rgba(255,255,255,0.06)" }),
+                  h("text", { x: 0, y: y + 12, fill: "var(--text-secondary, var(--nm-fg-secondary))", fontSize: "10.5", style: { fontFamily: "inherit" } }, label),
+                  h("rect", { x: 150, y: y + 2, width: 190, height: 13, rx: 4, fill: "var(--surface-inset, var(--nm-inset))" }),
                   h("rect", { x: 150, y: y + 2, width: barW, height: 13, rx: 4, fill: color }),
                   h(
                     "text",
-                    { x: 348, y: y + 12, fill: "var(--text-primary, #f3f4f6)", fontSize: "10", fontFamily: "ui-monospace, monospace" },
+                    { x: 348, y: y + 12, fill: "var(--text-primary, var(--nm-fg))", fontSize: "10", style: { fontFamily: "inherit", fontVariantNumeric: "tabular-nums" } },
                     `${score.toFixed(1)} · ${fmtMs(m.latencyMs)}${typeof prodPct === "number" ? ` · ${Math.round(prodPct)}%` : ""}`
                   )
                 );
@@ -2891,24 +2897,24 @@ function createModelRankingTabComponent(ctx, groups) {
             h(
               "div",
               { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-              h("span", { style: { fontSize: "12.5px", fontWeight: 700 } }, "Saúde por Provedor (API NexusMind)"),
-              h("span", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, `${cpProviders.length} provedores`)
+              h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Saúde por provedor (API NexusMind)"),
+              h("span", { className: "nm-num", style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, `${cpProviders.length} provedores`)
             ),
             cpProviders.map((p) => {
               const pct = Math.max(0, Math.min(100, Number(p.healthPct || 0)));
-              const toneColor2 = pct >= 70 ? "var(--green-11, #3dd68c)" : pct >= 40 ? "var(--amber-11, #fbbf24)" : "var(--red-11, #f87171)";
+              const toneColor2 = pct >= 70 ? "var(--nm-ok)" : pct >= 40 ? "var(--nm-warn)" : "var(--nm-danger)";
               return h(
                 "div",
                 { key: p.provider, style: { display: "flex", flexDirection: "column", gap: "4px" } },
                 h(
                   "div",
                   { style: { display: "flex", justifyContent: "space-between", fontSize: "11.5px" } },
-                  h("span", { className: "nm-mono", style: { fontWeight: 600 } }, String(p.provider || "").replace("nexusmind_", "")),
-                  h("span", { className: "nm-mono", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${p.approved}/${p.total} aprov. · ${p.online} online · ${fmtMs(p.avgLatencyMs)}`)
+                  h("span", { style: { fontWeight: 600 } }, String(p.provider || "").replace("nexusmind_", "")),
+                  h("span", { className: "nm-num", style: { color: "var(--nm-muted)", fontSize: "10.5px" } }, `${p.approved}/${p.total} aprov. · ${p.online} online · ${fmtMs(p.avgLatencyMs)}`)
                 ),
                 h(
                   "div",
-                  { style: { height: "8px", borderRadius: "999px", backgroundColor: "rgba(255,255,255,0.07)", overflow: "hidden" } },
+                  { style: { height: "8px", borderRadius: "999px", backgroundColor: "var(--surface-inset, var(--nm-inset))", overflow: "hidden" } },
                   h("div", { style: { width: `${Math.max(4, pct)}%`, height: "100%", borderRadius: "999px", backgroundColor: toneColor2 } })
                 )
               );
@@ -3001,7 +3007,7 @@ function createModelRankingTabComponent(ctx, groups) {
               flexWrap: "wrap",
               gap: "10px",
               paddingTop: "8px",
-              borderTop: "1px solid var(--border-primary, #2a2a2a)"
+              borderTop: "1px solid var(--border-primary, var(--nm-border))"
             }
           },
           h(
@@ -3010,20 +3016,21 @@ function createModelRankingTabComponent(ctx, groups) {
             // Estratégia
             h(
               "label",
-              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
+              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "var(--text-secondary, var(--nm-muted))" } },
               "Critério:",
               h(
                 "select",
                 {
+                  className: "nm-select",
                   value: policy.strategy,
                   onChange: (e) => updatePolicy((p) => ({ ...p, strategy: e.target.value })),
                   style: {
-                    backgroundColor: "var(--surface-inset, #101010)",
-                    color: "var(--text-primary, #ffffff)",
-                    border: "1px solid var(--border-primary, #333333)",
+                    backgroundColor: "var(--surface-inset, var(--nm-inset))",
+                    color: "var(--text-primary, var(--nm-fg))",
+                    border: "1px solid var(--border-primary, var(--nm-border))",
                     borderRadius: "6px",
                     padding: "4px 8px",
-                    fontSize: "11px"
+                    fontSize: "11.5px"
                   }
                 },
                 STRATEGY_OPTIONS.map((s) => h("option", { key: s.id, value: s.id }, s.label))
@@ -3032,29 +3039,30 @@ function createModelRankingTabComponent(ctx, groups) {
             // Teto de custo por requisição
             h(
               "label",
-              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
+              { style: { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "var(--text-secondary, var(--nm-muted))" } },
               "Teto custo/req:",
               h(
                 "select",
                 {
+                  className: "nm-select",
                   value: policy.maxCostPerReqUsd === null ? "" : String(policy.maxCostPerReqUsd),
                   onChange: (e) => {
                     const v = e.target.value ? Number(e.target.value) : null;
                     updatePolicy((p) => ({ ...p, maxCostPerReqUsd: v }));
                   },
                   style: {
-                    backgroundColor: "var(--surface-inset, #101010)",
-                    color: "var(--text-primary, #ffffff)",
-                    border: "1px solid var(--border-primary, #333333)",
+                    backgroundColor: "var(--surface-inset, var(--nm-inset))",
+                    color: "var(--text-primary, var(--nm-fg))",
+                    border: "1px solid var(--border-primary, var(--nm-border))",
                     borderRadius: "6px",
                     padding: "4px 8px",
-                    fontSize: "11px"
+                    fontSize: "11.5px"
                   }
                 },
                 h("option", { value: "" }, "Sem teto"),
-                h("option", { value: "0.005" }, "≤ $0.005"),
-                h("option", { value: "0.02" }, "≤ $0.020"),
-                h("option", { value: "0.05" }, "≤ $0.050")
+                h("option", { value: "0.005" }, "≤ US$ 0,005"),
+                h("option", { value: "0.02" }, "≤ US$ 0,020"),
+                h("option", { value: "0.05" }, "≤ US$ 0,050")
               )
             ),
             // Toggle Forçar :free (explicitamente pedido)
@@ -3127,7 +3135,7 @@ function createModelRankingTabComponent(ctx, groups) {
           h(
             "span",
             { className: "nm-pill", "data-tone": "accent" },
-            (activeWinner == null ? void 0 : activeWinner.pinned) ? "FIXADO" : "AUTO #1"
+            (activeWinner == null ? void 0 : activeWinner.pinned) ? "Fixado" : "Auto #1"
           ),
           h(
             "span",
@@ -3136,13 +3144,13 @@ function createModelRankingTabComponent(ctx, groups) {
           ),
           activeWinner && h(
             "span",
-            { className: "nm-mono nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `score ${activeWinner.score} · ${activeWinner.calls.toLocaleString("pt-BR")} reqs · ${fmtCost(activeWinner.avgCostUsd)}`
+            { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } },
+            `score ${activeWinner.score}, ${activeWinner.calls.toLocaleString("pt-BR")} reqs, ${fmtCost(activeWinner.avgCostUsd)}`
           ),
           h(
             "span",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `(${usageSampleSize.toLocaleString("pt-BR")} chamadas · ${policy.autoAssignBlocked.length} bloqueados p/ auto)`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `(${usageSampleSize.toLocaleString("pt-BR")} chamadas, ${policy.autoAssignBlocked.length} bloqueados p/ auto)`
           )
         ),
         agentsList.length > 0 && h(
@@ -3191,15 +3199,13 @@ function createModelRankingTabComponent(ctx, groups) {
               "tr",
               {
                 style: {
-                  borderBottom: "1px solid var(--border-primary, #2e2e2e)",
+                  borderBottom: "1px solid var(--border-primary, var(--nm-border))",
                   textAlign: "left",
-                  color: "var(--text-tertiary, #808080)",
-                  fontSize: "10px",
-                  textTransform: "uppercase",
-                  letterSpacing: "0.04em"
+                  color: "var(--text-secondary, var(--nm-muted))",
+                  fontSize: "11.5px"
                 }
               },
-              ["#", "Modelo", "Auto-Designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map(
+              ["#", "Modelo", "Auto-designação", "Score", "Na escada", "Saúde", "Chamadas", "Latência", "Custo", "Ações"].map(
                 (col) => h("th", { key: col, style: { padding: "9px 12px", fontWeight: "600" } }, col)
               )
             )
@@ -3212,42 +3218,42 @@ function createModelRankingTabComponent(ctx, groups) {
               null,
               h(
                 "td",
-                { colSpan: 10, style: { padding: "24px", textAlign: "center", color: "var(--text-tertiary, #808080)" } },
+                { colSpan: 10, style: { padding: "24px", textAlign: "center", color: "var(--text-secondary, var(--nm-muted))" } },
                 "Nenhum modelo corresponde aos critérios atuais."
               )
             ) : visibleRows.map((row, idx) => {
               var _a2;
               const isPinned = pinnedForTier === row.model;
-              const healthLabel = row.online === true ? `OK · ${fmtMs(row.pingLatencyMs)}` : row.online === false ? `Erro` : "—";
-              const healthColor = row.online === true ? "var(--green-11, #3dd68c)" : row.online === false ? "var(--red-11, #ff9592)" : "var(--text-tertiary, #808080)";
+              const healthLabel = row.online === true ? `OK (${fmtMs(row.pingLatencyMs)})` : row.online === false ? "Erro" : "—";
+              const healthColor = row.online === true ? "var(--nm-ok)" : row.online === false ? "var(--nm-danger)" : "var(--text-secondary, var(--nm-muted))";
               return h(
                 "tr",
                 {
                   key: row.model,
                   style: {
-                    borderBottom: "1px solid rgba(255,255,255,0.04)",
+                    borderBottom: "1px solid var(--border-primary, var(--nm-border))",
                     opacity: row.autoAssignBlocked ? 0.65 : 1
                   }
                 },
-                h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-tertiary, #808080)" } }, `${idx + 1}`),
+                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, `${idx + 1}`),
                 h(
                   "td",
-                  { style: { padding: "8px 12px", fontWeight: "500", color: "var(--text-primary, #ffffff)" } },
+                  { style: { padding: "8px 12px", fontWeight: "500", color: "var(--text-primary, var(--nm-fg))" } },
                   h("span", null, row.model),
                   h(
                     "span",
-                    { style: { marginLeft: "6px", fontSize: "10px", color: "var(--text-tertiary, #808080)", fontFamily: "monospace" } },
+                    { style: { marginLeft: "6px", fontSize: "11px", color: "var(--text-secondary, var(--nm-muted))" } },
                     row.group.replace("nexusmind_", "")
                   ),
                   row.isFree && h(
                     "span",
-                    { style: { marginLeft: "6px", fontSize: "9px", padding: "1px 5px", borderRadius: "4px", backgroundColor: "var(--affordance-subtle, #282828)", color: "var(--text-secondary, #c7c7c7)" } },
-                    "FREE"
+                    { className: "nm-pill", style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" } },
+                    "Grátis"
                   ),
                   isPinned && h(
                     "span",
-                    { className: "nm-pill", "data-tone": "accent", style: { marginLeft: "6px", fontSize: "9.5px", padding: "1px 6px" } },
-                    "FIXADO"
+                    { className: "nm-pill", "data-tone": "accent", style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" } },
+                    "Fixado"
                   )
                 ),
                 // Controle 1-clique em 3 estados: Auto | VIP | Bloq.
@@ -3287,7 +3293,7 @@ function createModelRankingTabComponent(ctx, groups) {
                 ),
                 h(
                   "td",
-                  { style: { padding: "8px 12px", fontFamily: "monospace", fontWeight: "600", color: "var(--nm-fg)" } },
+                  { className: "nm-num", style: { padding: "8px 12px", fontWeight: "600", color: "var(--nm-fg)" } },
                   `${row.score}`,
                   row.toolCallOk !== null && h(
                     "span",
@@ -3325,10 +3331,9 @@ function createModelRankingTabComponent(ctx, groups) {
                     row.ladderExclusionReason && h(
                       "span",
                       {
-                        className: "nm-mono",
                         style: {
-                          fontSize: "10px",
-                          color: "var(--text-tertiary, #a4a4a4)",
+                          fontSize: "10.5px",
+                          color: "var(--text-secondary, var(--nm-muted))",
                           whiteSpace: "nowrap",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -3342,12 +3347,12 @@ function createModelRankingTabComponent(ctx, groups) {
                 ),
                 h(
                   "td",
-                  { style: { padding: "8px 12px", fontFamily: "monospace", fontSize: "11px", color: row.quarantined ? "var(--nm-danger)" : healthColor } },
+                  { className: "nm-num", style: { padding: "8px 12px", fontSize: "11.5px", color: row.quarantined ? "var(--nm-danger)" : healthColor } },
                   row.quarantined ? "Quarentena" : healthLabel
                 ),
-                h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-secondary, #c7c7c7)" } }, row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"),
-                h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-tertiary, #a4a4a4)" } }, fmtMs(row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs)),
-                h("td", { style: { padding: "8px 12px", fontFamily: "monospace", color: "var(--text-tertiary, #a4a4a4)" } }, fmtCost(row.avgCostUsd, { isFree: row.isFree, estimatedProbeUsd: ((_a2 = qualityBench == null ? void 0 : qualityBench[row.model]) == null ? void 0 : _a2.estimatedCostUsd) ?? null })),
+                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-fg-secondary))" } }, row.calls > 0 ? row.calls.toLocaleString("pt-BR") : "—"),
+                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtMs(row.avgFirstTokenMs ?? row.avgDurationMs ?? row.pingLatencyMs)),
+                h("td", { className: "nm-num", style: { padding: "8px 12px", color: "var(--text-secondary, var(--nm-muted))" } }, fmtCost(row.avgCostUsd, { isFree: row.isFree, estimatedProbeUsd: ((_a2 = qualityBench == null ? void 0 : qualityBench[row.model]) == null ? void 0 : _a2.estimatedCostUsd) ?? null })),
                 h(
                   "td",
                   { style: { padding: "8px 12px", whiteSpace: "nowrap" } },
@@ -3357,51 +3362,35 @@ function createModelRankingTabComponent(ctx, groups) {
                     h(
                       "button",
                       {
+                        type: "button",
+                        className: "nm-btn",
+                        "data-variant": isPinned ? "soft" : "ghost",
                         onClick: () => togglePinForTier(row.model),
                         title: isPinned ? "Desafixar deste tier" : `Fixar como padrão para ${selectedTier}`,
-                        style: {
-                          padding: "3px 7px",
-                          borderRadius: "5px",
-                          border: "1px solid var(--border-primary, #333333)",
-                          backgroundColor: isPinned ? "var(--affordance-selected, #333333)" : "transparent",
-                          color: "var(--text-secondary, #c7c7c7)",
-                          fontSize: "10px",
-                          cursor: "pointer"
-                        }
+                        style: { padding: "3px 8px", fontSize: "11px" }
                       },
                       isPinned ? "Desafixar" : "Fixar"
                     ),
                     h(
                       "button",
                       {
+                        type: "button",
+                        className: "nm-btn",
+                        "data-variant": "ghost",
                         onClick: () => onTestSingleModel(row.model),
-                        style: {
-                          padding: "3px 7px",
-                          borderRadius: "5px",
-                          border: "1px solid var(--border-primary, #333333)",
-                          backgroundColor: "transparent",
-                          color: "var(--text-secondary, #c7c7c7)",
-                          fontSize: "10px",
-                          cursor: "pointer"
-                        }
+                        style: { padding: "3px 8px", fontSize: "11px" }
                       },
                       "Testar"
                     ),
                     agentsList.length > 0 && row.accessMode !== "blocked" && h(
                       "button",
                       {
+                        type: "button",
+                        className: "nm-btn",
+                        "data-variant": "soft",
                         onClick: () => handleApplyModel(row.model, row.group),
                         disabled: applyingModel === row.model,
-                        style: {
-                          padding: "3px 8px",
-                          borderRadius: "5px",
-                          border: "none",
-                          backgroundColor: "var(--affordance-subtle, #282828)",
-                          color: "var(--text-primary, #ffffff)",
-                          fontSize: "10px",
-                          fontWeight: "600",
-                          cursor: "pointer"
-                        }
+                        style: { padding: "3px 8px", fontSize: "11px", fontWeight: "600" }
                       },
                       applyingModel === row.model ? "..." : "Aplicar"
                     )
@@ -3691,6 +3680,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
     const [draftModelByAgent, setDraftModelByAgent] = React.useState({});
     const [bestModelInfo, setBestModelInfo] = React.useState(null);
     const [activityTarget, setActivityTarget] = React.useState(null);
+    const [openMenuAgentKey, setOpenMenuAgentKey] = React.useState(null);
     const refreshAgents = React.useCallback(() => {
       setAgents(readBuzzAgents(ctx));
     }, []);
@@ -3763,13 +3753,21 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
       [agents]
     );
     const ROUTER_TIER_OPTIONS = [
-      { id: "tier/vip-iris", group: "nexusmind_router", label: "tier/vip-iris (VIP Iris · Sticky Retry)" },
-      { id: "tier/diretoria", group: "nexusmind_router", label: "tier/diretoria (Diretoria & Conselho)" },
+      { id: "tier/vip-iris", group: "nexusmind_router", label: "tier/vip-iris (VIP Iris, sticky retry)" },
+      { id: "tier/diretoria", group: "nexusmind_router", label: "tier/diretoria (Diretoria e Conselho)" },
       { id: "tier/frontier", group: "nexusmind_router", label: "tier/frontier (Frontier / Arquitetura)" },
       { id: "tier/reasoning", group: "nexusmind_router", label: "tier/reasoning (Raciocínio / QA)" },
       { id: "tier/code", group: "nexusmind_router", label: "tier/code (Código / Dev)" },
       { id: "tier/fast", group: "nexusmind_router", label: "tier/fast (Rápido / PO / Ops)" }
     ];
+    React.useEffect(() => {
+      if (!openMenuAgentKey || typeof document === "undefined") return;
+      const onKeyDown = (ev) => {
+        if (ev.key === "Escape") setOpenMenuAgentKey(null);
+      };
+      document.addEventListener("keydown", onKeyDown);
+      return () => document.removeEventListener("keydown", onKeyDown);
+    }, [openMenuAgentKey]);
     const resolveDefaultTierForAgent = (agentName) => {
       const low = String(agentName || "").toLowerCase();
       if (/\biris\b/.test(low)) return "tier/vip-iris";
@@ -3960,7 +3958,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
               title: "Padroniza todos os agentes (incluindo OrgFy Iris) no Roteador Local (nexusmind_router / tier/*)",
               style: { padding: "5px 10px", fontSize: "11.5px" }
             },
-            applyingAllTiers ? "Aplicando Tiers..." : "Aplicar Tiers em Todos"
+            applyingAllTiers ? "Aplicando tiers..." : "Aplicar tiers em todos"
           ),
           h(
             "button",
@@ -3999,7 +3997,7 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
             h(
               "tr",
               null,
-              ["Agente", "Status", "Provedor", "Modelo Atual", "Trocar Modelo", "Ação"].map(
+              ["Agente", "Estado", "Provedor", "Modelo atual", "Trocar modelo", "Ações"].map(
                 (col) => h("th", { key: col }, col)
               )
             )
@@ -4019,10 +4017,32 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
               const isSaving = savingKey === agent.key;
               const agentIsFree = isFreeModel(agent.model);
               const selectedDraft = draftModelByAgent[agent.key] ?? agent.model;
-              const hasPendingChange = selectedDraft && selectedDraft !== agent.model;
+              const hasPendingChange = Boolean(selectedDraft && selectedDraft !== agent.model);
+              const isVip = Boolean(vipPolicy && isVipAgent(agent.name, vipPolicy));
+              const canUseTop1 = Boolean(
+                bestModelInfo && !isVip && agent.model !== bestModelInfo.model
+              );
+              const isMenuOpen = openMenuAgentKey === agent.key;
+              const menuItemStyle = {
+                width: "100%",
+                textAlign: "left",
+                padding: "6px 10px",
+                borderRadius: "6px",
+                border: "none",
+                backgroundColor: "transparent",
+                color: "var(--text-primary, var(--nm-fg))",
+                fontSize: "12px",
+                fontFamily: "inherit",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                whiteSpace: "nowrap"
+              };
               return h(
                 "tr",
-                { key: agent.key },
+                { key: agent.key, "data-agent-row": agent.key },
                 // Agente (avatar real do Buzz + nome)
                 h(
                   "td",
@@ -4034,8 +4054,8 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                       src: agent.picture,
                       alt: agent.name,
                       style: {
-                        width: "22px",
-                        height: "22px",
+                        width: "24px",
+                        height: "24px",
                         borderRadius: "6px",
                         objectFit: "cover",
                         backgroundColor: "var(--nm-inset)",
@@ -4045,8 +4065,8 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                       "div",
                       {
                         style: {
-                          width: "22px",
-                          height: "22px",
+                          width: "24px",
+                          height: "24px",
                           borderRadius: "6px",
                           backgroundColor: "var(--nm-surface)",
                           color: "var(--nm-fg-secondary)",
@@ -4066,13 +4086,13 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                         "div",
                         { style: { display: "flex", alignItems: "center", gap: "6px" } },
                         h("span", { style: { fontWeight: "600", color: "var(--nm-fg)" } }, agent.name),
-                        vipPolicy && isVipAgent(agent.name, vipPolicy) && h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "9.5px", padding: "1px 5px" } }, "VIP")
+                        isVip && h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "10px", padding: "1px 6px" } }, "VIP")
                       ),
-                      h("div", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, agent.harness)
+                      h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, agent.harness)
                     )
                   )
                 ),
-                // Status
+                // Estado (LED)
                 h(
                   "td",
                   null,
@@ -4082,17 +4102,19 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                       style: {
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: "5px",
-                        fontSize: "11px",
+                        gap: "6px",
+                        fontSize: "12px",
                         color: agent.running ? "var(--nm-ok)" : "var(--nm-muted)"
                       }
                     },
                     h("span", {
+                      "data-agent-led": agent.running ? "online" : "inactive",
                       style: {
-                        width: "6px",
-                        height: "6px",
+                        width: "7px",
+                        height: "7px",
                         borderRadius: "50%",
-                        backgroundColor: agent.running ? "var(--nm-ok)" : "var(--nm-muted)"
+                        backgroundColor: agent.running ? "var(--nm-ok)" : "var(--nm-muted)",
+                        flexShrink: 0
                       }
                     }),
                     agent.running ? "Online" : "Inativo"
@@ -4101,22 +4123,22 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                 // Provedor
                 h(
                   "td",
-                  { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-fg-secondary)" } },
+                  { style: { fontSize: "12px", color: "var(--nm-fg-secondary)" } },
                   agent.provider.replace("nexusmind_", "")
                 ),
-                // Modelo Atual
+                // Modelo atual
                 h(
                   "td",
-                  { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-fg)" } },
+                  { style: { fontSize: "12px", color: "var(--nm-fg)" } },
                   h("span", null, agent.model),
                   agentIsFree && h(
                     "span",
                     {
                       className: "nm-pill",
                       "data-tone": "warn",
-                      style: { marginLeft: "6px", fontSize: "9px", padding: "1px 5px" }
+                      style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" }
                     },
-                    "FREE"
+                    "Grátis"
                   )
                 ),
                 // Select para trocar modelo
@@ -4127,21 +4149,22 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                     "select",
                     {
                       className: "nm-select",
+                      "data-agent-model-select": agent.key,
                       value: selectedDraft,
                       onChange: (e) => setDraftModelByAgent((prev) => ({ ...prev, [agent.key]: e.target.value })),
-                      style: { fontSize: "11px", maxWidth: "220px" }
+                      style: { fontSize: "12px", maxWidth: "220px" }
                     },
                     !ROUTER_TIER_OPTIONS.some((o) => o.id === agent.model) && !activeCatalogOptions.some((o) => o.id === agent.model) && h("option", { key: "__current", value: agent.model }, agent.model),
                     h(
                       "optgroup",
-                      { key: "__tiers", label: "Roteador Local (Auto-Fallback)" },
+                      { key: "__tiers", label: "Roteador local (auto-fallback)" },
                       ROUTER_TIER_OPTIONS.map(
                         (opt) => h("option", { key: opt.id, value: opt.id }, opt.label)
                       )
                     ),
                     h(
                       "optgroup",
-                      { key: "__models", label: "Modelos Diretos (Catalogo)" },
+                      { key: "__models", label: "Modelos diretos (catálogo)" },
                       activeCatalogOptions.slice(0, 80).map(
                         (opt) => h(
                           "option",
@@ -4152,86 +4175,137 @@ function createNexusMindAgentsTabComponent(ctx, groups) {
                     )
                   )
                 ),
-                // Ações
+                // Ações: Salvar apenas com mudança pendente + menu "…"
                 h(
                   "td",
                   { style: { whiteSpace: "nowrap" } },
                   h(
                     "div",
-                    { style: { display: "flex", gap: "6px" } },
+                    { style: { display: "inline-flex", alignItems: "center", gap: "6px", position: "relative" } },
+                    hasPendingChange && h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "nm-btn",
+                        "data-variant": "primary",
+                        "data-agent-save": agent.key,
+                        onClick: () => handleSaveAgentModel(agent, selectedDraft),
+                        disabled: isSaving,
+                        style: { padding: "4px 10px", fontSize: "11.5px" }
+                      },
+                      isSaving ? "Salvando..." : "Salvar"
+                    ),
                     h(
                       "button",
                       {
                         type: "button",
                         className: "nm-btn",
                         "data-variant": "ghost",
-                        onClick: () => setActivityTarget({
-                          agentKey: agent.key,
-                          pubkey: agent.pubkey,
-                          name: agent.name,
-                          opening: Date.now()
-                        }),
-                        title: `Ver atividade / Transcript nativo de ${agent.name}`,
-                        style: { padding: "4px 8px", fontSize: "10.5px" }
+                        "data-agent-menu-trigger": agent.key,
+                        "aria-label": `Mais ações para ${agent.name}`,
+                        "aria-haspopup": "menu",
+                        "aria-expanded": isMenuOpen ? "true" : "false",
+                        onClick: () => setOpenMenuAgentKey((prev) => prev === agent.key ? null : agent.key),
+                        title: `Mais ações para ${agent.name}`,
+                        style: { padding: "4px 9px", fontSize: "14px", lineHeight: "16px", fontWeight: "600" }
                       },
-                      "Atividade"
+                      "…"
                     ),
-                    h(
-                      "button",
+                    isMenuOpen && h(
+                      "div",
                       {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": hasPendingChange ? "primary" : void 0,
-                        onClick: () => handleSaveAgentModel(agent, selectedDraft),
-                        disabled: isSaving || !hasPendingChange,
-                        style: { padding: "4px 10px", fontSize: "11px" }
+                        role: "menu",
+                        "aria-label": `Ações para ${agent.name}`,
+                        "data-agent-menu-panel": agent.key,
+                        style: {
+                          position: "absolute",
+                          right: 0,
+                          top: "calc(100% + 4px)",
+                          zIndex: 30,
+                          minWidth: "164px",
+                          backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                          border: "1px solid var(--border-primary, var(--nm-border))",
+                          borderRadius: "10px",
+                          padding: "4px",
+                          boxShadow: "0 8px 24px rgba(0, 0, 0, 0.22)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "2px"
+                        }
                       },
-                      isSaving ? "..." : "Salvar"
-                    ),
-                    onToggleVipAgent && vipPolicy && h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": isVipAgent(agent.name, vipPolicy) ? "soft" : void 0,
-                        onClick: () => onToggleVipAgent(agent.name),
-                        title: isVipAgent(agent.name, vipPolicy) ? "Agente VIP protegido contra troca automática (clique para liberar)" : "Proteger como agente VIP (Iris/Conselho)",
-                        style: { padding: "4px 8px", fontSize: "10.5px" }
-                      },
-                      isVipAgent(agent.name, vipPolicy) ? "VIP ✓" : "VIP"
-                    ),
-                    onFailoverAgent && h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        onClick: async () => {
-                          setSavingKey(agent.key);
-                          try {
-                            await onFailoverAgent(agent.key);
-                            refreshAgents();
-                          } finally {
-                            setSavingKey(null);
-                          }
+                      h(
+                        "button",
+                        {
+                          type: "button",
+                          role: "menuitem",
+                          "data-agent-action": "activity",
+                          style: menuItemStyle,
+                          onClick: () => {
+                            setOpenMenuAgentKey(null);
+                            setActivityTarget({
+                              agentKey: agent.key,
+                              pubkey: agent.pubkey,
+                              name: agent.name,
+                              opening: Date.now()
+                            });
+                          },
+                          title: `Ver atividade / transcript nativo de ${agent.name}`
                         },
-                        disabled: isSaving,
-                        title: "Executar failover inteligente respeitando isolamento VIP",
-                        style: { padding: "4px 8px", fontSize: "10.5px" }
-                      },
-                      "Failover"
-                    ),
-                    bestModelInfo && !(vipPolicy && isVipAgent(agent.name, vipPolicy)) && agent.model !== bestModelInfo.model && h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "nm-btn",
-                        "data-variant": "soft",
-                        onClick: () => handleSaveAgentModel(agent, bestModelInfo.model, bestModelInfo.group),
-                        disabled: isSaving,
-                        title: `Aplicar modelo #1 do ranking (${bestModelInfo.model})`,
-                        style: { padding: "4px 9px", fontSize: "10.5px" }
-                      },
-                      "Usar #1"
+                        "Atividade"
+                      ),
+                      onToggleVipAgent && vipPolicy && h(
+                        "button",
+                        {
+                          type: "button",
+                          role: "menuitem",
+                          "data-agent-action": "vip",
+                          style: menuItemStyle,
+                          onClick: () => {
+                            setOpenMenuAgentKey(null);
+                            onToggleVipAgent(agent.name);
+                          },
+                          title: isVip ? "Agente VIP protegido contra troca automática (clique para liberar)" : "Proteger como agente VIP (Iris/Conselho)"
+                        },
+                        isVip ? "VIP ✓" : "VIP"
+                      ),
+                      onFailoverAgent && h(
+                        "button",
+                        {
+                          type: "button",
+                          role: "menuitem",
+                          "data-agent-action": "failover",
+                          disabled: isSaving,
+                          style: menuItemStyle,
+                          onClick: async () => {
+                            setOpenMenuAgentKey(null);
+                            setSavingKey(agent.key);
+                            try {
+                              await onFailoverAgent(agent.key);
+                              refreshAgents();
+                            } finally {
+                              setSavingKey(null);
+                            }
+                          },
+                          title: "Executar failover inteligente respeitando isolamento VIP"
+                        },
+                        "Failover"
+                      ),
+                      canUseTop1 && h(
+                        "button",
+                        {
+                          type: "button",
+                          role: "menuitem",
+                          "data-agent-action": "use-top1",
+                          disabled: isSaving,
+                          style: menuItemStyle,
+                          onClick: () => {
+                            setOpenMenuAgentKey(null);
+                            handleSaveAgentModel(agent, bestModelInfo.model, bestModelInfo.group);
+                          },
+                          title: `Aplicar modelo #1 do ranking (${bestModelInfo.model})`
+                        },
+                        "Usar #1"
+                      )
                     )
                   )
                 )
@@ -5104,55 +5178,55 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
           h(
             "div",
             { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-            h("span", { className: "nm-kpi-label" }, "AUTOPILOTO FAILOVER"),
+            h("span", { className: "nm-kpi-label" }, "Autopiloto failover"),
             h(
               "span",
               { className: "nm-pill", "data-tone": autopilotCfg.enabled ? "ok" : "warn" },
-              autopilotCfg.enabled ? "ATIVO" : "PAUSADO"
+              autopilotCfg.enabled ? "Ativo" : "Pausado"
             )
           ),
-          h("div", { className: "nm-kpi-val" }, autopilotCfg.enabled ? "Vigilância 24/7" : "Manual"),
+          h("div", { className: "nm-kpi-val nm-num" }, autopilotCfg.enabled ? "Vigilância 24/7" : "Manual"),
           h(
             "div",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `Poll ${autopilotCfg.pollIntervalSec}s · ${failoverLog.length} eventos registrados`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `Verificação a cada ${autopilotCfg.pollIntervalSec}s, ${failoverLog.length} eventos`
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "ESCUDO VIP (IRIS & CONSELHO)"),
-          h("div", { className: "nm-kpi-val" }, `${vipAgents.length} VIP · ${workerAgents.length} Pool`),
+          h("span", { className: "nm-kpi-label" }, "Escudo VIP (Iris e Conselho)"),
+          h("div", { className: "nm-kpi-val nm-num" }, `${vipAgents.length} VIP / ${workerAgents.length} pool`),
           h(
             "div",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `${allVipTargetModels.length} modelos VIP (${vipAgentActiveModels.length} em uso · ${vipPolicy.vipModels.length} marcados)`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `${allVipTargetModels.length} modelos VIP (${vipAgentActiveModels.length} em uso, ${vipPolicy.vipModels.length} marcados)`
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "CIRCUIT BREAKER (QUARENTENA)"),
+          h("span", { className: "nm-kpi-label" }, "Circuit breaker (quarentena)"),
           h(
             "div",
-            { className: "nm-kpi-val", style: { color: quarantineList.length > 0 ? "var(--nm-danger)" : "var(--nm-ok)" } },
+            { className: "nm-kpi-val nm-num", style: { color: quarantineList.length > 0 ? "var(--nm-danger)" : "var(--nm-ok)" } },
             `${quarantineList.length} isolado${quarantineList.length === 1 ? "" : "s"}`
           ),
           h(
             "div",
             { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            quarantineList.length > 0 ? "Auto-expira após TTL de cooldown" : "Nenhum modelo em quarentena"
+            quarantineList.length > 0 ? "Auto-expira após cooldown" : "Nenhum modelo em quarentena"
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "BENCHMARK TOOL-CALLING"),
-          h("div", { className: "nm-kpi-val" }, benchList.length > 0 ? `${toolOkCount}/${benchList.length} OK` : "Não rodado"),
+          h("span", { className: "nm-kpi-label" }, "Benchmark tool-calling"),
+          h("div", { className: "nm-kpi-val nm-num" }, benchList.length > 0 ? `${toolOkCount}/${benchList.length} OK` : "Não rodado"),
           h(
             "div",
-            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            benchProgress || (benchIssuesCount > 0 ? `${benchIssuesCount} modelo(s) com erro ou sem TC` : "Valida tool_calls + stream + latência")
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            benchProgress || (benchIssuesCount > 0 ? `${benchIssuesCount} modelo(s) com erro ou sem TC` : "Valida tool_calls, stream e latência")
           )
         )
       ),
@@ -5301,9 +5375,9 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                 { style: { display: "flex", alignItems: "center", gap: "8px" } },
                 h("span", { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600 } }, q.model),
                 h("span", { className: "nm-pill", "data-tone": "danger" }, q.errorKind),
-                h("span", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `expira em ${fmtRemaining(q.expiresAt)}`)
+                h("span", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } }, `expira em ${fmtRemaining(q.expiresAt)}`)
               ),
-              h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${q.reason}${q.lastAgent ? ` · ${q.lastAgent}` : ""}`)
+              h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, `${q.reason}${q.lastAgent ? ` (${q.lastAgent})` : ""}`)
             ),
             h(
               "button",
@@ -5328,10 +5402,10 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
         h(
           "div",
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (Fonte Única: model-control-plane.json)"),
+          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (fonte única: model-control-plane.json)"),
           h(
             "span",
-            { className: "nm-mono", style: { fontSize: "10.5px", color: "var(--nm-muted)" } },
+            { style: { fontSize: "11px", color: "var(--nm-muted)" } },
             cpVipLadders ? "Sincronizado com group/vip-iris e group/vip-leadership" : "Carregando model-control-plane.json..."
           )
         ),
@@ -5429,7 +5503,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                 }
               }),
               h("span", { style: { fontWeight: 600 } }, a.name || a.key),
-              h("span", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, shortModel),
+              h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)" } }, shortModel),
               h(
                 "button",
                 {
@@ -5526,7 +5600,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
             h(
               "tr",
               null,
-              ["Modelo", "Escopo", "Qualidade", "Tool-Call", "Stream", "Latência", "Status / Erro", "Ação"].map(
+              ["Modelo", "Escopo", "Qualidade", "Tool-call", "Stream", "Latência", "Estado / erro", "Ação"].map(
                 (col) => h("th", { key: col }, col)
               )
             )
@@ -5569,7 +5643,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                 h(
                   "td",
                   {
-                    className: "nm-mono nm-num",
+                    className: "nm-num",
                     style: {
                       fontWeight: 700,
                       color: b.qualityScore >= 75 ? "var(--nm-ok)" : b.qualityScore >= 40 ? "var(--nm-warn)" : "var(--nm-danger)"
@@ -5587,7 +5661,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                   null,
                   h("span", { className: "nm-pill", "data-tone": b.streamOk ? "ok" : "danger" }, b.streamOk ? "Íntegro" : "Corte")
                 ),
-                h("td", { className: "nm-mono nm-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
+                h("td", { className: "nm-num", style: { color: "var(--nm-muted)" } }, b.latencyMs !== null ? `${b.latencyMs}ms` : "—"),
                 h("td", { style: { fontSize: "11px", color: b.online ? "var(--nm-muted)" : "var(--nm-danger)" } }, b.errorMsg || "Saudável"),
                 h(
                   "td",
@@ -5638,7 +5712,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
               return h(
                 "tr",
                 { key: ev.id },
-                h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
+                h("td", { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, fmtTime(ev.timestamp)),
                 h(
                   "td",
                   null,
@@ -5660,7 +5734,7 @@ function createAutopilotFailoverTabComponent(ctx, groups) {
                     h("span", { style: { fontSize: "10.5px", color: "var(--nm-muted)", maxWidth: "280px", whiteSpace: "normal" } }, errDisp.detail)
                   )
                 ),
-                h("td", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, ev.trigger),
+                h("td", { style: { fontSize: "11.5px", color: "var(--nm-muted)" } }, ev.trigger),
                 h(
                   "td",
                   null,
@@ -5908,8 +5982,8 @@ function createLocalRouterTabComponent(ctx) {
           ),
           isOnline && h(
             "span",
-            { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `v${(health == null ? void 0 : health.version) || "2.0"} · PID ${(health == null ? void 0 : health.pid) || "—"} · Uptime ${formatUptime(health == null ? void 0 : health.uptime_sec)}`
+            { className: "nm-num", style: { fontSize: "11.5px", color: "var(--nm-muted)" } },
+            `v${(health == null ? void 0 : health.version) || "2.0"}, PID ${(health == null ? void 0 : health.pid) || "—"}, uptime ${formatUptime(health == null ? void 0 : health.uptime_sec)}`
           )
         ),
         h(
@@ -5995,19 +6069,19 @@ function createLocalRouterTabComponent(ctx) {
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "TAXA DE SUCESSO"),
-          h("div", { className: "nm-kpi-val" }, `${((metrics == null ? void 0 : metrics.success_rate_pct) ?? 100).toFixed(1)}%`),
+          h("span", { className: "nm-kpi-label" }, "Taxa de sucesso"),
+          h("div", { className: "nm-kpi-val nm-num" }, `${((metrics == null ? void 0 : metrics.success_rate_pct) ?? 100).toFixed(1)}%`),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `${(metrics == null ? void 0 : metrics.ok_count) ?? 0}/${(metrics == null ? void 0 : metrics.window_size) ?? 0} HTTP 200 · ${(metrics == null ? void 0 : metrics.failed_count) ?? 0} falhas`
+            `${(metrics == null ? void 0 : metrics.ok_count) ?? 0}/${(metrics == null ? void 0 : metrics.window_size) ?? 0} HTTP 200, ${(metrics == null ? void 0 : metrics.failed_count) ?? 0} falhas`
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "RECUPERAÇÕES EM VOO"),
-          h("div", { className: "nm-kpi-val" }, String((metrics == null ? void 0 : metrics.hops_recovered) ?? 0)),
+          h("span", { className: "nm-kpi-label" }, "Recuperações em voo"),
+          h("div", { className: "nm-kpi-val nm-num" }, String((metrics == null ? void 0 : metrics.hops_recovered) ?? 0)),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
@@ -6017,27 +6091,27 @@ function createLocalRouterTabComponent(ctx) {
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "LATÊNCIA MEDIANA (P50)"),
+          h("span", { className: "nm-kpi-label" }, "Latência mediana (p50)"),
           h(
             "div",
-            { className: "nm-kpi-val" },
+            { className: "nm-kpi-val nm-num" },
             (metrics == null ? void 0 : metrics.p50_latency_ms) ? `${(metrics.p50_latency_ms / 1e3).toFixed(2)}s` : "—"
           ),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            "Circuit Breaker de latência ativo (60s/120s)"
+            "Circuit breaker de latência ativo (60s/120s)"
           )
         ),
         h(
           "div",
           { className: "nm-kpi-card" },
-          h("span", { className: "nm-kpi-label" }, "CIRCUITOS ABERTOS"),
-          h("div", { className: "nm-kpi-val" }, String(totalOpenCircuits)),
+          h("span", { className: "nm-kpi-label" }, "Circuitos abertos"),
+          h("div", { className: "nm-kpi-val nm-num" }, String(totalOpenCircuits)),
           h(
             "div",
             { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `${Object.keys(openModelCircuits).length} modelo(s) · ${Object.keys(openProviderCircuits).length} provedor(es)`
+            `${Object.keys(openModelCircuits).length} modelo(s), ${Object.keys(openProviderCircuits).length} provedor(es)`
           )
         )
       ),
@@ -6057,7 +6131,7 @@ function createLocalRouterTabComponent(ctx) {
         h(
           "div",
           { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-warn)" } },
-          "Circuit Breakers Ativos (Cooldown 180s)"
+          "Circuit breakers ativos (cooldown 180s)"
         ),
         h(
           "div",
@@ -6065,15 +6139,15 @@ function createLocalRouterTabComponent(ctx) {
           ...Object.entries(openProviderCircuits).map(
             ([prov, info]) => h(
               "span",
-              { key: `prov-${prov}`, className: "nm-pill", "data-tone": "err", title: info.reason },
-              `PROVEDOR ${prov} · ${Math.round(info.remaining_sec)}s`
+              { key: `prov-${prov}`, className: "nm-pill nm-num", "data-tone": "err", title: info.reason },
+              `Provedor ${prov} (${Math.round(info.remaining_sec)}s)`
             )
           ),
           ...Object.entries(openModelCircuits).map(
             ([mod, info]) => h(
               "span",
-              { key: `mod-${mod}`, className: "nm-pill", "data-tone": "warn", title: info.reason },
-              `${mod} · ${Math.round(info.remaining_sec)}s`
+              { key: `mod-${mod}`, className: "nm-pill nm-num", "data-tone": "warn", title: info.reason },
+              `${mod} (${Math.round(info.remaining_sec)}s)`
             )
           )
         )
@@ -6102,7 +6176,7 @@ function createLocalRouterTabComponent(ctx) {
               "span",
               {
                 key: a.provider,
-                className: "nm-pill nm-mono",
+                className: "nm-pill nm-num",
                 "data-tone": (a.approvedCount || 0) > 0 ? "ok" : a.online ? void 0 : "err",
                 style: { fontSize: "10.5px" }
               },
@@ -6112,8 +6186,8 @@ function createLocalRouterTabComponent(ctx) {
         ),
         h(
           "span",
-          { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-          `${health.discovery_report.autoApprovedCount ?? 0} Auto · ${health.discovery_report.vipApprovedCount ?? 0} VIP · ${formatShortTime(health.discovery_report.updatedAt)}`
+          { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+          `${health.discovery_report.autoApprovedCount ?? 0} auto, ${health.discovery_report.vipApprovedCount ?? 0} VIP (${formatShortTime(health.discovery_report.updatedAt)})`
         )
       ),
       // 4. Escadas Ativas por Tier (com Editor Manual de API + Modelo + Posição)
@@ -6159,8 +6233,8 @@ function createLocalRouterTabComponent(ctx) {
                   gap: "8px",
                   padding: "10px 12px",
                   borderRadius: "8px",
-                  backgroundColor: "var(--surface-inset, #101010)",
-                  border: `1px solid ${isEditing ? "var(--nm-primary, #eab308)" : "var(--border-primary, #2a2a2a)"}`
+                  backgroundColor: "var(--surface-inset, var(--nm-inset))",
+                  border: `1px solid ${isEditing ? "var(--nm-primary)" : "var(--border-primary, var(--nm-border))"}`
                 }
               },
               // Linha principal do Tier
@@ -6277,7 +6351,7 @@ function createLocalRouterTabComponent(ctx) {
                               style: {
                                 background: "transparent",
                                 border: "none",
-                                color: "var(--red-11, #ff9592)",
+                                color: "var(--nm-danger)",
                                 cursor: "pointer",
                                 padding: "0 2px",
                                 fontSize: "11px",
@@ -6297,11 +6371,11 @@ function createLocalRouterTabComponent(ctx) {
                   probe && h(
                     "span",
                     {
-                      className: "nm-pill nm-mono",
+                      className: "nm-pill nm-num",
                       "data-tone": probe.ok ? "ok" : "err",
                       style: { fontSize: "10.5px" }
                     },
-                    probe.ok ? `${probe.actualModel || "OK"} · hop ${probe.hop} · ${probe.latencyMs}ms` : `HTTP ${probe.status || "ERR"}`
+                    probe.ok ? `${probe.actualModel || "OK"} (hop ${probe.hop}, ${probe.latencyMs}ms)` : `HTTP ${probe.status || "erro"}`
                   ),
                   isManual && h(
                     "button",
@@ -6349,19 +6423,20 @@ function createLocalRouterTabComponent(ctx) {
                     alignItems: "center",
                     gap: "8px",
                     paddingTop: "8px",
-                    borderTop: "1px dashed var(--border-primary, #2e2e2e)"
+                    borderTop: "1px dashed var(--border-primary, var(--nm-border))"
                   }
                 },
                 h(
                   "select",
                   {
+                    className: "nm-select",
                     value: draftApi,
                     onChange: (e) => setDraftApi(String(e.target.value)),
                     title: "API / Provedor",
                     style: {
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      color: "var(--nm-fg, #ffffff)",
+                      backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                      border: "1px solid var(--border-primary, var(--nm-border))",
+                      color: "var(--text-primary, var(--nm-fg))",
                       borderRadius: "6px",
                       padding: "5px 8px",
                       fontSize: "11.5px"
@@ -6372,13 +6447,14 @@ function createLocalRouterTabComponent(ctx) {
                 h(
                   "select",
                   {
+                    className: "nm-select",
                     value: draftModel,
                     onChange: (e) => setDraftModel(String(e.target.value)),
                     title: "Modelo do catálogo desta API",
                     style: {
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      color: "var(--nm-fg, #ffffff)",
+                      backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                      border: "1px solid var(--border-primary, var(--nm-border))",
+                      color: "var(--text-primary, var(--nm-fg))",
                       borderRadius: "6px",
                       padding: "5px 8px",
                       fontSize: "11.5px",
@@ -6390,13 +6466,14 @@ function createLocalRouterTabComponent(ctx) {
                 ),
                 h("input", {
                   type: "text",
+                  className: "nm-input",
                   placeholder: "ou digite ID exato do modelo...",
                   value: draftCustomModel,
                   onChange: (e) => setDraftCustomModel(String(e.target.value)),
                   style: {
-                    backgroundColor: "var(--bg-panel, #1a1a1a)",
-                    border: "1px solid var(--border-primary, #333333)",
-                    color: "var(--nm-fg, #ffffff)",
+                    backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                    border: "1px solid var(--border-primary, var(--nm-border))",
+                    color: "var(--text-primary, var(--nm-fg))",
                     borderRadius: "6px",
                     padding: "5px 8px",
                     fontSize: "11.5px",
@@ -6406,13 +6483,14 @@ function createLocalRouterTabComponent(ctx) {
                 h(
                   "select",
                   {
+                    className: "nm-select",
                     value: draftPosition,
                     onChange: (e) => setDraftPosition(String(e.target.value)),
                     title: "Posição na escada",
                     style: {
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      color: "var(--nm-fg, #ffffff)",
+                      backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                      border: "1px solid var(--border-primary, var(--nm-border))",
+                      color: "var(--text-primary, var(--nm-fg))",
                       borderRadius: "6px",
                       padding: "5px 8px",
                       fontSize: "11.5px"
@@ -6461,8 +6539,8 @@ function createLocalRouterTabComponent(ctx) {
           ),
           absorbedEntries.length > 0 && h(
             "span",
-            { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-            `Erros absorvidos: ${absorbedEntries.slice(0, 3).map(([k, v]) => `${k} (${v}×)`).join(" · ")}`
+            { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
+            `Erros absorvidos: ${absorbedEntries.slice(0, 3).map(([k, v]) => `${k} (${v}×)`).join(", ")}`
           )
         ),
         ((metrics == null ? void 0 : metrics.recent_events) || []).length === 0 ? h(
@@ -6474,14 +6552,14 @@ function createLocalRouterTabComponent(ctx) {
           { style: { overflowX: "auto" } },
           h(
             "table",
-            { style: { width: "100%", borderCollapse: "collapse", fontSize: "11.5px" } },
+            { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } },
             h(
               "thead",
               null,
               h(
                 "tr",
-                { style: { textAlign: "left", color: "var(--nm-muted)", borderBottom: "1px solid var(--border-primary, #2e2e2e)" } },
-                ["Hora", "Tier", "Modelo Real", "Provedor", "Hop", "Status", "Latência"].map(
+                { style: { textAlign: "left", color: "var(--nm-muted)", borderBottom: "1px solid var(--border-primary, var(--nm-border))" } },
+                ["Hora", "Tier", "Modelo real", "Provedor", "Hop", "Estado", "Latência"].map(
                   (col) => h("th", { key: col, style: { padding: "6px 8px", fontWeight: 500 } }, col)
                 )
               )
@@ -6494,21 +6572,21 @@ function createLocalRouterTabComponent(ctx) {
                   "tr",
                   {
                     key: `${ev.ts}-${idx}`,
-                    style: { borderBottom: "1px solid var(--border-primary, #222222)" }
+                    style: { borderBottom: "1px solid var(--border-primary, var(--nm-border))" }
                   },
-                  h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
+                  h("td", { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
                   h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg)" } }, ev.requested_model),
                   h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg-secondary)" } }, ev.actual_model || "—"),
-                  h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, ev.provider || "—"),
+                  h("td", { style: { padding: "6px 8px", color: "var(--nm-muted)" } }, ev.provider || "—"),
                   h(
                     "td",
                     { style: { padding: "6px 8px" } },
                     h(
                       "span",
                       {
-                        className: "nm-pill nm-mono",
+                        className: "nm-pill nm-num",
                         "data-tone": ev.hop > 0 ? "warn" : "ok",
-                        style: { fontSize: "10px" }
+                        style: { fontSize: "10.5px" }
                       },
                       ev.sticky_attempt && ev.sticky_attempt > 0 ? `sticky #${ev.sticky_attempt}` : `hop ${ev.hop}`
                     )
@@ -6519,16 +6597,16 @@ function createLocalRouterTabComponent(ctx) {
                     h(
                       "span",
                       {
-                        className: "nm-pill nm-mono",
+                        className: "nm-pill nm-num",
                         "data-tone": ev.status === 200 ? "ok" : "err",
-                        style: { fontSize: "10px" }
+                        style: { fontSize: "10.5px" }
                       },
                       String(ev.status)
                     )
                   ),
                   h(
                     "td",
-                    { className: "nm-mono nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } },
+                    { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } },
                     `${ev.latency_ms}ms`
                   )
                 )
@@ -7054,13 +7132,14 @@ function createQualityTabComponent(ctx) {
           h(
             "span",
             {
+              title: "Fonte: /api/v1/channel-monitor-v2",
               style: {
                 fontSize: "11px",
                 color: "var(--text-secondary)",
                 ...TABULAR_STYLE
               }
             },
-            aggStatus.fetched_at ? `channel-monitor-v2 · ${formatRelativeAge$1(aggStatus.fetched_at)}` : "channel-monitor-v2"
+            aggStatus.fetched_at ? `Atualizado ${formatRelativeAge$1(aggStatus.fetched_at)}` : "Monitor de canais"
           )
         ),
         h(
@@ -7174,26 +7253,26 @@ function createQualityTabComponent(ctx) {
     const hasRates = Boolean(m) && typeof (m == null ? void 0 : m.success_rate) === "number" && (m.success_rate > 0 || typeof m.error_rate === "number" && m.error_rate > 0 || m.request_count > 0);
     const tiles = [
       {
-        label: "DISPONIBILIDADE",
+        label: "Disponibilidade",
         value: hasRates ? formatAvailabilityPct(m == null ? void 0 : m.success_rate) : "—",
         sub: hasRates ? `Erro: ${formatErrorRatePct(m == null ? void 0 : m.error_rate)}` : "Sem amostras no período",
         tone: healthToTone(hlt == null ? void 0 : hlt.error_rate)
       },
       {
-        label: "TTFT P50 / P95",
+        label: "TTFT p50 / p95",
         value: m ? `${formatLatencyMs((_b = m.ttft) == null ? void 0 : _b.p50_ms)} / ${formatLatencyMs((_c = m.ttft) == null ? void 0 : _c.p95_ms)}` : "—",
         sub: ((_d = m == null ? void 0 : m.ttft) == null ? void 0 : _d.avg_ms) !== null && ((_e = m == null ? void 0 : m.ttft) == null ? void 0 : _e.avg_ms) !== void 0 ? `Média: ${formatLatencyMs(m.ttft.avg_ms)}` : "Primeiro token",
         tone: healthToTone(hlt == null ? void 0 : hlt.ttft)
       },
       {
-        label: "DURAÇÃO P50 / P95",
+        label: "Duração p50 / p95",
         value: m ? `${formatLatencyMs((_f = m.duration) == null ? void 0 : _f.p50_ms)} / ${formatLatencyMs((_g = m.duration) == null ? void 0 : _g.p95_ms)}` : "—",
         sub: ((_h = m == null ? void 0 : m.duration) == null ? void 0 : _h.avg_ms) !== null && ((_i = m == null ? void 0 : m.duration) == null ? void 0 : _i.avg_ms) !== void 0 ? `Média: ${formatLatencyMs(m.duration.avg_ms)}` : "Resposta completa"
       },
       {
-        label: "SAÚDE GERAL",
+        label: "Saúde geral",
         value: typeof (hlt == null ? void 0 : hlt.score) === "number" ? `${Math.round(hlt.score)}/100` : healthLabelPt(hlt == null ? void 0 : hlt.overall),
-        sub: (snap == null ? void 0 : snap.coverage) ? `Lag agregação: ${snap.coverage.aggregation_lag_seconds}s` : "channel-monitor-v2",
+        sub: (snap == null ? void 0 : snap.coverage) && typeof snap.coverage.aggregation_lag_seconds === "number" ? `Atraso de agregação: ${snap.coverage.aggregation_lag_seconds}s` : "Monitor de canais",
         tone: healthToTone(hlt == null ? void 0 : hlt.overall)
       }
     ];
@@ -7225,12 +7304,23 @@ function createQualityTabComponent(ctx) {
             "span",
             {
               style: {
-                fontSize: "10.5px",
-                fontWeight: 600,
-                letterSpacing: "0.04em",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "11.5px",
+                fontWeight: 500,
                 color: "var(--text-secondary)"
               }
             },
+            t.tone && t.tone !== "neutral" ? h("span", {
+              style: {
+                width: "6px",
+                height: "6px",
+                borderRadius: "50%",
+                backgroundColor: toneColor(t.tone),
+                flexShrink: 0
+              }
+            }) : null,
             t.label
           ),
           h(
@@ -7357,7 +7447,7 @@ function createQualityTabComponent(ctx) {
               const tone = healthToTone(row.healthBand);
               const bench = row.bench;
               const benchTone = !bench ? "neutral" : bench.toolCallOk && bench.online ? "ok" : bench.online ? "warn" : "error";
-              const benchLabel = !bench ? "Sem bench" : bench.toolCallOk ? `OK · ${bench.qualityScore}/100` : `Falha · ${bench.qualityScore}/100`;
+              const benchLabel = !bench ? "Sem bench" : bench.toolCallOk ? `OK (${bench.qualityScore}/100)` : `Falha (${bench.qualityScore}/100)`;
               return h(
                 "tr",
                 {
@@ -7661,12 +7751,12 @@ function createQualityTabComponent(ctx) {
         h(
           "span",
           { style: { fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" } },
-          `Erros Recentes (${items.length})`
+          `Erros recentes (${items.length})`
         ),
         h(
           "span",
           { style: { fontSize: "11px", color: "var(--text-secondary)" } },
-          "Taxonomia channel-monitor-v2"
+          "Taxonomia do monitor de canais"
         )
       ),
       items.length === 0 ? h(
@@ -7708,8 +7798,8 @@ function createQualityTabComponent(ctx) {
                 "span",
                 { style: { fontSize: "11px", color: "var(--text-secondary)" } },
                 errRow.details.slice(0, 2).map(
-                  (d) => [d.platform, d.model, d.status_code ? `HTTP ${d.status_code}` : null].filter(Boolean).join(" · ")
-                ).filter(Boolean).join(" | ")
+                  (d) => [d.platform, d.model, d.status_code ? `HTTP ${d.status_code}` : null].filter(Boolean).join(" — ")
+                ).filter(Boolean).join(", ")
               )
             ),
             h(
@@ -7819,9 +7909,24 @@ function createQualityTabComponent(ctx) {
   };
 }
 const ROUTING_SUBSECTIONS = [
-  { id: "ranking", label: "Ranking" },
-  { id: "router", label: "Roteador Local" },
-  { id: "autopilot", label: "Autopiloto & VIP" }
+  {
+    id: "ranking",
+    label: "Ranking",
+    title: "Ranking de modelos",
+    description: "Compara disponibilidade, latência, custo e qualidade dos modelos disponíveis para escolha automática."
+  },
+  {
+    id: "router",
+    label: "Roteador Local",
+    title: "Roteador Local",
+    description: "Gerencia os tiers locais, cobertura das APIs, circuit breakers e registros recentes de failover."
+  },
+  {
+    id: "autopilot",
+    label: "Autopiloto & VIP",
+    title: "Autopiloto & VIP",
+    description: "Controla a troca automática em caso de falha, proteção prioritária dos agentes VIP e quarentenas ativas."
+  }
 ];
 function renderRoutingSubnav(React, props) {
   var _a;
@@ -7882,6 +7987,7 @@ function createRoutingTabComponent(ctx) {
   const h = React.createElement;
   return function RoutingTab(props) {
     const [sub, setSub] = React.useState(props.initialSubsection ?? "ranking");
+    const activeDef = ROUTING_SUBSECTIONS.find((item) => item.id === sub) ?? ROUTING_SUBSECTIONS[0];
     const body = sub === "router" ? props.routerElement : sub === "autopilot" ? props.autopilotElement : props.rankingElement;
     return h(
       "section",
@@ -7897,6 +8003,41 @@ function createRoutingTabComponent(ctx) {
         quarantinesCount: props.quarantinesCount,
         hostUI: props.hostUI
       }),
+      h(
+        "header",
+        {
+          className: "nm-routing-sub-header",
+          "data-testid": "routing-subsection-header",
+          style: { display: "flex", flexDirection: "column", gap: "2px" }
+        },
+        h(
+          "h3",
+          {
+            "data-testid": "routing-subsection-title",
+            style: {
+              margin: 0,
+              fontSize: "15px",
+              fontWeight: 600,
+              lineHeight: "20px",
+              color: "var(--text-primary, var(--nm-fg))"
+            }
+          },
+          activeDef.title
+        ),
+        h(
+          "p",
+          {
+            "data-testid": "routing-subsection-description",
+            style: {
+              margin: 0,
+              fontSize: "12.5px",
+              lineHeight: "18px",
+              color: "var(--text-secondary, var(--nm-muted))"
+            }
+          },
+          activeDef.description
+        )
+      ),
       body
     );
   };
