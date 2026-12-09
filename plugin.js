@@ -10926,6 +10926,1292 @@ function createOverviewTabComponent(ctx) {
     );
   };
 }
+const NEXUSMIND_PORTAL_ORIGIN = "https://nexusmind.digital";
+const NEXUSMIND_RECHARGE_URL = `${NEXUSMIND_PORTAL_ORIGIN}/redeem`;
+const DEFAULT_WORKSPACE_SECTION = "overview";
+function formatUsdPtBr(value) {
+  const safe = Number.isFinite(value) ? value : 0;
+  return new Intl.NumberFormat("pt-BR", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(safe).replace(/\u00a0/g, " ");
+}
+function buildV3ShellTabs(opts = {}) {
+  const activeModelsCount = Number(opts.activeModelsCount || 0);
+  const agentsCount = Number(opts.agentsCount || 0);
+  return [
+    { id: "overview", label: "Visão geral" },
+    { id: "usage", label: "Uso" },
+    { id: "models", label: "Modelos", count: activeModelsCount > 0 ? activeModelsCount : void 0 },
+    { id: "routing", label: "Roteamento" },
+    { id: "quality", label: "Qualidade" },
+    { id: "agents", label: "Agentes", count: agentsCount > 0 ? agentsCount : void 0 },
+    ...opts.devShowcaseEnabled ? [{ id: "showcase", label: "Vitrine (dev)" }] : []
+  ];
+}
+const MODELS_TAB_BULK_ACTIONS = Object.freeze([
+  { id: "enable_filtered", label: "Ativar filtrados", destructive: false },
+  {
+    id: "disable_filtered",
+    label: "Desativar filtrados",
+    destructive: true,
+    confirmTitle: "Desativar modelos filtrados?",
+    confirmDescription: "Os modelos ativos no filtro atual serão ocultados do catálogo e removidos na próxima sincronização."
+  },
+  {
+    id: "disable_free",
+    label: "Desativar modelos :free",
+    destructive: true,
+    confirmTitle: "Desativar modelos :free?",
+    confirmDescription: "Todos os modelos gratuitos (:free) do catálogo serão desativados para evitar limites de taxa."
+  },
+  { id: "test_visible", label: "Testar visíveis", destructive: false },
+  { id: "qualify_visible", label: "Qualificar visíveis", destructive: false },
+  { id: "protect_vips", label: "Proteger VIPs", destructive: false },
+  {
+    id: "disable_unavailable",
+    label: "Desativar com erro",
+    destructive: true,
+    confirmTitle: "Desativar modelos com falha no teste?",
+    confirmDescription: "Modelos que falharam nos testes recentes serão desativados do catálogo local."
+  },
+  { id: "refresh_catalog", label: "Atualizar catálogo", destructive: false }
+]);
+function formatModelUsageSubtext(agentCount) {
+  const safe = Number.isFinite(agentCount) ? Math.max(0, Math.floor(agentCount)) : 0;
+  if (safe === 0) return "Ainda não usado";
+  if (safe === 1) return "Usado por 1 agente";
+  return `Usado por ${safe} agentes`;
+}
+function formatModelSpend30dPtBr(usd) {
+  if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0) return "—";
+  return formatUsdPtBr(usd);
+}
+function formatModelLatencyP50PtBr(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "—";
+  if (ms < 1e3) return `${Math.round(ms)} ms`;
+  return `${(ms / 1e3).toLocaleString("pt-BR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1
+  })} s`;
+}
+function formatHiddenDisabledNotice(disabledCount, showDisabled) {
+  const n = Math.max(0, Math.floor(disabledCount));
+  if (showDisabled) {
+    return {
+      text: n === 1 ? "1 modelo desativado exibido ao final da lista." : `${n} modelos desativados exibidos ao final da lista.`,
+      actionLabel: "Ocultar desativados"
+    };
+  }
+  return {
+    text: n === 1 ? "1 modelo desativado está oculto." : `${n} modelos desativados estão ocultos.`,
+    actionLabel: "Mostrar desativados"
+  };
+}
+function countAgentsByModelFromSnapshot(ctx) {
+  var _a, _b;
+  const counts = {};
+  try {
+    const snap = ((_b = (_a = ctx == null ? void 0 : ctx.agents) == null ? void 0 : _a.snapshot) == null ? void 0 : _b.call(_a)) || {};
+    const seenKeys = /* @__PURE__ */ new Set();
+    for (const pool of [snap.agents, snap.running]) {
+      if (!Array.isArray(pool)) continue;
+      for (const raw of pool) {
+        const key = String((raw == null ? void 0 : raw.key) || "");
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        const cfg = (raw == null ? void 0 : raw.config) && typeof raw.config === "object" ? raw.config : {};
+        const model = String((cfg == null ? void 0 : cfg.model) || "").trim();
+        if (!model) continue;
+        counts[model] = (counts[model] ?? 0) + 1;
+      }
+    }
+  } catch {
+  }
+  return counts;
+}
+function resolveModelRowStatus(params) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+  if (params.isDisabled) {
+    return { state: "disabled", label: "Desativado", tone: "disabled" };
+  }
+  if (((_a = params.testRes) == null ? void 0 : _a.status) === "testing" || ((_b = params.qualRes) == null ? void 0 : _b.status) === "testing") {
+    return { state: "testing", label: "Testando...", tone: "info" };
+  }
+  if (((_c = params.testRes) == null ? void 0 : _c.status) === "error") {
+    return {
+      state: "error",
+      label: "Falha no teste",
+      tone: "danger",
+      detail: params.testRes.errorMsg || "Falha no teste de conectividade"
+    };
+  }
+  if (((_d = params.qualRes) == null ? void 0 : _d.status) === "rejected") {
+    return {
+      state: "error",
+      label: "Falha no teste",
+      tone: "danger",
+      detail: params.qualRes.error || "Reprovado na qualificação de Tier"
+    };
+  }
+  const monitorHealth = String(((_e = params.monitor) == null ? void 0 : _e.health) || "").trim().toLowerCase();
+  const monitorErrRate = typeof ((_f = params.monitor) == null ? void 0 : _f.errorRate) === "number" ? params.monitor.errorRate : 0;
+  const quarantineExp = ((_g = params.quarantine) == null ? void 0 : _g.expiresAt) ? Date.parse(params.quarantine.expiresAt) : NaN;
+  const isQuarantined = Boolean(
+    params.quarantine && (!Number.isFinite(quarantineExp) || quarantineExp > Date.now())
+  );
+  const benchDegraded = Boolean(
+    params.qualityBench && (!params.qualityBench.online || params.qualityBench.toolCallOk === false)
+  );
+  if (isQuarantined || monitorHealth === "degraded" || monitorHealth === "warning" || monitorHealth === "critical" || monitorErrRate >= 0.05 || benchDegraded) {
+    const detail = isQuarantined ? ((_h = params.quarantine) == null ? void 0 : _h.reason) || "Modelo em quarentena temporária" : monitorErrRate >= 0.05 ? `Taxa de erro de ${Math.round(monitorErrRate * 100)}% nas últimas 24 h` : benchDegraded ? ((_i = params.qualityBench) == null ? void 0 : _i.errorMsg) || "Instabilidade detectada no benchmark" : "Canal degradado nas últimas 24 h";
+    return { state: "unstable", label: "Instável", tone: "warn", detail };
+  }
+  return { state: "active", label: "Ativo", tone: "ok" };
+}
+function resolveShortGroupLabel(groupId, activeGroupsMap) {
+  const grp = activeGroupsMap[groupId];
+  if (grp == null ? void 0 : grp.groupName) return grp.groupName;
+  if (grp == null ? void 0 : grp.platformLabel) return grp.platformLabel;
+  return groupId.replace(/^nexusmind_/, "") || "Geral";
+}
+function prepareModelsList(input) {
+  const disabledSet = new Set(input.disabledModels || []);
+  const spendMap = input.spendByModel || {};
+  const monitorMap = input.monitorByModel || {};
+  const agentCounts = input.agentCountsByModel || {};
+  const usageCache = input.usageByModelCache || {};
+  const tests = input.modelTests || {};
+  const quals = input.modelQualifications || {};
+  const bench = input.qualityBench || {};
+  const quarantines = input.quarantines || {};
+  const q = String(input.searchQuery || "").trim().toLowerCase();
+  const groupCounts = { all: 0 };
+  for (const g of input.activeGroups) {
+    groupCounts[g.id] = 0;
+  }
+  const activeRows = [];
+  const disabledRows = [];
+  for (const item of input.models || []) {
+    const mid = String((item == null ? void 0 : item.id) || "").trim();
+    if (!mid) continue;
+    const grps = input.getModelGroups(item, input.activeGroupsMap);
+    const isDisabled = disabledSet.has(mid);
+    if (!isDisabled) {
+      groupCounts.all += 1;
+      for (const gid of grps) {
+        groupCounts[gid] = (groupCounts[gid] ?? 0) + 1;
+      }
+    }
+    if (input.selectedGroup !== "all" && !grps.includes(input.selectedGroup)) {
+      continue;
+    }
+    const primaryGroupId = (input.selectedGroup !== "all" && grps.includes(input.selectedGroup) ? input.selectedGroup : null) || (item.primaryGroup && input.activeGroupsMap[item.primaryGroup] ? item.primaryGroup : null) || grps[0] || "nexusmind_openai";
+    const groupLabel = resolveShortGroupLabel(primaryGroupId, input.activeGroupsMap);
+    if (q && !mid.toLowerCase().includes(q) && !groupLabel.toLowerCase().includes(q)) {
+      continue;
+    }
+    const agentCount = Number(agentCounts[mid] ?? 0);
+    const cachedUsage = usageCache[mid];
+    const rawSpend = typeof spendMap[mid] === "number" ? spendMap[mid] : typeof (cachedUsage == null ? void 0 : cachedUsage.actual_cost) === "number" ? cachedUsage.actual_cost : typeof (cachedUsage == null ? void 0 : cachedUsage.cost) === "number" ? cachedUsage.cost : null;
+    const spend30dUsd = typeof rawSpend === "number" && Number.isFinite(rawSpend) && rawSpend > 0 ? rawSpend : null;
+    const testRes = tests[mid];
+    const qualRes = quals[mid];
+    const monitor = monitorMap[mid];
+    const benchEntry = bench[mid];
+    const rawLatency = typeof (monitor == null ? void 0 : monitor.p50Ms) === "number" && monitor.p50Ms > 0 ? monitor.p50Ms : typeof (testRes == null ? void 0 : testRes.latency) === "number" && testRes.latency > 0 ? testRes.latency : typeof (benchEntry == null ? void 0 : benchEntry.latencyMs) === "number" && benchEntry.latencyMs > 0 ? benchEntry.latencyMs : typeof (cachedUsage == null ? void 0 : cachedUsage.avgLatencyMs) === "number" && cachedUsage.avgLatencyMs > 0 ? cachedUsage.avgLatencyMs : null;
+    const status = resolveModelRowStatus({
+      isDisabled,
+      testRes,
+      qualRes,
+      monitor,
+      qualityBench: benchEntry,
+      quarantine: quarantines[mid]
+    });
+    const accessMode = input.vipPolicy ? getModelAccessMode(mid, primaryGroupId, input.vipPolicy, input.disabledModels) : isDisabled ? "blocked" : "auto";
+    const row = {
+      id: mid,
+      item,
+      isDisabled,
+      groupId: primaryGroupId,
+      groupLabel,
+      agentCount,
+      usageSubtext: formatModelUsageSubtext(agentCount),
+      spend30dUsd,
+      latencyP50Ms: rawLatency,
+      status,
+      accessMode,
+      testRes,
+      qualRes
+    };
+    if (isDisabled) {
+      disabledRows.push(row);
+    } else {
+      activeRows.push(row);
+    }
+  }
+  activeRows.sort((a, b) => {
+    const sa = a.spend30dUsd ?? 0;
+    const sb = b.spend30dUsd ?? 0;
+    if (sb !== sa) return sb - sa;
+    if (b.agentCount !== a.agentCount) return b.agentCount - a.agentCount;
+    return a.id.localeCompare(b.id);
+  });
+  disabledRows.sort((a, b) => a.id.localeCompare(b.id));
+  const visibleRows = input.showDisabled ? [...activeRows, ...disabledRows] : [...activeRows];
+  return {
+    visibleRows,
+    activeRows,
+    disabledRows,
+    activeCount: activeRows.length,
+    disabledCount: disabledRows.length,
+    totalInScope: activeRows.length + disabledRows.length,
+    groupCounts
+  };
+}
+function getLast30DaysRange(now = /* @__PURE__ */ new Date()) {
+  const end = new Date(now.getTime());
+  const start = new Date(now.getTime());
+  start.setDate(start.getDate() - 29);
+  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return { start_date: fmt(start), end_date: fmt(end) };
+}
+const MODELS_TAB_CSS = `
+[data-nexusmind-root="true"] .nm-models-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-search {
+  flex: 1 1 210px;
+  min-width: 150px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-card);
+  color: var(--nm-fg);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-models-search::placeholder {
+  color: var(--nm-muted);
+}
+
+[data-nexusmind-root="true"] .nm-models-search:focus {
+  border-color: var(--nm-primary-border);
+}
+
+[data-nexusmind-root="true"] .nm-models-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--nm-inset);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg::-webkit-scrollbar {
+  display: none;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-btn {
+  border: 0;
+  background: transparent;
+  padding: 5px 10px;
+  border-radius: 8px;
+  color: var(--nm-fg-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-btn:hover:not(:disabled) {
+  color: var(--nm-fg);
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-btn[aria-pressed="true"] {
+  background: var(--nm-card);
+  color: var(--nm-fg);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--nm-border);
+}
+
+[data-nexusmind-root="true"] .nm-models-seg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+[data-nexusmind-root="true"] .nm-models-actions-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-card);
+  color: var(--nm-fg);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-trigger:hover {
+  background: var(--nm-surface);
+  border-color: var(--nm-border-strong);
+}
+
+[data-nexusmind-root="true"] .nm-models-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border-strong);
+  box-shadow: 0 10px 28px color-mix(in srgb, CanvasText 18%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--nm-fg);
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-item:hover:not(:disabled) {
+  background: var(--nm-surface);
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-item[data-destructive="true"] {
+  color: var(--nm-danger);
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-sep {
+  height: 1px;
+  background: var(--nm-border);
+  margin: 4px 4px;
+}
+
+[data-nexusmind-root="true"] .nm-models-menu-section-label {
+  font-size: 11.5px;
+  color: var(--nm-muted);
+  padding: 4px 10px 2px;
+}
+
+[data-nexusmind-root="true"] .nm-models-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--nm-danger-soft);
+  border: 1px solid var(--nm-danger-border);
+  color: var(--nm-fg);
+  font-size: 13px;
+}
+
+[data-nexusmind-root="true"] .nm-models-confirm-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-confirm-title {
+  font-weight: 600;
+  color: var(--nm-danger);
+}
+
+[data-nexusmind-root="true"] .nm-models-confirm-desc {
+  font-size: 12.5px;
+  color: var(--nm-fg-secondary);
+}
+
+[data-nexusmind-root="true"] .nm-models-confirm-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-panel {
+  background: var(--nm-card);
+  border: 1px solid var(--nm-border);
+  border-radius: 16px;
+  overflow: visible;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem 6.8rem 5.5rem 7.5rem 2.25rem;
+  gap: 12px;
+  align-items: center;
+  padding: 11px 16px;
+  border-top: 1px solid var(--nm-border);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-row.is-head {
+  font-size: 12px;
+  color: var(--nm-muted);
+  border-top: 0;
+  padding-top: 12px;
+  padding-bottom: 10px;
+}
+
+[data-nexusmind-root="true"] .nm-models-row.is-disabled {
+  opacity: 0.62;
+}
+
+[data-nexusmind-root="true"] .nm-models-name-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-nexusmind-root="true"] .nm-models-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+[data-nexusmind-root="true"] .nm-models-name {
+  font-weight: 550;
+  color: var(--nm-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-nexusmind-root="true"] .nm-models-row.is-disabled .nm-models-name {
+  color: var(--nm-fg-secondary);
+  text-decoration: none;
+}
+
+[data-nexusmind-root="true"] .nm-models-sub {
+  font-size: 12px;
+  color: var(--nm-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-nexusmind-root="true"] .nm-models-cell-muted {
+  color: var(--nm-fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-nexusmind-root="true"] .nm-models-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--nm-fg);
+  white-space: nowrap;
+}
+
+[data-nexusmind-root="true"] .nm-models-row.is-disabled .nm-models-status {
+  color: var(--nm-muted);
+}
+
+[data-nexusmind-root="true"] .nm-models-row-actions {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+}
+
+[data-nexusmind-root="true"] .nm-models-dots-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nm-fg-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  line-height: 1;
+}
+
+[data-nexusmind-root="true"] .nm-models-dots-btn:hover {
+  background: var(--nm-surface);
+  border-color: var(--nm-border);
+  color: var(--nm-fg);
+}
+
+[data-nexusmind-root="true"] .nm-models-mode-row {
+  display: flex;
+  gap: 4px;
+  padding: 4px 6px 6px;
+}
+
+[data-nexusmind-root="true"] .nm-models-mode-opt {
+  flex: 1;
+  border: 1px solid var(--nm-border);
+  background: var(--nm-inset);
+  color: var(--nm-fg-secondary);
+  border-radius: 7px;
+  padding: 4px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: center;
+}
+
+[data-nexusmind-root="true"] .nm-models-mode-opt[data-selected="true"] {
+  background: var(--nm-primary-soft);
+  border-color: var(--nm-primary-border);
+  color: var(--nm-primary-text);
+  font-weight: 600;
+}
+
+[data-nexusmind-root="true"] .nm-models-footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--nm-border);
+  font-size: 13px;
+  color: var(--nm-fg-secondary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+[data-nexusmind-root="true"] .nm-models-linkbtn {
+  border: 0;
+  background: none;
+  color: var(--nm-primary-text);
+  cursor: pointer;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+[data-nexusmind-root="true"] .nm-models-linkbtn:hover {
+  text-decoration: underline;
+}
+
+[data-nexusmind-root="true"] .nm-models-empty {
+  padding: 28px 18px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--nm-fg-secondary);
+  font-size: 13.5px;
+}
+
+[data-nexusmind-root="true"] .nm-models-source-note {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--nm-muted);
+}
+
+[data-nexusmind-root="true"] .nm-models-skel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem 6.8rem 5.5rem 7.5rem 2.25rem;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 16px;
+  border-top: 1px solid var(--nm-border);
+}
+
+[data-nexusmind-root="true"] .nm-models-mobile-meta {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  [data-nexusmind-root="true"] .nm-models-row.is-head {
+    display: none;
+  }
+  [data-nexusmind-root="true"] .nm-models-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+    padding: 12px 14px;
+  }
+  [data-nexusmind-root="true"] .nm-models-col-group,
+  [data-nexusmind-root="true"] .nm-models-col-spend,
+  [data-nexusmind-root="true"] .nm-models-col-latency,
+  [data-nexusmind-root="true"] .nm-models-col-status {
+    display: none;
+  }
+  [data-nexusmind-root="true"] .nm-models-mobile-meta {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    font-size: 12.5px;
+    color: var(--nm-fg-secondary);
+  }
+  [data-nexusmind-root="true"] .nm-models-skel-row {
+    grid-template-columns: 1fr 4.5rem;
+  }
+  [data-nexusmind-root="true"] .nm-models-skel-row > :nth-child(n+3) {
+    display: none;
+  }
+}
+`;
+function createModelsTabComponent(ctx) {
+  const React = ctx.react;
+  const h = React.createElement;
+  return function ModelsTab(props) {
+    var _a;
+    const [selectedGroup, setSelectedGroup] = React.useState("all");
+    const [searchQuery, setSearchQuery] = React.useState("");
+    const [showDisabled, setShowDisabled] = React.useState(Boolean(props.initialShowDisabled));
+    const [bulkMenuOpen, setBulkMenuOpen] = React.useState(Boolean(props.initialBulkMenuOpen));
+    const [openRowMenuId, setOpenRowMenuId] = React.useState(props.initialOpenRowMenuId ?? null);
+    const [pendingConfirm, setPendingConfirm] = React.useState(
+      props.initialPendingConfirmAction ?? null
+    );
+    const [spendByModel, setSpendByModel] = React.useState(
+      () => props.initialSpendByModel || {}
+    );
+    const [monitorByModel, setMonitorByModel] = React.useState(
+      () => props.initialMonitorByModel || {}
+    );
+    const [telemetryNote, setTelemetryNote] = React.useState(null);
+    const [agentCountsByModel, setAgentCountsByModel] = React.useState(
+      () => props.initialAgentCountsByModel || countAgentsByModelFromSnapshot(ctx)
+    );
+    React.useEffect(() => {
+      if (props.initialAgentCountsByModel) return;
+      setAgentCountsByModel(countAgentsByModelFromSnapshot(ctx));
+      const agentsApi = ctx == null ? void 0 : ctx.agents;
+      if (typeof (agentsApi == null ? void 0 : agentsApi.subscribe) === "function") {
+        try {
+          const unsub = agentsApi.subscribe(() => {
+            setAgentCountsByModel(countAgentsByModelFromSnapshot(ctx));
+          });
+          return () => {
+            if (typeof unsub === "function") unsub();
+          };
+        } catch {
+        }
+      }
+      return void 0;
+    }, [props.initialAgentCountsByModel]);
+    React.useEffect(() => {
+      if (props.initialSpendByModel && props.initialMonitorByModel) return;
+      let cancelled = false;
+      const loadMetrics = async () => {
+        var _a2, _b, _c, _d, _e, _f;
+        let tok = String(props.token || "").trim();
+        if (!tok && typeof props.loadToken === "function") {
+          try {
+            tok = String(await props.loadToken() || "").trim();
+          } catch {
+          }
+        }
+        if (!tok || cancelled) return;
+        const { start_date, end_date } = getLast30DaysRange();
+        const apiClient = createNexusMindApiClient(ctx, { getToken: () => tok });
+        const wrappedCtx = wrapHostContextForChannelMonitor(ctx);
+        const [modelsSpendRes, monitorModelsRes] = await Promise.all([
+          apiClient.getDashboardModels({ start_date, end_date }).catch(() => null),
+          fetchChannelMonitorModels(wrappedCtx, tok, { range: "24h" }).catch(() => null)
+        ]);
+        if (cancelled) return;
+        if ((modelsSpendRes == null ? void 0 : modelsSpendRes.data) && Array.isArray(modelsSpendRes.data.models)) {
+          const nextSpend = {};
+          for (const entry of modelsSpendRes.data.models) {
+            if (!(entry == null ? void 0 : entry.model)) continue;
+            const val = typeof entry.actual_cost === "number" ? entry.actual_cost : entry.cost;
+            if (typeof val === "number" && Number.isFinite(val)) {
+              nextSpend[entry.model] = val;
+            }
+          }
+          setSpendByModel(nextSpend);
+          if (modelsSpendRes.status === "stale") {
+            setTelemetryNote("Gasto de 30 dias em cache (API indisponível no momento)");
+          }
+        }
+        if ((monitorModelsRes == null ? void 0 : monitorModelsRes.data) && Array.isArray(monitorModelsRes.data.items)) {
+          const nextMon = {};
+          for (const item of monitorModelsRes.data.items) {
+            const mid = String((item == null ? void 0 : item.model) || "").trim();
+            if (!mid) continue;
+            const p50 = typeof ((_b = (_a2 = item == null ? void 0 : item.metrics) == null ? void 0 : _a2.ttft) == null ? void 0 : _b.p50_ms) === "number" ? item.metrics.ttft.p50_ms : typeof ((_d = (_c = item == null ? void 0 : item.metrics) == null ? void 0 : _c.duration) == null ? void 0 : _d.p50_ms) === "number" ? item.metrics.duration.p50_ms : null;
+            nextMon[mid] = {
+              p50Ms: p50,
+              health: ((_e = item == null ? void 0 : item.health) == null ? void 0 : _e.overall) ?? null,
+              errorRate: typeof ((_f = item == null ? void 0 : item.metrics) == null ? void 0 : _f.error_rate) === "number" ? item.metrics.error_rate : null
+            };
+          }
+          setMonitorByModel(nextMon);
+        }
+      };
+      void loadMetrics();
+      return () => {
+        cancelled = true;
+      };
+    }, [props.token, props.models.length]);
+    const prepared = React.useMemo(
+      () => prepareModelsList({
+        models: props.models,
+        disabledModels: props.disabledModels,
+        activeGroups: props.activeGroups,
+        activeGroupsMap: props.activeGroupsMap,
+        getModelGroups: props.getModelGroups,
+        selectedGroup,
+        searchQuery,
+        showDisabled,
+        spendByModel,
+        monitorByModel,
+        agentCountsByModel,
+        usageByModelCache: props.usageByModelCache,
+        modelTests: props.modelTests,
+        modelQualifications: props.modelQualifications,
+        qualityBench: props.qualityBench,
+        quarantines: props.quarantines,
+        vipPolicy: props.vipPolicy
+      }),
+      [
+        props.models,
+        props.disabledModels,
+        props.activeGroups,
+        props.activeGroupsMap,
+        props.getModelGroups,
+        selectedGroup,
+        searchQuery,
+        showDisabled,
+        spendByModel,
+        monitorByModel,
+        agentCountsByModel,
+        props.usageByModelCache,
+        props.modelTests,
+        props.modelQualifications,
+        props.qualityBench,
+        props.quarantines,
+        props.vipPolicy
+      ]
+    );
+    const executeBulkAction = (actionId) => {
+      const scopedAllIds = [...prepared.activeRows, ...prepared.disabledRows].map((r) => r.id);
+      const visibleActiveIds = prepared.activeRows.map((r) => r.id);
+      setBulkMenuOpen(false);
+      setPendingConfirm(null);
+      switch (actionId) {
+        case "enable_filtered":
+          props.onEnableFilteredBulk(scopedAllIds);
+          break;
+        case "disable_filtered":
+          props.onDisableFilteredBulk(visibleActiveIds.length > 0 ? visibleActiveIds : scopedAllIds);
+          break;
+        case "disable_free":
+          props.onDisableFreeBulk();
+          break;
+        case "test_visible":
+          void props.onBatchTestVisible(visibleActiveIds);
+          break;
+        case "qualify_visible":
+          void props.onBatchQualifyVisible(visibleActiveIds);
+          break;
+        case "protect_vips":
+          props.onQuickProtectVips();
+          break;
+        case "disable_unavailable":
+          props.onBatchDisableUnavailable();
+          break;
+        case "refresh_catalog":
+          if (props.onPullModels) void props.onPullModels();
+          break;
+      }
+    };
+    const handleSelectBulkAction = (action) => {
+      setBulkMenuOpen(false);
+      if (action.destructive) {
+        setPendingConfirm(action.id);
+        return;
+      }
+      executeBulkAction(action.id);
+    };
+    const HostTabs = (_a = props.hostUI) == null ? void 0 : _a.Tabs;
+    const groupTabItems = [
+      { value: "all", label: "Todos" },
+      ...props.activeGroups.map((g) => ({
+        value: g.id,
+        label: g.groupName,
+        disabled: !g.enabled
+      }))
+    ];
+    const groupTabsNode = typeof HostTabs === "function" ? h(HostTabs, {
+      value: selectedGroup,
+      items: groupTabItems,
+      label: "Grupo",
+      onValueChange: (val) => setSelectedGroup(val),
+      variant: "segmented"
+    }) : h(
+      "div",
+      {
+        className: "nm-models-seg",
+        role: "group",
+        "aria-label": "Grupo",
+        "data-models-group-tabs": "true"
+      },
+      groupTabItems.map((item) => {
+        const active = selectedGroup === item.value;
+        const grpObj = item.value === "all" ? null : props.activeGroupsMap[item.value];
+        return h(
+          "button",
+          {
+            key: item.value,
+            type: "button",
+            className: "nm-models-seg-btn",
+            "aria-pressed": active ? "true" : "false",
+            disabled: Boolean(item.disabled),
+            title: item.disabled && (grpObj == null ? void 0 : grpObj.disabledReason) ? grpObj.disabledReason : item.label,
+            onClick: () => {
+              if (item.disabled) return;
+              setSelectedGroup(item.value);
+            }
+          },
+          item.label
+        );
+      })
+    );
+    const pendingDef = pendingConfirm ? MODELS_TAB_BULK_ACTIONS.find((a) => a.id === pendingConfirm) || null : null;
+    const hiddenNotice = formatHiddenDisabledNotice(prepared.disabledCount, showDisabled);
+    return h(
+      "div",
+      { className: "nm-models-wrap", "data-models-tab-v3": "true" },
+      h("style", { "data-models-tab-css": "true" }, MODELS_TAB_CSS),
+      // 1. Barra superior: busca + grupos dinâmicos em Tabs segmentado + menu "Ações"
+      h(
+        "div",
+        { className: "nm-models-toolbar" },
+        h("input", {
+          type: "search",
+          className: "nm-models-search",
+          placeholder: "Buscar modelo",
+          "aria-label": "Buscar modelo",
+          value: searchQuery,
+          onChange: (e) => {
+            var _a2;
+            return setSearchQuery(String(((_a2 = e == null ? void 0 : e.target) == null ? void 0 : _a2.value) ?? ""));
+          }
+        }),
+        groupTabsNode,
+        props.isOfflineGroups && h(
+          "span",
+          {
+            className: "nm-pill",
+            "data-tone": "warn",
+            title: "Usando lista mínima offline porque a API da conta está indisponível"
+          },
+          "Sem conexão"
+        ),
+        h(
+          "div",
+          { className: "nm-models-actions-anchor" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-models-menu-trigger",
+              "aria-haspopup": "menu",
+              "aria-expanded": bulkMenuOpen ? "true" : "false",
+              "data-models-bulk-trigger": "true",
+              onClick: () => {
+                setOpenRowMenuId(null);
+                setBulkMenuOpen((v) => !v);
+              }
+            },
+            "Ações ▾"
+          ),
+          bulkMenuOpen && h(
+            "div",
+            {
+              className: "nm-models-popover",
+              role: "menu",
+              "aria-label": "Ações em massa",
+              "data-models-bulk-menu": "true"
+            },
+            MODELS_TAB_BULK_ACTIONS.map(
+              (action, idx) => h(
+                React.Fragment,
+                { key: action.id },
+                idx === 3 || idx === 6 ? h("div", { className: "nm-models-menu-sep" }) : null,
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    role: "menuitem",
+                    className: "nm-models-menu-item",
+                    "data-action-id": action.id,
+                    "data-destructive": action.destructive ? "true" : void 0,
+                    onClick: () => handleSelectBulkAction(action)
+                  },
+                  action.label
+                )
+              )
+            )
+          )
+        )
+      ),
+      // 2. Confirmação explícita para ações destrutivas em massa
+      pendingDef && h(
+        "div",
+        {
+          className: "nm-models-confirm",
+          role: "alertdialog",
+          "aria-label": pendingDef.confirmTitle || pendingDef.label,
+          "data-models-confirm-dialog": pendingDef.id
+        },
+        h(
+          "div",
+          { className: "nm-models-confirm-text" },
+          h("span", { className: "nm-models-confirm-title" }, pendingDef.confirmTitle || pendingDef.label),
+          h(
+            "span",
+            { className: "nm-models-confirm-desc" },
+            pendingDef.confirmDescription || "Confirme para aplicar esta ação em massa."
+          )
+        ),
+        h(
+          "div",
+          { className: "nm-models-confirm-btns" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              "data-confirm-cancel": "true",
+              onClick: () => setPendingConfirm(null)
+            },
+            "Cancelar"
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-btn",
+              "data-variant": "danger",
+              "data-confirm-accept": pendingDef.id,
+              onClick: () => executeBulkAction(pendingDef.id)
+            },
+            "Confirmar"
+          )
+        )
+      ),
+      // 3. Painel da lista de modelos (ativos primeiro; desativados ocultos ou ao final sem riscado)
+      h(
+        "section",
+        { className: "nm-models-panel", "aria-label": "Lista de modelos" },
+        h(
+          "div",
+          { className: "nm-models-row is-head", role: "row" },
+          h("span", null, "Modelo"),
+          h("span", null, "Grupo"),
+          h("span", null, "30 dias"),
+          h("span", null, "Latência"),
+          h("span", null, "Estado"),
+          h("span", { "aria-hidden": "true" }, "")
+        ),
+        props.loadingCatalog && props.models.length === 0 ? [0, 1, 2, 3, 4].map(
+          (idx) => h(
+            "div",
+            { key: `skel-${idx}`, className: "nm-models-skel-row" },
+            h("span", { className: "nm-skeleton", style: { height: "16px", width: "70%" } }),
+            h("span", { className: "nm-skeleton", style: { height: "14px", width: "80%" } }),
+            h("span", { className: "nm-skeleton", style: { height: "14px", width: "75%" } }),
+            h("span", { className: "nm-skeleton", style: { height: "14px", width: "65%" } }),
+            h("span", { className: "nm-skeleton", style: { height: "14px", width: "70%" } }),
+            h("span", { className: "nm-skeleton", style: { height: "20px", width: "20px" } })
+          )
+        ) : prepared.visibleRows.length === 0 ? h(
+          "div",
+          { className: "nm-models-empty" },
+          h(
+            "span",
+            null,
+            props.models.length === 0 ? "Nenhum modelo carregado ainda." : prepared.disabledCount > 0 && !showDisabled ? "Nenhum modelo ativo corresponde ao filtro atual." : "Nenhum modelo encontrado para esta busca."
+          ),
+          h(
+            "div",
+            { style: { display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" } },
+            (searchQuery.trim() !== "" || selectedGroup !== "all") && h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                onClick: () => {
+                  setSearchQuery("");
+                  setSelectedGroup("all");
+                }
+              },
+              "Limpar filtros"
+            ),
+            prepared.disabledCount > 0 && !showDisabled && h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                onClick: () => setShowDisabled(true)
+              },
+              "Mostrar desativados"
+            ),
+            props.models.length === 0 && props.onPullModels && h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "primary",
+                onClick: () => {
+                  var _a2;
+                  return void ((_a2 = props.onPullModels) == null ? void 0 : _a2.call(props));
+                }
+              },
+              "Atualizar catálogo"
+            )
+          )
+        ) : prepared.visibleRows.map((row) => {
+          var _a2, _b, _c, _d;
+          const rowMenuOpen = openRowMenuId === row.id;
+          const spendLabel = formatModelSpend30dPtBr(row.spend30dUsd);
+          const latencyLabel = formatModelLatencyP50PtBr(row.latencyP50Ms);
+          const ledTone = row.status.tone === "ok" ? "ok" : row.status.tone === "warn" ? "warn" : row.status.tone === "danger" ? "danger" : void 0;
+          return h(
+            "div",
+            {
+              key: row.id,
+              className: `nm-models-row nm-num${row.isDisabled ? " is-disabled" : ""}`,
+              "data-model-row": row.id,
+              "data-model-disabled": row.isDisabled ? "true" : "false",
+              "data-model-state": row.status.state
+            },
+            // Coluna 1: Modelo + linha secundária ("Usado por N agentes" / "Ainda não usado")
+            h(
+              "div",
+              { className: "nm-models-name-col" },
+              h(
+                "div",
+                { className: "nm-models-name-line" },
+                h("span", { className: "nm-models-name", title: row.id }, row.id),
+                row.accessMode === "vip" && !row.isDisabled && h("span", { className: "nm-pill", "data-tone": "warn" }, "VIP")
+              ),
+              h("span", { className: "nm-models-sub" }, row.usageSubtext)
+            ),
+            // Coluna 2: Grupo
+            h("span", { className: "nm-models-col-group nm-models-cell-muted", title: row.groupLabel }, row.groupLabel),
+            // Coluna 3: Gasto 30 dias
+            h("span", { className: "nm-models-col-spend" }, spendLabel),
+            // Coluna 4: Latência p50
+            h("span", { className: "nm-models-col-latency nm-models-cell-muted" }, latencyLabel),
+            // Coluna 5: Estado (LED + rótulo)
+            h(
+              "span",
+              {
+                className: "nm-models-col-status nm-models-status",
+                title: row.status.detail || row.status.label
+              },
+              h("i", { className: "nm-led", "data-tone": ledTone, "aria-hidden": "true" }),
+              h("span", null, row.status.label)
+            ),
+            // Coluna 6: Menu de linha "…"
+            h(
+              "div",
+              { className: "nm-models-row-actions" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "nm-models-dots-btn",
+                  "aria-label": `Ações do modelo ${row.id}`,
+                  "aria-haspopup": "menu",
+                  "aria-expanded": rowMenuOpen ? "true" : "false",
+                  "data-row-menu-trigger": row.id,
+                  onClick: () => {
+                    setBulkMenuOpen(false);
+                    setOpenRowMenuId((curr) => curr === row.id ? null : row.id);
+                  }
+                },
+                "…"
+              ),
+              rowMenuOpen && h(
+                "div",
+                {
+                  className: "nm-models-popover",
+                  role: "menu",
+                  "aria-label": `Menu de ${row.id}`,
+                  "data-row-menu": row.id
+                },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    role: "menuitem",
+                    className: "nm-models-menu-item",
+                    "data-row-action": "test",
+                    disabled: ((_a2 = row.testRes) == null ? void 0 : _a2.status) === "testing",
+                    onClick: () => {
+                      setOpenRowMenuId(null);
+                      void props.onTestSingleModel(row.id);
+                    }
+                  },
+                  ((_b = row.testRes) == null ? void 0 : _b.status) === "testing" ? "Testando..." : "Testar"
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    role: "menuitem",
+                    className: "nm-models-menu-item",
+                    "data-row-action": "qualify",
+                    disabled: ((_c = row.qualRes) == null ? void 0 : _c.status) === "testing",
+                    onClick: () => {
+                      setOpenRowMenuId(null);
+                      void props.onQualifySingleModel(row.id);
+                    }
+                  },
+                  ((_d = row.qualRes) == null ? void 0 : _d.status) === "testing" ? "Qualificando..." : "Qualificar"
+                ),
+                h("div", { className: "nm-models-menu-sep" }),
+                h("div", { className: "nm-models-menu-section-label" }, "Modo de acesso"),
+                h(
+                  "div",
+                  { className: "nm-models-mode-row" },
+                  [
+                    { id: "auto", label: "Auto" },
+                    { id: "vip", label: "VIP" },
+                    { id: "blocked", label: "Bloq." }
+                  ].map(
+                    (opt) => h(
+                      "button",
+                      {
+                        key: opt.id,
+                        type: "button",
+                        className: "nm-models-mode-opt",
+                        "data-row-mode": opt.id,
+                        "data-selected": row.accessMode === opt.id ? "true" : "false",
+                        onClick: () => {
+                          setOpenRowMenuId(null);
+                          props.onSetModelAccessMode(row.id, opt.id);
+                        }
+                      },
+                      opt.label
+                    )
+                  )
+                ),
+                h("div", { className: "nm-models-menu-sep" }),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    role: "menuitem",
+                    className: "nm-models-menu-item",
+                    "data-row-action": "toggle",
+                    "data-destructive": !row.isDisabled ? "true" : void 0,
+                    onClick: () => {
+                      setOpenRowMenuId(null);
+                      props.onToggleModel(row.id);
+                    }
+                  },
+                  row.isDisabled ? "Ativar modelo" : "Desativar modelo"
+                )
+              )
+            ),
+            // Resumo compacto para telas <= 760 px
+            h(
+              "div",
+              { className: "nm-models-mobile-meta" },
+              h("span", null, row.groupLabel),
+              h("span", null, spendLabel),
+              h("span", null, latencyLabel),
+              h(
+                "span",
+                { className: "nm-models-status" },
+                h("i", { className: "nm-led", "data-tone": ledTone, "aria-hidden": "true" }),
+                h("span", null, row.status.label)
+              )
+            )
+          );
+        }),
+        // Rodapé de desativados ocultos / exibidos ao final
+        prepared.disabledCount > 0 && h(
+          "div",
+          { className: "nm-models-footer", "data-models-disabled-footer": "true" },
+          h("span", { className: "nm-num" }, hiddenNotice.text),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "nm-models-linkbtn",
+              "data-models-toggle-disabled": "true",
+              onClick: () => setShowDisabled((v) => !v)
+            },
+            hiddenNotice.actionLabel
+          )
+        )
+      ),
+      telemetryNote && h("div", { className: "nm-models-source-note" }, telemetryNote)
+    );
+  };
+}
 function deriveGatewayHealth(input = {}) {
   const monitor = String(input.monitorHealth || "").trim().toLowerCase();
   const router = input.routerHealth;
@@ -11045,31 +12331,6 @@ function renderAppShell(React, props) {
     props.banner ?? null,
     h("div", { className: "nm-shell-body" }, props.children)
   );
-}
-const NEXUSMIND_PORTAL_ORIGIN = "https://nexusmind.digital";
-const NEXUSMIND_RECHARGE_URL = `${NEXUSMIND_PORTAL_ORIGIN}/redeem`;
-const DEFAULT_WORKSPACE_SECTION = "overview";
-function formatUsdPtBr(value) {
-  const safe = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  }).format(safe).replace(/\u00a0/g, " ");
-}
-function buildV3ShellTabs(opts = {}) {
-  const activeModelsCount = Number(opts.activeModelsCount || 0);
-  const agentsCount = Number(opts.agentsCount || 0);
-  return [
-    { id: "overview", label: "Visão geral" },
-    { id: "usage", label: "Uso" },
-    { id: "models", label: "Modelos", count: activeModelsCount > 0 ? activeModelsCount : void 0 },
-    { id: "routing", label: "Roteamento" },
-    { id: "quality", label: "Qualidade" },
-    { id: "agents", label: "Agentes", count: agentsCount > 0 ? agentsCount : void 0 },
-    ...opts.devShowcaseEnabled ? [{ id: "showcase", label: "Vitrine (dev)" }] : []
-  ];
 }
 function renderStatusBorder(React, props) {
   const h = React.createElement;
@@ -14667,15 +15928,6 @@ const OFFICIAL_ENDPOINTS = [
     desc: "Bridge Vertex AI de alta performance para Claude e Gemini"
   }
 ];
-function formatTokens(n = 0) {
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
-  return String(n);
-}
-function formatNumber(n = 0) {
-  return new Intl.NumberFormat("pt-BR").format(n);
-}
 function apply(ctx) {
   var _a, _b, _c;
   const React = ctx.react;
@@ -14706,7 +15958,7 @@ function apply(ctx) {
       () => createInitialResourceState("/usage/dashboard/stats", "dashboard_stats")
     );
     const profileData = profileState.data;
-    const dashboardMetrics = dashboardState.data;
+    dashboardState.data;
     const [authInFlight, setAuthInFlight] = React.useState(false);
     const [generatedAuthUrl, setGeneratedAuthUrl] = React.useState("");
     const [manualKeyInput, setManualKeyInput] = React.useState("");
@@ -14788,6 +16040,10 @@ function apply(ctx) {
     );
     const UsageTab = React.useMemo(
       () => createUsageTabComponent(ctx),
+      []
+    );
+    const ModelsTab = React.useMemo(
+      () => createModelsTabComponent(ctx),
       []
     );
     React.useEffect(() => {
@@ -14939,22 +16195,6 @@ function apply(ctx) {
       }
     });
     const [copiedEndpoint, setCopiedEndpoint] = React.useState(null);
-    const handleCopyEndpoint = (url, label) => {
-      try {
-        if (navigator && navigator.clipboard) {
-          navigator.clipboard.writeText(url);
-        }
-      } catch {
-      }
-      setCopiedEndpoint(url);
-      setStatusMessage({
-        type: "info",
-        text: `Endpoint ${label} copiado para a área de transferência: ${url}`
-      });
-      setTimeout(() => {
-        setCopiedEndpoint((curr) => curr === url ? null : curr);
-      }, 2500);
-    };
     const fetchTelemetry = async (tokenToUse) => {
       var _a2, _b2, _c2, _d;
       let activeToken = tokenToUse.trim();
@@ -15422,30 +16662,30 @@ subprocess.run([sys.executable, script_path])
         });
       }
     };
-    const handleBatchQualifyVisible = async () => {
-      const visible = paginatedModels.filter((m) => !disabledModels.includes(m.id));
-      if (visible.length === 0) return;
+    const handleBatchQualifyVisible = async (targetIds) => {
+      const ids = Array.isArray(targetIds) ? targetIds.filter((id) => id && !disabledModels.includes(id)) : paginatedModels.filter((m) => !disabledModels.includes(m.id)).map((m) => m.id);
+      if (ids.length === 0) return;
       setStatusMessage({
         type: "info",
-        text: `Rodando teste de qualificação de Tier (Tool-Calling + Schema) em ${visible.length} modelo(s) visíveis...`
+        text: `Rodando teste de qualificação de Tier (Tool-Calling + Schema) em ${ids.length} modelo(s) visíveis...`
       });
-      for (const m of visible) {
-        await handleQualifySingleModel(m.id);
+      for (const mid of ids) {
+        await handleQualifySingleModel(mid);
       }
       setStatusMessage({
         type: "success",
-        text: `Qualificação concluída para os ${visible.length} modelos visíveis. Escadas de Tier atualizadas.`
+        text: `Qualificação concluída para os ${ids.length} modelos visíveis. Escadas de Tier atualizadas.`
       });
     };
-    const handleBatchTestVisible = async () => {
-      const visible = paginatedModels.filter((m) => !disabledModels.includes(m.id));
-      if (visible.length === 0) return;
+    const handleBatchTestVisible = async (targetIds) => {
+      const ids = Array.isArray(targetIds) ? targetIds.filter((id) => id && !disabledModels.includes(id)) : paginatedModels.filter((m) => !disabledModels.includes(m.id)).map((m) => m.id);
+      if (ids.length === 0) return;
       setStatusMessage({
         type: "info",
-        text: `Executando healthcheck em lote para ${visible.length} modelos visíveis...`
+        text: `Executando healthcheck em lote para ${ids.length} modelos visíveis...`
       });
-      for (const m of visible) {
-        await handleTestSingleModel(m.id);
+      for (const mid of ids) {
+        await handleTestSingleModel(mid);
       }
       setStatusMessage({
         type: "success",
@@ -15479,16 +16719,18 @@ subprocess.run([sys.executable, script_path])
       setDisabledModels(next);
       localStorage.setItem("nexusmind_disabled_models", JSON.stringify(next));
     };
-    const handleEnableFilteredBulk = () => {
-      const idsToEnable = new Set(filteredModels.map((m) => m.id));
+    const handleEnableFilteredBulk = (targetIds) => {
+      const idsToEnable = new Set(
+        Array.isArray(targetIds) ? targetIds.filter(Boolean) : filteredModels.map((m) => m.id)
+      );
       if (idsToEnable.size === 0) return;
       const next = disabledModels.filter((id) => !idsToEnable.has(id));
       setDisabledModels(next);
       localStorage.setItem("nexusmind_disabled_models", JSON.stringify(next));
       setStatusMessage({ type: "success", text: `${idsToEnable.size} modelo(s) filtrado(s) ativados em massa.` });
     };
-    const handleDisableFilteredBulk = () => {
-      const idsToDisable = filteredModels.map((m) => m.id).filter(Boolean);
+    const handleDisableFilteredBulk = (targetIds) => {
+      const idsToDisable = (Array.isArray(targetIds) ? targetIds : filteredModels.map((m) => m.id)).filter(Boolean);
       if (idsToDisable.length === 0) return;
       const next = Array.from(/* @__PURE__ */ new Set([...disabledModels, ...idsToDisable]));
       setDisabledModels(next);
@@ -15505,11 +16747,6 @@ subprocess.run([sys.executable, script_path])
       setDisabledModels(next);
       localStorage.setItem("nexusmind_disabled_models", JSON.stringify(next));
       setStatusMessage({ type: "info", text: `${freeIds.length} modelo(s) :free desativados em massa.` });
-    };
-    const handleToggleAllFiltered = () => {
-      const allActive = filteredModels.length > 0 && filteredModels.every((m) => !disabledModels.includes(m.id));
-      if (allActive) handleDisableFilteredBulk();
-      else handleEnableFilteredBulk();
     };
     const handleSyncModelsToBuzz = async () => {
       var _a2, _b2, _c2, _d;
@@ -15690,7 +16927,7 @@ print("SYNC_SUCCESS", json.dumps(res))
         setLoadingSync(false);
       }
     };
-    const groupCounts = React.useMemo(() => {
+    React.useMemo(() => {
       const counts = { all: models.length };
       for (const g of activeGroups) {
         counts[g.id] = 0;
@@ -15703,7 +16940,7 @@ print("SYNC_SUCCESS", json.dumps(res))
       }
       return counts;
     }, [models, activeGroups, activeGroupsMap]);
-    const statusCounts = React.useMemo(() => {
+    React.useMemo(() => {
       const scoped = models.filter((m) => {
         if (selectedGroupTab !== "all") {
           const grps = getModelGroups(m);
@@ -16168,946 +17405,36 @@ print("SYNC_SUCCESS", json.dumps(res))
             vipPolicy,
             onToggleVipAgent: handleToggleVipAgent,
             onFailoverAgent: (agentKey) => handleFailoverAgent(agentKey, "Failover manual pela aba Agentes", "manual")
-          }) : h(
-            React.Fragment,
-            null,
-            // 3. KPI STRIP 4 CARDS (aba Modelos — sem ALL-CAPS e valores em pt-BR)
-            (() => {
-              const activeCount = models.filter((m) => !disabledModels.includes(m.id)).length;
-              const activePct = models.length > 0 ? Math.round(activeCount / models.length * 100) : 0;
-              return h(
-                "div",
-                { className: "nm-kpi-grid", "data-nexusmind-kpi-grid": "true" },
-                h(
-                  "div",
-                  { className: "nm-kpi-card" },
-                  h("span", { className: "nm-kpi-label" }, "Saldo disponível"),
-                  h(
-                    "div",
-                    { className: "nm-kpi-val nm-num" },
-                    profileData && typeof profileData.balance === "number" ? formatUsdPtBr(profileData.balance) : "—"
-                  ),
-                  h(
-                    "div",
-                    { style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                    profileData ? `${profileData.username || profileData.email || "Conta"}${typeof profileData.active_api_keys === "number" ? ` · ${profileData.active_api_keys} chaves ativas` : ""} · ${formatResourceStatusLabel(profileState)}` : formatResourceStatusLabel(profileState)
-                  )
-                ),
-                h(
-                  "div",
-                  { className: "nm-kpi-card" },
-                  h(
-                    "div",
-                    { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline" } },
-                    h("span", { className: "nm-kpi-label" }, "Catálogo ativo"),
-                    h("span", { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-primary-text)" } }, `${activePct}%`)
-                  ),
-                  h(
-                    "div",
-                    { className: "nm-kpi-val nm-num" },
-                    `${activeCount}`,
-                    h("span", { style: { fontSize: "12px", fontWeight: 500, color: "var(--nm-muted)" } }, ` / ${models.length}`)
-                  ),
-                  h("div", { className: "nm-bar-track" }, h("div", { className: "nm-bar-fill", style: { width: `${activePct}%` } }))
-                ),
-                h(
-                  "div",
-                  { className: "nm-kpi-card" },
-                  h("span", { className: "nm-kpi-label" }, "Consumo hoje"),
-                  h(
-                    "div",
-                    { className: "nm-kpi-val nm-num" },
-                    dashboardMetrics && typeof dashboardMetrics.today_tokens === "number" ? formatTokens(dashboardMetrics.today_tokens) : "—"
-                  ),
-                  h(
-                    "div",
-                    { className: "nm-num", style: { fontSize: "11px", color: "var(--nm-muted)" } },
-                    dashboardMetrics ? `${formatNumber(dashboardMetrics.today_requests)} reqs · ${formatUsdPtBr(
-                      typeof dashboardMetrics.today_actual_cost === "number" ? dashboardMetrics.today_actual_cost : dashboardMetrics.today_cost
-                    )} · ${formatResourceStatusLabel(dashboardState)}` : formatResourceStatusLabel(dashboardState)
-                  )
-                ),
-                h(
-                  "div",
-                  { className: "nm-kpi-card", style: { justifyContent: "space-between" } },
-                  h(
-                    "div",
-                    { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                    h("span", { className: "nm-kpi-label" }, "Gateway e endpoints"),
-                    h(
-                      "span",
-                      {
-                        className: "nm-pill",
-                        "data-tone": isOfflineGroups ? "warning" : "accent",
-                        style: { fontSize: "9.5px", padding: "1px 6px" }
-                      },
-                      `${activeGroups.length} ${activeGroups.length === 1 ? "grupo" : "grupos"}${isOfflineGroups ? " (sem conexão)" : ""}`
-                    )
-                  ),
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginTop: "4px" } },
-                    h("span", { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-muted)" } }, lastSyncTime ? `Sync ${lastSyncTime}` : "api.nexusmind.digital"),
-                    h(
-                      "div",
-                      { style: { display: "inline-flex", gap: "4px", alignItems: "center" } },
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "nm-btn",
-                          "data-variant": "ghost",
-                          onClick: handlePullModelsFromNexusMind,
-                          disabled: loadingPull,
-                          style: { padding: "3px 7px", fontSize: "11px" }
-                        },
-                        loadingPull ? "Puxando..." : "Atualizar"
-                      ),
-                      h(
-                        "button",
-                        {
-                          type: "button",
-                          className: "nm-btn",
-                          "data-variant": "ghost",
-                          onClick: () => setShowGatewayDetails((v) => !v),
-                          style: { padding: "3px 7px", fontSize: "11px", color: "var(--nm-primary-text)" }
-                        },
-                        showGatewayDetails ? "Ocultar ▾" : "Endpoints ▸"
-                      )
-                    )
-                  )
-                )
-              );
-            })(),
-            showGatewayDetails && h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "10px",
-                  padding: "12px",
-                  backgroundColor: "var(--bg-panel, #1a1a1a)",
-                  border: "1px solid var(--border-primary, #333333)",
-                  borderRadius: "8px"
-                }
-              },
-              h(
-                "div",
-                { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
-                OFFICIAL_ENDPOINTS.map((ep) => {
-                  const isCopied = copiedEndpoint === ep.url;
-                  return h(
-                    "button",
-                    {
-                      key: ep.id,
-                      onClick: () => handleCopyEndpoint(ep.url, ep.label),
-                      title: `${ep.desc} — Clique para copiar`,
-                      style: {
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        backgroundColor: "var(--affordance-subtle, #232323)",
-                        border: `1px solid ${isCopied ? "var(--green-11, #3dd68c)" : "var(--border-primary, #333333)"}`,
-                        borderRadius: "6px",
-                        padding: "4px 10px",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        color: isCopied ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)"
-                      }
-                    },
-                    h("span", { style: { fontWeight: "600", color: "var(--text-primary, #ffffff)" } }, ep.label),
-                    h("code", { style: { fontFamily: "monospace", fontSize: "11px" } }, ep.url)
-                  );
-                })
-              ),
-              h(
-                "div",
-                {
-                  style: {
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                    gap: "8px"
-                  }
-                },
-                activeGroups.map(
-                  (group) => h(
-                    "div",
-                    {
-                      key: group.id,
-                      title: !group.enabled ? group.disabledReason || "Sem chave ativa na conta" : `${group.groupName} (${group.platformKey})`,
-                      style: {
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        padding: "8px 10px",
-                        backgroundColor: "var(--bg-app)",
-                        border: "1px solid var(--border-primary)",
-                        borderRadius: "6px",
-                        fontSize: "11px",
-                        opacity: group.enabled ? 1 : 0.6
-                      }
-                    },
-                    h(
-                      "div",
-                      null,
-                      h(
-                        "div",
-                        { style: { display: "flex", alignItems: "center", gap: "6px", fontWeight: "600", color: "var(--text-primary)" } },
-                        h("span", null, group.groupName),
-                        h(
-                          "span",
-                          { className: "nm-pill", "data-tone": group.enabled ? "accent" : "muted", style: { fontSize: "9px", padding: "0px 5px" } },
-                          formatRateMultiplier(group.rateMultiplier)
-                        )
-                      ),
-                      h(
-                        "div",
-                        { style: { color: "var(--text-tertiary)" } },
-                        group.enabled ? `Padrão: ${group.defaultModel.split("/").pop()}` : `Desativado · ${group.disabledReason || "Sem chave ativa"}`
-                      )
-                    ),
-                    h(
-                      "span",
-                      { style: { color: "var(--text-secondary)", fontFamily: "monospace" } },
-                      `${groupCounts[group.id] ?? 0}`
-                    )
-                  )
-                )
-              )
-            ),
-            // 5. CATALOG WORKSPACE & MODEL MANAGEMENT (FLAT, SEM BONECA RUSSA)
-            h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px"
-                }
-              },
-              // Header Controls (Filter Tabs + Search Bar)
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    flexWrap: "wrap",
-                    gap: "14px"
-                  }
-                },
-                // Tabs
-                h(
-                  "div",
-                  { style: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" } },
-                  [
-                    {
-                      id: "all",
-                      label: `Todos os Grupos (${groupCounts.all ?? 0})`,
-                      enabled: true,
-                      disabledReason: void 0
-                    },
-                    ...activeGroups.map((g) => ({
-                      id: g.id,
-                      label: `${g.groupName} (${groupCounts[g.id] ?? 0})`,
-                      enabled: g.enabled,
-                      disabledReason: g.disabledReason
-                    }))
-                  ].map(
-                    (tab) => h(
-                      "button",
-                      {
-                        key: tab.id,
-                        type: "button",
-                        disabled: !tab.enabled,
-                        title: !tab.enabled ? tab.disabledReason || "Sem chave ativa para este grupo" : tab.label,
-                        onClick: () => {
-                          if (!tab.enabled) return;
-                          setSelectedGroupTab(tab.id);
-                          setCurrentPage(1);
-                        },
-                        style: {
-                          borderRadius: "6px",
-                          padding: "5px 10px",
-                          border: "none",
-                          backgroundColor: selectedGroupTab === tab.id ? "var(--affordance-selected)" : "transparent",
-                          color: !tab.enabled ? "var(--text-tertiary)" : selectedGroupTab === tab.id ? "var(--text-primary)" : "var(--text-tertiary)",
-                          opacity: tab.enabled ? 1 : 0.5,
-                          cursor: tab.enabled ? "pointer" : "not-allowed",
-                          fontSize: "12px",
-                          fontWeight: selectedGroupTab === tab.id ? "600" : "500"
-                        }
-                      },
-                      tab.enabled ? tab.label : `${tab.label} · sem chave`
-                    )
-                  ),
-                  isOfflineGroups && h(
-                    "span",
-                    {
-                      className: "nm-pill",
-                      "data-tone": "warning",
-                      title: "Usando lista mínima offline porque a API da conta está indisponível",
-                      style: { fontSize: "10px", padding: "2px 7px" }
-                    },
-                    "sem conexão"
-                  )
-                ),
-                // Search Input & Filter Toggles
-                h(
-                  "div",
-                  { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-                  h(
-                    "div",
-                    {
-                      style: {
-                        position: "relative",
-                        display: "flex",
-                        alignItems: "center"
-                      }
-                    },
-                    h("input", {
-                      type: "text",
-                      placeholder: "Buscar modelo...",
-                      value: searchQuery,
-                      onChange: (e) => {
-                        setSearchQuery(e.target.value);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        backgroundColor: "var(--surface-inset, #101010)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        color: "var(--text-primary, #ffffff)",
-                        padding: "5px 10px 5px 28px",
-                        fontSize: "12px",
-                        outline: "none",
-                        width: "180px"
-                      }
-                    }),
-                    h(
-                      "div",
-                      {
-                        style: {
-                          position: "absolute",
-                          left: "9px",
-                          color: "var(--text-tertiary, #a4a4a4)",
-                          pointerEvents: "none",
-                          display: "flex"
-                        }
-                      },
-                      SVG_ICONS.search({ h, width: 13, height: 13 })
-                    )
-                  ),
-                  h(
-                    "button",
-                    {
-                      onClick: () => {
-                        setFilterReasoning((v) => !v);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "5px 10px",
-                        border: `1px solid ${filterReasoning ? "var(--blue-7, #3b6ea5)" : "var(--border-primary, #333333)"}`,
-                        backgroundColor: filterReasoning ? "var(--blue-3, #13253a)" : "transparent",
-                        color: filterReasoning ? "var(--blue-11, #70b8ff)" : "var(--text-tertiary, #a4a4a4)",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        fontWeight: "500"
-                      }
-                    },
-                    "Thinking / Reasoning"
-                  ),
-                  h(
-                    "button",
-                    {
-                      onClick: () => {
-                        setFilterFree((v) => !v);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "5px 10px",
-                        border: `1px solid ${filterFree ? "var(--green-7, #28714f)" : "var(--border-primary, #333333)"}`,
-                        backgroundColor: filterFree ? "var(--green-3, #132d21)" : "transparent",
-                        color: filterFree ? "var(--green-11, #3dd68c)" : "var(--text-tertiary, #a4a4a4)",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        fontWeight: "500"
-                      }
-                    },
-                    "Apenas Free"
-                  ),
-                  (statusFilter !== "all" || selectedGroupTab !== "all" || filterFree || filterReasoning || searchQuery.trim() !== "") && h(
-                    "button",
-                    {
-                      onClick: () => {
-                        setSelectedGroupTab("all");
-                        setStatusFilter("all");
-                        setFilterFree(false);
-                        setFilterReasoning(false);
-                        setSearchQuery("");
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "5px 10px",
-                        border: "1px solid var(--border-primary, #333333)",
-                        backgroundColor: "var(--affordance-subtle, #232323)",
-                        color: "var(--text-secondary, #c7c7c7)",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        fontWeight: "500"
-                      }
-                    },
-                    "Limpar filtros"
-                  )
-                )
-              ),
-              // Status & Healthcheck Segmented Filter Bar
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    flexWrap: "wrap"
-                  }
-                },
-                h(
-                  "span",
-                  {
-                    style: {
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      fontSize: "11px",
-                      color: "var(--text-tertiary, #a4a4a4)",
-                      marginRight: "4px"
-                    }
-                  },
-                  SVG_ICONS.filter({ h, width: 12, height: 12 }),
-                  "Status:"
-                ),
-                [
-                  { id: "all", label: `Todos (${statusCounts.all})`, accent: "var(--text-primary, #ffffff)" },
-                  { id: "active", label: `Ativos (${statusCounts.active})`, accent: "var(--green-11, #3dd68c)" },
-                  { id: "disabled", label: `Desativados (${statusCounts.disabled})`, accent: "var(--text-secondary, #c7c7c7)" },
-                  { id: "online", label: `Online (${statusCounts.online})`, accent: "var(--green-11, #3dd68c)" },
-                  { id: "error", label: `Com Erro (${statusCounts.error})`, accent: "var(--red-11, #ff9592)" }
-                ].map((st) => {
-                  const active = statusFilter === st.id;
-                  return h(
-                    "button",
-                    {
-                      key: st.id,
-                      onClick: () => {
-                        setStatusFilter(st.id);
-                        setCurrentPage(1);
-                      },
-                      style: {
-                        borderRadius: "6px",
-                        padding: "4px 10px",
-                        border: `1px solid ${active ? st.accent : "var(--border-primary, #2e2e2e)"}`,
-                        backgroundColor: active ? "var(--affordance-selected, #2e2e2e)" : "transparent",
-                        color: active ? st.accent : "var(--text-tertiary, #a4a4a4)",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                        fontWeight: active ? "600" : "500"
-                      }
-                    },
-                    st.label
-                  );
-                })
-              ),
-              // Batch Action Bar (Seleção & Gestão em Massa — Padrão Buzz)
-              (() => {
-                const allFilteredActive = filteredModels.length > 0 && filteredModels.every((m) => !disabledModels.includes(m.id));
-                const btnNeutral = {
-                  borderRadius: "6px",
-                  padding: "4px 10px",
-                  backgroundColor: "var(--affordance-subtle, #232323)",
-                  color: "var(--text-secondary, #c7c7c7)",
-                  border: "1px solid var(--border-primary, #333333)",
-                  cursor: "pointer",
-                  fontSize: "11px",
-                  fontWeight: "500",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "5px"
-                };
-                return h(
-                  "div",
-                  {
-                    style: {
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      flexWrap: "wrap",
-                      gap: "10px",
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #333333)",
-                      borderRadius: "8px",
-                      padding: "8px 12px"
-                    }
-                  },
-                  h(
-                    "label",
-                    {
-                      style: {
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "8px",
-                        fontSize: "12px",
-                        color: "var(--text-secondary, #c7c7c7)",
-                        cursor: "pointer"
-                      }
-                    },
-                    h("input", {
-                      type: "checkbox",
-                      className: "nm-check",
-                      checked: allFilteredActive,
-                      onChange: handleToggleAllFiltered
-                    }),
-                    h(
-                      "span",
-                      null,
-                      allFilteredActive ? `Todos os ${filteredModels.length} filtrados ativos` : `Selecionar todos os ${filteredModels.length} filtrados`
-                    ),
-                    disabledModels.length > 0 && h(
-                      "span",
-                      { style: { color: "var(--text-tertiary, #a4a4a4)", fontSize: "11px" } },
-                      `· ${disabledModels.length} desativados`
-                    )
-                  ),
-                  h(
-                    "div",
-                    { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
-                    h("button", { onClick: handleEnableFilteredBulk, style: btnNeutral }, "Ativar filtrados"),
-                    h("button", { onClick: handleDisableFilteredBulk, style: btnNeutral }, "Desativar filtrados"),
-                    h("button", { onClick: handleDisableFreeBulk, style: btnNeutral }, "Desativar :free"),
-                    h(
-                      "button",
-                      { onClick: handleBatchTestVisible, style: btnNeutral },
-                      SVG_ICONS.sparkles({ h, width: 12, height: 12 }),
-                      "Testar visíveis"
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: handleBatchQualifyVisible,
-                        title: "Roda teste real de Tool-Calling + Schema nos modelos visíveis para qualificar nos Tiers",
-                        style: {
-                          ...btnNeutral,
-                          color: "var(--nm-primary-text)",
-                          borderColor: "var(--nm-primary-border, var(--border-primary, #333333))"
-                        }
-                      },
-                      SVG_ICONS.shield({ h, width: 12, height: 12 }),
-                      "Qualificar visíveis"
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: handleQuickProtectVips,
-                        style: {
-                          ...btnNeutral,
-                          color: "var(--nm-warn)",
-                          borderColor: "var(--nm-warn-border)"
-                        }
-                      },
-                      "Proteger VIPs"
-                    ),
-                    h(
-                      "button",
-                      {
-                        onClick: handleBatchDisableUnavailable,
-                        style: {
-                          ...btnNeutral,
-                          color: "var(--red-11, #ff9592)"
-                        }
-                      },
-                      "Desativar c/ erro"
-                    )
-                  )
-                );
-              })(),
-              // Ranking Rápido de Healthcheck (apenas quando há modelos testados ao vivo)
-              (() => {
-                const tested = Object.entries(modelTests).filter(([, t]) => t.status === "ok" || t.status === "error");
-                if (tested.length === 0) return null;
-                const onlineSorted = tested.filter(([, t]) => t.status === "ok" && typeof t.latency === "number").sort((a, b) => (a[1].latency ?? 999999) - (b[1].latency ?? 999999));
-                const okCount = onlineSorted.length;
-                const pct = Math.round(okCount / tested.length * 100);
-                const top3 = onlineSorted.slice(0, 3);
-                return h(
-                  "div",
-                  {
-                    style: {
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      flexWrap: "wrap",
-                      gap: "10px",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      backgroundColor: "var(--bg-panel, #1a1a1a)",
-                      border: "1px solid var(--border-primary, #2e2e2e)",
-                      fontSize: "11px"
-                    }
-                  },
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-                    h("span", { style: { fontWeight: "600", color: "var(--green-11, #3dd68c)" } }, "Ping Real:"),
-                    top3.length === 0 ? h("span", { style: { color: "var(--red-11, #ff9592)" } }, "Nenhum modelo online nos testes recentes.") : top3.map(
-                      ([mid, t], idx) => h(
-                        "span",
-                        {
-                          key: mid,
-                          style: {
-                            padding: "2px 7px",
-                            borderRadius: "5px",
-                            backgroundColor: idx === 0 ? "var(--green-3, #132d21)" : "var(--affordance-subtle, #232323)",
-                            color: idx === 0 ? "var(--green-11, #3dd68c)" : "var(--text-secondary, #c7c7c7)",
-                            fontFamily: "monospace",
-                            fontWeight: idx === 0 ? "600" : "500"
-                          }
-                        },
-                        `#${idx + 1} ${mid} (${t.latency}ms)`
-                      )
-                    )
-                  ),
-                  h(
-                    "span",
-                    { style: { color: "var(--text-tertiary, #a4a4a4)", fontFamily: "monospace" } },
-                    `Estabilidade: ${okCount}/${tested.length} online (${pct}%)`
-                  )
-                );
-              })(),
-              // Model List Rows (Buzz-native flat container)
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    flexDirection: "column",
-                    backgroundColor: "var(--bg-panel, #1a1a1a)",
-                    border: "1px solid var(--border-primary, #2e2e2e)",
-                    borderRadius: "10px",
-                    overflow: "hidden"
-                  }
-                },
-                paginatedModels.length === 0 ? h(
-                  "div",
-                  {
-                    style: {
-                      padding: "28px 16px",
-                      textAlign: "center",
-                      color: "var(--text-tertiary, #a4a4a4)",
-                      fontSize: "12px"
-                    }
-                  },
-                  statusFilter === "online" || statusFilter === "error" ? "Nenhum modelo corresponde a este filtro ainda. Clique em 'Testar visíveis' para rodar o healthcheck." : "Nenhum modelo encontrado com os filtros atuais."
-                ) : paginatedModels.map((item, idx) => {
-                  const mid = item.id;
-                  const isDisabled = disabledModels.includes(mid);
-                  const lower = mid.toLowerCase();
-                  const isThinking = lower.includes("reasoning") || lower.includes("think") || lower.includes("r1") || lower.includes("luna");
-                  const isFree = lower.includes(":free") || lower.includes("free");
-                  const testRes = modelTests[mid];
-                  const qualRes = modelQualifications[mid];
-                  return h(
-                    "div",
-                    {
-                      key: mid,
-                      className: "nm-list-row",
-                      style: {
-                        opacity: isDisabled ? 0.5 : 1
-                      }
-                    },
-                    // Left: Toggle Checkbox + Model Name & Badges
-                    h(
-                      "div",
-                      { style: { display: "flex", alignItems: "center", gap: "10px", minWidth: 0 } },
-                      h("input", {
-                        type: "checkbox",
-                        className: "nm-check",
-                        checked: !isDisabled,
-                        onChange: () => handleToggleModel(mid)
-                      }),
-                      h(
-                        "div",
-                        { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 } },
-                        h(
-                          "div",
-                          { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } },
-                          h(
-                            "span",
-                            {
-                              style: {
-                                fontWeight: "500",
-                                fontSize: "12px",
-                                fontFamily: "monospace",
-                                color: isDisabled ? "var(--text-tertiary, #808080)" : "var(--text-primary, #ffffff)",
-                                textDecoration: isDisabled ? "line-through" : "none"
-                              }
-                            },
-                            mid
-                          ),
-                          isThinking && h(
-                            "span",
-                            {
-                              style: {
-                                fontSize: "9px",
-                                padding: "1px 5px",
-                                borderRadius: "4px",
-                                backgroundColor: "var(--blue-3, #13253a)",
-                                color: "var(--blue-11, #70b8ff)",
-                                fontWeight: "600"
-                              }
-                            },
-                            "THINKING"
-                          ),
-                          isFree && h(
-                            "span",
-                            {
-                              style: {
-                                fontSize: "9px",
-                                padding: "1px 5px",
-                                borderRadius: "4px",
-                                backgroundColor: "var(--affordance-subtle, #282828)",
-                                color: "var(--text-secondary, #c7c7c7)",
-                                fontWeight: "600"
-                              }
-                            },
-                            "FREE"
-                          )
-                        ),
-                        h(
-                          "div",
-                          { style: { fontSize: "11px", color: "var(--text-tertiary, #808080)" } },
-                          item.context_window ? `Ctx: ${formatNumber(item.context_window)} tokens` : "Ctx: 128k tokens"
-                        )
-                      )
-                    ),
-                    // Right: Test Button + Status Badge + Sync Indicator
-                    h(
-                      "div",
-                      { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                      testRes && h(
-                        "span",
-                        {
-                          style: {
-                            fontSize: "11px",
-                            padding: "2px 7px",
-                            borderRadius: "5px",
-                            fontFamily: "monospace",
-                            backgroundColor: testRes.status === "ok" ? "var(--green-3, #132d21)" : testRes.status === "testing" ? "var(--blue-3, #13253a)" : "var(--red-3, #3b1219)",
-                            color: testRes.status === "ok" ? "var(--green-11, #3dd68c)" : testRes.status === "testing" ? "var(--blue-11, #70b8ff)" : "var(--red-11, #ff9592)",
-                            fontWeight: "500"
-                          }
-                        },
-                        testRes.status === "testing" ? "Testando..." : testRes.status === "ok" ? `${testRes.latency}ms · OK` : `Erro · ${testRes.errorMsg || "Falha"}`
-                      ),
-                      qualRes && h(
-                        "span",
-                        {
-                          title: qualRes.status === "approved" ? qualRes.qualifiedTiers && qualRes.qualifiedTiers.length > 0 ? `Aprovado nos Tiers: ${qualRes.qualifiedTiers.join(", ")}` : "Aprovado no Eval de Tool-Calling (>= 70 pts)" : qualRes.error || "Reprovado no Eval de Tier",
-                          style: {
-                            fontSize: "11px",
-                            padding: "2px 7px",
-                            borderRadius: "5px",
-                            fontFamily: "monospace",
-                            backgroundColor: qualRes.status === "approved" ? "var(--green-3, #132d21)" : qualRes.status === "testing" ? "var(--blue-3, #13253a)" : "var(--red-3, #3b1219)",
-                            color: qualRes.status === "approved" ? "var(--green-11, #3dd68c)" : qualRes.status === "testing" ? "var(--blue-11, #70b8ff)" : "var(--red-11, #ff9592)",
-                            fontWeight: "600"
-                          }
-                        },
-                        qualRes.status === "testing" ? "Qualificando..." : qualRes.status === "approved" ? `Tier ✓ ${qualRes.score ?? "-"} pts` : `Reprovado · ${qualRes.error || "Eval"}`
-                      ),
-                      h(
-                        "button",
-                        {
-                          onClick: () => handleTestSingleModel(mid),
-                          disabled: (testRes == null ? void 0 : testRes.status) === "testing",
-                          title: "Ping rápido de conectividade e latência",
-                          style: {
-                            borderRadius: "6px",
-                            padding: "4px 9px",
-                            backgroundColor: "var(--affordance-subtle, #232323)",
-                            color: "var(--text-secondary, #c7c7c7)",
-                            border: "1px solid var(--border-primary, #333333)",
-                            fontSize: "11px",
-                            fontWeight: "500",
-                            cursor: (testRes == null ? void 0 : testRes.status) === "testing" ? "not-allowed" : "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px"
-                          }
-                        },
-                        SVG_ICONS.pulse({ h, width: 11, height: 11 }),
-                        "Testar"
-                      ),
-                      h(
-                        "button",
-                        {
-                          onClick: () => handleQualifySingleModel(mid),
-                          disabled: (qualRes == null ? void 0 : qualRes.status) === "testing",
-                          title: "Roda teste real de Tool-Calling + Schema JSON para qualificar o modelo a entrar nos Tiers",
-                          style: {
-                            borderRadius: "6px",
-                            padding: "4px 9px",
-                            backgroundColor: "var(--affordance-subtle, #232323)",
-                            color: "var(--nm-primary-text)",
-                            border: "1px solid var(--border-primary, #333333)",
-                            fontSize: "11px",
-                            fontWeight: "600",
-                            cursor: (qualRes == null ? void 0 : qualRes.status) === "testing" ? "not-allowed" : "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px"
-                          }
-                        },
-                        SVG_ICONS.shield({ h, width: 11, height: 11 }),
-                        (qualRes == null ? void 0 : qualRes.status) === "testing" ? "Qualificando..." : "Qualificar"
-                      ),
-                      (() => {
-                        const rowGroup = item.primaryGroup || getModelGroups(item)[0];
-                        const mode = getModelAccessMode(mid, rowGroup, vipPolicy, disabledModels);
-                        return h(
-                          "div",
-                          { className: "nm-mode-group" },
-                          [
-                            { id: "auto", label: "Auto" },
-                            { id: "vip", label: "VIP" },
-                            { id: "blocked", label: "Bloq." }
-                          ].map(
-                            (opt) => h(
-                              "button",
-                              {
-                                key: opt.id,
-                                type: "button",
-                                className: "nm-mode-btn",
-                                "data-active": mode === opt.id ? opt.id : void 0,
-                                onClick: () => handleSetModelAccessMode(mid, opt.id),
-                                title: opt.id === "auto" ? "Liberado no pool automático dos agentes" : opt.id === "vip" ? "Reservado para Iris e Conselho" : "Bloqueado para roteamento automático"
-                              },
-                              opt.label
-                            )
-                          )
-                        );
-                      })()
-                    )
-                  );
-                })
-              ),
-              // Pagination Footer
-              h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    paddingTop: "12px",
-                    borderTop: "1px solid var(--border-primary, #2e2e2e)",
-                    flexWrap: "wrap",
-                    gap: "10px"
-                  }
-                },
-                h(
-                  "div",
-                  { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } },
-                  pageSize === 0 ? `Exibindo todos os ${filteredModels.length} modelos` : `Exibindo ${Math.min((currentPage - 1) * pageSize + 1, filteredModels.length)}–${Math.min(
-                    currentPage * pageSize,
-                    filteredModels.length
-                  )} de ${filteredModels.length} modelos`
-                ),
-                h(
-                  "div",
-                  { style: { display: "flex", alignItems: "center", gap: "6px" } },
-                  h(
-                    "button",
-                    {
-                      onClick: () => setCurrentPage((p) => Math.max(1, p - 1)),
-                      disabled: currentPage <= 1,
-                      style: {
-                        borderRadius: "6px",
-                        padding: "4px 10px",
-                        backgroundColor: "var(--affordance-subtle, #232323)",
-                        color: currentPage <= 1 ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        cursor: currentPage <= 1 ? "not-allowed" : "pointer",
-                        fontSize: "11px",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "4px"
-                      }
-                    },
-                    SVG_ICONS.chevronLeft({ h, width: 13, height: 13 }),
-                    "Anterior"
-                  ),
-                  h(
-                    "span",
-                    { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)", padding: "0 6px" } },
-                    `Página ${currentPage} de ${totalPages}`
-                  ),
-                  h(
-                    "button",
-                    {
-                      onClick: () => setCurrentPage((p) => Math.min(totalPages, p + 1)),
-                      disabled: currentPage >= totalPages,
-                      style: {
-                        borderRadius: "6px",
-                        padding: "4px 10px",
-                        backgroundColor: "var(--affordance-subtle, #232323)",
-                        color: currentPage >= totalPages ? "var(--text-tertiary, #666666)" : "var(--text-primary, #ffffff)",
-                        border: "1px solid var(--border-primary, #333333)",
-                        cursor: currentPage >= totalPages ? "not-allowed" : "pointer",
-                        fontSize: "11px",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "4px"
-                      }
-                    },
-                    "Próxima",
-                    SVG_ICONS.chevronRight({ h, width: 13, height: 13 })
-                  ),
-                  h(
-                    "div",
-                    { style: { display: "flex", alignItems: "center", gap: "4px", marginLeft: "10px" } },
-                    h("span", { style: { fontSize: "11px", color: "var(--text-tertiary, #a4a4a4)" } }, "Por página:"),
-                    [15, 30, 50, 0].map(
-                      (sz) => h(
-                        "button",
-                        {
-                          key: sz,
-                          onClick: () => {
-                            setPageSize(sz);
-                            setCurrentPage(1);
-                          },
-                          style: {
-                            borderRadius: "5px",
-                            padding: "2px 7px",
-                            border: "none",
-                            backgroundColor: pageSize === sz ? "var(--affordance-selected, #333333)" : "transparent",
-                            color: pageSize === sz ? "var(--text-primary, #ffffff)" : "var(--text-tertiary, #a4a4a4)",
-                            fontSize: "11px",
-                            cursor: "pointer"
-                          }
-                        },
-                        sz === 0 ? "Todos" : String(sz)
-                      )
-                    )
-                  )
-                )
-              )
-            )
-          );
+          }) : h(ModelsTab, {
+            models,
+            disabledModels,
+            activeGroups,
+            activeGroupsMap,
+            isOfflineGroups,
+            getModelGroups,
+            modelTests,
+            modelQualifications,
+            qualityBench,
+            quarantines,
+            vipPolicy,
+            usageByModelCache,
+            loadingCatalog: loadingPull,
+            token: mcpToken !== "connected" ? mcpToken : "",
+            loadToken: () => loadPersistedAccountToken(ctx),
+            hostUI,
+            onToggleModel: handleToggleModel,
+            onTestSingleModel: handleTestSingleModel,
+            onQualifySingleModel: handleQualifySingleModel,
+            onSetModelAccessMode: handleSetModelAccessMode,
+            onEnableFilteredBulk: handleEnableFilteredBulk,
+            onDisableFilteredBulk: handleDisableFilteredBulk,
+            onDisableFreeBulk: handleDisableFreeBulk,
+            onBatchTestVisible: handleBatchTestVisible,
+            onBatchQualifyVisible: handleBatchQualifyVisible,
+            onQuickProtectVips: handleQuickProtectVips,
+            onBatchDisableUnavailable: handleBatchDisableUnavailable,
+            onPullModels: handlePullModelsFromNexusMind
+          });
           return renderAppShell(React, {
             title: "NexusMind",
             icon: "N",
@@ -17939,6 +18266,8 @@ export {
   GOOSE_SECRETS_MERGE_PY,
   HOST_UI_AUDIT,
   LOCAL_ROUTER_BASE_URL,
+  MODELS_TAB_BULK_ACTIONS,
+  MODELS_TAB_CSS,
   NEXUSMIND_API_BASE_URL,
   NEXUSMIND_AUTH_JSON_PATHS,
   NEXUSMIND_CACHE_PREFIX,
@@ -17975,8 +18304,10 @@ export {
   computeBalanceRunway,
   computePercentile,
   computeTodayDeltaVsAverage,
+  countAgentsByModelFromSnapshot,
   createDevShowcaseTabComponent,
   createInitialResourceState,
+  createModelsTabComponent,
   createNexusMindApiClient,
   createNexusMindDecisionProvider,
   createOverviewTabComponent,
@@ -18006,10 +18337,14 @@ export {
   formatDayMonthLongPtBr,
   formatErrorRatePct,
   formatFailoverErrorDisplay,
+  formatHiddenDisabledNotice,
   formatIntegerPtBr,
   formatLatencyMs,
   formatLatencyPtBr,
   formatMatrixChannelLabel,
+  formatModelLatencyP50PtBr,
+  formatModelSpend30dPtBr,
+  formatModelUsageSubtext,
   formatPercentPtBr,
   formatRateMultiplier,
   formatRelativeAge$1 as formatRelativeAge,
@@ -18052,6 +18387,7 @@ export {
   parseVipLadderInput,
   persistModelRankingSnapshot,
   pickFailoverCandidate,
+  prepareModelsList,
   quarantineModel,
   rateToPercent,
   readAllLocalGroupKeys,
@@ -18072,7 +18408,9 @@ export {
   resolveGroupKey,
   resolveHostUI,
   resolveLocalTimezone,
+  resolveModelRowStatus,
   resolveQualityProbeEndpoint,
+  resolveShortGroupLabel,
   resolveUsagePeriodRange,
   runBatchQualityBench,
   runModelQualityProbe,
