@@ -211,6 +211,7 @@ export const NEXUSMIND_THEME_CSS = `
 /* Navegação v3: 6 abas curtas numa linha, rolagem horizontal se faltar espaço */
 .nm-tabs {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 2px;
   border-bottom: 1px solid var(--nm-border);
