@@ -223,6 +223,7 @@ export function createQualityTabComponent(ctx: Context) {
           h(
             "span",
             {
+              title: "Fonte: /api/v1/channel-monitor-v2",
               style: {
                 fontSize: "11px",
                 color: "var(--text-secondary)",
@@ -230,8 +231,8 @@ export function createQualityTabComponent(ctx: Context) {
               },
             },
             aggStatus.fetched_at
-              ? `channel-monitor-v2 · ${formatRelativeAge(aggStatus.fetched_at)}`
-              : "channel-monitor-v2"
+              ? `Atualizado ${formatRelativeAge(aggStatus.fetched_at)}`
+              : "Monitor de canais"
           )
         ),
         h(
@@ -353,31 +354,31 @@ export function createQualityTabComponent(ctx: Context) {
 
     const tiles: Array<{ label: string; value: string; sub: string; tone?: SemanticTone }> = [
       {
-        label: "DISPONIBILIDADE",
+        label: "Disponibilidade",
         value: hasRates ? formatAvailabilityPct(m?.success_rate) : "—",
         sub: hasRates ? `Erro: ${formatErrorRatePct(m?.error_rate)}` : "Sem amostras no período",
         tone: healthToTone(hlt?.error_rate),
       },
       {
-        label: "TTFT P50 / P95",
+        label: "TTFT p50 / p95",
         value: m ? `${formatLatencyMs(m.ttft?.p50_ms)} / ${formatLatencyMs(m.ttft?.p95_ms)}` : "—",
         sub: m?.ttft?.avg_ms !== null && m?.ttft?.avg_ms !== undefined ? `Média: ${formatLatencyMs(m.ttft.avg_ms)}` : "Primeiro token",
         tone: healthToTone(hlt?.ttft),
       },
       {
-        label: "DURAÇÃO P50 / P95",
+        label: "Duração p50 / p95",
         value: m ? `${formatLatencyMs(m.duration?.p50_ms)} / ${formatLatencyMs(m.duration?.p95_ms)}` : "—",
         sub: m?.duration?.avg_ms !== null && m?.duration?.avg_ms !== undefined ? `Média: ${formatLatencyMs(m.duration.avg_ms)}` : "Resposta completa",
       },
       {
-        label: "SAÚDE GERAL",
+        label: "Saúde geral",
         value:
           typeof hlt?.score === "number"
             ? `${Math.round(hlt.score)}/100`
             : healthLabelPt(hlt?.overall),
-        sub: snap?.coverage
-          ? `Lag agregação: ${snap.coverage.aggregation_lag_seconds}s`
-          : "channel-monitor-v2",
+        sub: snap?.coverage && typeof snap.coverage.aggregation_lag_seconds === "number"
+          ? `Atraso de agregação: ${snap.coverage.aggregation_lag_seconds}s`
+          : "Monitor de canais",
         tone: healthToTone(hlt?.overall),
       },
     ];
@@ -410,12 +411,25 @@ export function createQualityTabComponent(ctx: Context) {
             "span",
             {
               style: {
-                fontSize: "10.5px",
-                fontWeight: 600,
-                letterSpacing: "0.04em",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                fontSize: "11.5px",
+                fontWeight: 500,
                 color: "var(--text-secondary)",
               },
             },
+            t.tone && t.tone !== "neutral"
+              ? h("span", {
+                  style: {
+                    width: "6px",
+                    height: "6px",
+                    borderRadius: "50%",
+                    backgroundColor: toneColor(t.tone),
+                    flexShrink: 0,
+                  },
+                })
+              : null,
             t.label
           ),
           h(
@@ -558,8 +572,8 @@ export function createQualityTabComponent(ctx: Context) {
                   const benchLabel = !bench
                     ? "Sem bench"
                     : bench.toolCallOk
-                    ? `OK · ${bench.qualityScore}/100`
-                    : `Falha · ${bench.qualityScore}/100`;
+                    ? `OK (${bench.qualityScore}/100)`
+                    : `Falha (${bench.qualityScore}/100)`;
 
                   return h(
                     "tr",
@@ -884,12 +898,12 @@ export function createQualityTabComponent(ctx: Context) {
         h(
           "span",
           { style: { fontSize: "13px", fontWeight: 600, color: "var(--text-primary)" } },
-          `Erros Recentes (${items.length})`
+          `Erros recentes (${items.length})`
         ),
         h(
           "span",
           { style: { fontSize: "11px", color: "var(--text-secondary)" } },
-          "Taxonomia channel-monitor-v2"
+          "Taxonomia do monitor de canais"
         )
       ),
       items.length === 0
@@ -940,10 +954,10 @@ export function createQualityTabComponent(ctx: Context) {
                         .map((d) =>
                           [d.platform, d.model, d.status_code ? `HTTP ${d.status_code}` : null]
                             .filter(Boolean)
-                            .join(" · ")
+                            .join(" — ")
                         )
                         .filter(Boolean)
-                        .join(" | ")
+                        .join(", ")
                     )
                 ),
                 h(

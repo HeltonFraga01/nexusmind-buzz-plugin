@@ -106,6 +106,7 @@ export function createNexusMindAgentsTabComponent(
     const [draftModelByAgent, setDraftModelByAgent] = React.useState<Record<string, string>>({});
     const [bestModelInfo, setBestModelInfo] = React.useState<{ model: string; group: string } | null>(null);
     const [activityTarget, setActivityTarget] = React.useState<NexusAgentActivityTarget | null>(null);
+    const [openMenuAgentKey, setOpenMenuAgentKey] = React.useState<string | null>(null);
 
     const refreshAgents = React.useCallback(() => {
       setAgents(readBuzzAgents(ctx));
@@ -194,13 +195,22 @@ export function createNexusMindAgentsTabComponent(
     );
 
     const ROUTER_TIER_OPTIONS = [
-      { id: "tier/vip-iris", group: "nexusmind_router", label: "tier/vip-iris (VIP Iris · Sticky Retry)" },
-      { id: "tier/diretoria", group: "nexusmind_router", label: "tier/diretoria (Diretoria & Conselho)" },
+      { id: "tier/vip-iris", group: "nexusmind_router", label: "tier/vip-iris (VIP Iris, sticky retry)" },
+      { id: "tier/diretoria", group: "nexusmind_router", label: "tier/diretoria (Diretoria e Conselho)" },
       { id: "tier/frontier", group: "nexusmind_router", label: "tier/frontier (Frontier / Arquitetura)" },
       { id: "tier/reasoning", group: "nexusmind_router", label: "tier/reasoning (Raciocínio / QA)" },
       { id: "tier/code", group: "nexusmind_router", label: "tier/code (Código / Dev)" },
       { id: "tier/fast", group: "nexusmind_router", label: "tier/fast (Rápido / PO / Ops)" },
     ];
+
+    React.useEffect(() => {
+      if (!openMenuAgentKey || typeof document === "undefined") return;
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") setOpenMenuAgentKey(null);
+      };
+      document.addEventListener("keydown", onKeyDown);
+      return () => document.removeEventListener("keydown", onKeyDown);
+    }, [openMenuAgentKey]);
 
     const resolveDefaultTierForAgent = (agentName: string): string => {
       const low = String(agentName || "").toLowerCase();
@@ -402,7 +412,7 @@ export function createNexusMindAgentsTabComponent(
               title: "Padroniza todos os agentes (incluindo OrgFy Iris) no Roteador Local (nexusmind_router / tier/*)",
               style: { padding: "5px 10px", fontSize: "11.5px" },
             },
-            applyingAllTiers ? "Aplicando Tiers..." : "Aplicar Tiers em Todos"
+            applyingAllTiers ? "Aplicando tiers..." : "Aplicar tiers em todos"
           ),
           h(
             "button",
@@ -442,7 +452,7 @@ export function createNexusMindAgentsTabComponent(
             h(
               "tr",
               null,
-              ["Agente", "Status", "Provedor", "Modelo Atual", "Trocar Modelo", "Ação"].map((col) =>
+              ["Agente", "Estado", "Provedor", "Modelo atual", "Trocar modelo", "Ações"].map((col) =>
                 h("th", { key: col }, col)
               )
             )
@@ -466,11 +476,33 @@ export function createNexusMindAgentsTabComponent(
                   const isSaving = savingKey === agent.key;
                   const agentIsFree = isFreeModel(agent.model);
                   const selectedDraft = draftModelByAgent[agent.key] ?? agent.model;
-                  const hasPendingChange = selectedDraft && selectedDraft !== agent.model;
+                  const hasPendingChange = Boolean(selectedDraft && selectedDraft !== agent.model);
+                  const isVip = Boolean(vipPolicy && isVipAgent(agent.name, vipPolicy));
+                  const canUseTop1 = Boolean(
+                    bestModelInfo && !isVip && agent.model !== bestModelInfo.model
+                  );
+                  const isMenuOpen = openMenuAgentKey === agent.key;
+                  const menuItemStyle = {
+                    width: "100%",
+                    textAlign: "left" as const,
+                    padding: "6px 10px",
+                    borderRadius: "6px",
+                    border: "none",
+                    backgroundColor: "transparent",
+                    color: "var(--text-primary, var(--nm-fg))",
+                    fontSize: "12px",
+                    fontFamily: "inherit",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    whiteSpace: "nowrap" as const,
+                  };
 
                   return h(
                     "tr",
-                    { key: agent.key },
+                    { key: agent.key, "data-agent-row": agent.key },
                     // Agente (avatar real do Buzz + nome)
                     h(
                       "td",
@@ -483,8 +515,8 @@ export function createNexusMindAgentsTabComponent(
                               src: agent.picture,
                               alt: agent.name,
                               style: {
-                                width: "22px",
-                                height: "22px",
+                                width: "24px",
+                                height: "24px",
                                 borderRadius: "6px",
                                 objectFit: "cover",
                                 backgroundColor: "var(--nm-inset)",
@@ -495,8 +527,8 @@ export function createNexusMindAgentsTabComponent(
                               "div",
                               {
                                 style: {
-                                  width: "22px",
-                                  height: "22px",
+                                  width: "24px",
+                                  height: "24px",
                                   borderRadius: "6px",
                                   backgroundColor: "var(--nm-surface)",
                                   color: "var(--nm-fg-secondary)",
@@ -516,14 +548,14 @@ export function createNexusMindAgentsTabComponent(
                             "div",
                             { style: { display: "flex", alignItems: "center", gap: "6px" } },
                             h("span", { style: { fontWeight: "600", color: "var(--nm-fg)" } }, agent.name),
-                            vipPolicy && isVipAgent(agent.name, vipPolicy) &&
-                              h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "9.5px", padding: "1px 5px" } }, "VIP")
+                            isVip &&
+                              h("span", { className: "nm-pill", "data-tone": "warn", style: { fontSize: "10px", padding: "1px 6px" } }, "VIP")
                           ),
-                          h("div", { className: "nm-mono", style: { fontSize: "10px", color: "var(--nm-muted)" } }, agent.harness)
+                          h("div", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, agent.harness)
                         )
                       )
                     ),
-                    // Status
+                    // Estado (LED)
                     h(
                       "td",
                       null,
@@ -533,17 +565,19 @@ export function createNexusMindAgentsTabComponent(
                           style: {
                             display: "inline-flex",
                             alignItems: "center",
-                            gap: "5px",
-                            fontSize: "11px",
+                            gap: "6px",
+                            fontSize: "12px",
                             color: agent.running ? "var(--nm-ok)" : "var(--nm-muted)",
                           },
                         },
                         h("span", {
+                          "data-agent-led": agent.running ? "online" : "inactive",
                           style: {
-                            width: "6px",
-                            height: "6px",
+                            width: "7px",
+                            height: "7px",
                             borderRadius: "50%",
                             backgroundColor: agent.running ? "var(--nm-ok)" : "var(--nm-muted)",
+                            flexShrink: 0,
                           },
                         }),
                         agent.running ? "Online" : "Inativo"
@@ -552,13 +586,13 @@ export function createNexusMindAgentsTabComponent(
                     // Provedor
                     h(
                       "td",
-                      { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-fg-secondary)" } },
+                      { style: { fontSize: "12px", color: "var(--nm-fg-secondary)" } },
                       agent.provider.replace("nexusmind_", "")
                     ),
-                    // Modelo Atual
+                    // Modelo atual
                     h(
                       "td",
-                      { className: "nm-mono", style: { fontSize: "11px", color: "var(--nm-fg)" } },
+                      { style: { fontSize: "12px", color: "var(--nm-fg)" } },
                       h("span", null, agent.model),
                       agentIsFree &&
                         h(
@@ -566,9 +600,9 @@ export function createNexusMindAgentsTabComponent(
                           {
                             className: "nm-pill",
                             "data-tone": "warn",
-                            style: { marginLeft: "6px", fontSize: "9px", padding: "1px 5px" },
+                            style: { marginLeft: "6px", fontSize: "10px", padding: "1px 6px" },
                           },
-                          "FREE"
+                          "Grátis"
                         )
                     ),
                     // Select para trocar modelo
@@ -579,24 +613,25 @@ export function createNexusMindAgentsTabComponent(
                         "select",
                         {
                           className: "nm-select",
+                          "data-agent-model-select": agent.key,
                           value: selectedDraft,
                           onChange: (e: any) =>
                             setDraftModelByAgent((prev) => ({ ...prev, [agent.key]: e.target.value })),
-                          style: { fontSize: "11px", maxWidth: "220px" },
+                          style: { fontSize: "12px", maxWidth: "220px" },
                         },
                         !ROUTER_TIER_OPTIONS.some((o) => o.id === agent.model) &&
                           !activeCatalogOptions.some((o) => o.id === agent.model) &&
                           h("option", { key: "__current", value: agent.model }, agent.model),
                         h(
                           "optgroup",
-                          { key: "__tiers", label: "Roteador Local (Auto-Fallback)" },
+                          { key: "__tiers", label: "Roteador local (auto-fallback)" },
                           ROUTER_TIER_OPTIONS.map((opt) =>
                             h("option", { key: opt.id, value: opt.id }, opt.label)
                           )
                         ),
                         h(
                           "optgroup",
-                          { key: "__models", label: "Modelos Diretos (Catalogo)" },
+                          { key: "__models", label: "Modelos diretos (catálogo)" },
                           activeCatalogOptions.slice(0, 80).map((opt) =>
                             h(
                               "option",
@@ -607,94 +642,145 @@ export function createNexusMindAgentsTabComponent(
                         )
                       )
                     ),
-                    // Ações
+                    // Ações: Salvar apenas com mudança pendente + menu "…"
                     h(
                       "td",
                       { style: { whiteSpace: "nowrap" } },
                       h(
                         "div",
-                        { style: { display: "flex", gap: "6px" } },
+                        { style: { display: "inline-flex", alignItems: "center", gap: "6px", position: "relative" } },
+                        hasPendingChange &&
+                          h(
+                            "button",
+                            {
+                              type: "button",
+                              className: "nm-btn",
+                              "data-variant": "primary",
+                              "data-agent-save": agent.key,
+                              onClick: () => handleSaveAgentModel(agent, selectedDraft),
+                              disabled: isSaving,
+                              style: { padding: "4px 10px", fontSize: "11.5px" },
+                            },
+                            isSaving ? "Salvando..." : "Salvar"
+                          ),
                         h(
                           "button",
                           {
                             type: "button",
                             className: "nm-btn",
                             "data-variant": "ghost",
+                            "data-agent-menu-trigger": agent.key,
+                            "aria-label": `Mais ações para ${agent.name}`,
+                            "aria-haspopup": "menu",
+                            "aria-expanded": isMenuOpen ? "true" : "false",
                             onClick: () =>
-                              setActivityTarget({
-                                agentKey: agent.key,
-                                pubkey: agent.pubkey,
-                                name: agent.name,
-                                opening: Date.now(),
-                              }),
-                            title: `Ver atividade / Transcript nativo de ${agent.name}`,
-                            style: { padding: "4px 8px", fontSize: "10.5px" },
+                              setOpenMenuAgentKey((prev) => (prev === agent.key ? null : agent.key)),
+                            title: `Mais ações para ${agent.name}`,
+                            style: { padding: "4px 9px", fontSize: "14px", lineHeight: "16px", fontWeight: "600" },
                           },
-                          "Atividade"
+                          "…"
                         ),
-                        h(
-                          "button",
-                          {
-                            type: "button",
-                            className: "nm-btn",
-                            "data-variant": hasPendingChange ? "primary" : undefined,
-                            onClick: () => handleSaveAgentModel(agent, selectedDraft),
-                            disabled: isSaving || !hasPendingChange,
-                            style: { padding: "4px 10px", fontSize: "11px" },
-                          },
-                          isSaving ? "..." : "Salvar"
-                        ),
-                        onToggleVipAgent && vipPolicy &&
+                        isMenuOpen &&
                           h(
-                            "button",
+                            "div",
                             {
-                              type: "button",
-                              className: "nm-btn",
-                              "data-variant": isVipAgent(agent.name, vipPolicy) ? "soft" : undefined,
-                              onClick: () => onToggleVipAgent(agent.name),
-                              title: isVipAgent(agent.name, vipPolicy)
-                                ? "Agente VIP protegido contra troca automática (clique para liberar)"
-                                : "Proteger como agente VIP (Iris/Conselho)",
-                              style: { padding: "4px 8px", fontSize: "10.5px" },
-                            },
-                            isVipAgent(agent.name, vipPolicy) ? "VIP ✓" : "VIP"
-                          ),
-                        onFailoverAgent &&
-                          h(
-                            "button",
-                            {
-                              type: "button",
-                              className: "nm-btn",
-                              onClick: async () => {
-                                setSavingKey(agent.key);
-                                try {
-                                  await onFailoverAgent(agent.key);
-                                  refreshAgents();
-                                } finally {
-                                  setSavingKey(null);
-                                }
+                              role: "menu",
+                              "aria-label": `Ações para ${agent.name}`,
+                              "data-agent-menu-panel": agent.key,
+                              style: {
+                                position: "absolute",
+                                right: 0,
+                                top: "calc(100% + 4px)",
+                                zIndex: 30,
+                                minWidth: "164px",
+                                backgroundColor: "var(--bg-panel, var(--nm-surface))",
+                                border: "1px solid var(--border-primary, var(--nm-border))",
+                                borderRadius: "10px",
+                                padding: "4px",
+                                boxShadow: "0 8px 24px rgba(0, 0, 0, 0.22)",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "2px",
                               },
-                              disabled: isSaving,
-                              title: "Executar failover inteligente respeitando isolamento VIP",
-                              style: { padding: "4px 8px", fontSize: "10.5px" },
                             },
-                            "Failover"
-                          ),
-                        bestModelInfo &&
-                          !(vipPolicy && isVipAgent(agent.name, vipPolicy)) &&
-                          agent.model !== bestModelInfo.model &&
-                          h(
-                            "button",
-                            {
-                              type: "button",
-                              className: "nm-btn",
-                              "data-variant": "soft",
-                              onClick: () => handleSaveAgentModel(agent, bestModelInfo.model, bestModelInfo.group),
-                              disabled: isSaving,
-                              title: `Aplicar modelo #1 do ranking (${bestModelInfo.model})`,
-                              style: { padding: "4px 9px", fontSize: "10.5px" },
-                            },
-                            "Usar #1"
+                            h(
+                              "button",
+                              {
+                                type: "button",
+                                role: "menuitem",
+                                "data-agent-action": "activity",
+                                style: menuItemStyle,
+                                onClick: () => {
+                                  setOpenMenuAgentKey(null);
+                                  setActivityTarget({
+                                    agentKey: agent.key,
+                                    pubkey: agent.pubkey,
+                                    name: agent.name,
+                                    opening: Date.now(),
+                                  });
+                                },
+                                title: `Ver atividade / transcript nativo de ${agent.name}`,
+                              },
+                              "Atividade"
+                            ),
+                            onToggleVipAgent && vipPolicy &&
+                              h(
+                                "button",
+                                {
+                                  type: "button",
+                                  role: "menuitem",
+                                  "data-agent-action": "vip",
+                                  style: menuItemStyle,
+                                  onClick: () => {
+                                    setOpenMenuAgentKey(null);
+                                    onToggleVipAgent(agent.name);
+                                  },
+                                  title: isVip
+                                    ? "Agente VIP protegido contra troca automática (clique para liberar)"
+                                    : "Proteger como agente VIP (Iris/Conselho)",
+                                },
+                                isVip ? "VIP ✓" : "VIP"
+                              ),
+                            onFailoverAgent &&
+                              h(
+                                "button",
+                                {
+                                  type: "button",
+                                  role: "menuitem",
+                                  "data-agent-action": "failover",
+                                  disabled: isSaving,
+                                  style: menuItemStyle,
+                                  onClick: async () => {
+                                    setOpenMenuAgentKey(null);
+                                    setSavingKey(agent.key);
+                                    try {
+                                      await onFailoverAgent(agent.key);
+                                      refreshAgents();
+                                    } finally {
+                                      setSavingKey(null);
+                                    }
+                                  },
+                                  title: "Executar failover inteligente respeitando isolamento VIP",
+                                },
+                                "Failover"
+                              ),
+                            canUseTop1 &&
+                              h(
+                                "button",
+                                {
+                                  type: "button",
+                                  role: "menuitem",
+                                  "data-agent-action": "use-top1",
+                                  disabled: isSaving,
+                                  style: menuItemStyle,
+                                  onClick: () => {
+                                    setOpenMenuAgentKey(null);
+                                    handleSaveAgentModel(agent, bestModelInfo!.model, bestModelInfo!.group);
+                                  },
+                                  title: `Aplicar modelo #1 do ranking (${bestModelInfo!.model})`,
+                                },
+                                "Usar #1"
+                              )
                           )
                       )
                     )
