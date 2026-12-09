@@ -18,9 +18,14 @@ import {
   inferCanonicalGroupForModel,
 } from "../services/model-ranking";
 import {
+  type ControlPlaneVipLadders,
   type VipPolicyConfig,
+  type VipTierAlias,
   applyQuickVipPreset,
   isVipAgent,
+  loadVipLaddersFromControlPlane,
+  parseVipLadderInput,
+  saveVipLadderToControlPlane,
   toggleVipAgent,
 } from "../services/vip-policy";
 import {
@@ -128,13 +133,28 @@ export function createAutopilotFailoverTabComponent(
     const [singleTestingModel, setSingleTestingModel] = React.useState<string | null>(null);
     const [benchFilter, setBenchFilter] = React.useState<"all" | "vip" | "in_use" | "ok" | "issues">("all");
     const [failoverBusyAgent, setFailoverBusyAgent] = React.useState<string | null>(null);
-    const [vipChainInput, setVipChainInput] = React.useState(() =>
+    const [cpVipLadders, setCpVipLadders] = React.useState<ControlPlaneVipLadders | null>(null);
+    const [irisLadderInput, setIrisLadderInput] = React.useState(() =>
       (vipPolicy.vipFallbackChain || []).join(", ")
     );
+    const [diretoriaLadderInput, setDiretoriaLadderInput] = React.useState(() =>
+      (vipPolicy.vipFallbackChain || []).join(", ")
+    );
+    const [savingVipTier, setSavingVipTier] = React.useState<VipTierAlias | null>(null);
+
+    const refreshVipLadders = React.useCallback(async () => {
+      const loaded = await loadVipLaddersFromControlPlane(ctx);
+      if (!loaded) return;
+      setCpVipLadders(loaded);
+      const irisList = loaded["tier/vip-iris"].map((e) => e.model);
+      const dirList = loaded["tier/diretoria"].map((e) => e.model);
+      if (irisList.length > 0) setIrisLadderInput(irisList.join(", "));
+      if (dirList.length > 0) setDiretoriaLadderInput(dirList.join(", "));
+    }, []);
 
     React.useEffect(() => {
-      setVipChainInput((vipPolicy.vipFallbackChain || []).join(", "));
-    }, [vipPolicy.vipFallbackChain]);
+      void refreshVipLadders();
+    }, [refreshVipLadders]);
 
     const buzzAgents = React.useMemo(() => {
       try {
@@ -209,15 +229,16 @@ export function createAutopilotFailoverTabComponent(
       () => uniqueModels(buzzAgents.map((a) => String(a?.config?.model || ""))),
       [buzzAgents]
     );
-    const allVipTargetModels = React.useMemo(
-      () =>
-        uniqueModels([
-          ...vipAgentActiveModels,
-          ...(vipPolicy.vipModels || []),
-          ...(vipPolicy.vipFallbackChain || []),
-        ]),
-      [vipAgentActiveModels, vipPolicy.vipModels, vipPolicy.vipFallbackChain]
-    );
+    const allVipTargetModels = React.useMemo(() => {
+      const cpIris = (cpVipLadders?.["tier/vip-iris"] || []).map((e) => e.model);
+      const cpDir = (cpVipLadders?.["tier/diretoria"] || []).map((e) => e.model);
+      const controlPlaneModels = [...cpIris, ...cpDir];
+      return uniqueModels([
+        ...vipAgentActiveModels,
+        ...(controlPlaneModels.length > 0 ? controlPlaneModels : vipPolicy.vipFallbackChain || []),
+        ...(vipPolicy.vipModels || []),
+      ]);
+    }, [vipAgentActiveModels, cpVipLadders, vipPolicy.vipModels, vipPolicy.vipFallbackChain]);
 
     const vipModelSet = React.useMemo(
       () => new Set(allVipTargetModels.map(normalizeModelId)),
@@ -383,16 +404,37 @@ export function createAutopilotFailoverTabComponent(
       }
     };
 
-    const handleSaveVipChain = () => {
-      const nextChain = vipChainInput
-        .split(/[,\n]+/)
-        .map((s: string) => s.trim())
-        .filter(Boolean);
-      onUpdateVipPolicy({
-        ...vipPolicy,
-        vipFallbackChain: nextChain.length > 0 ? nextChain : vipPolicy.vipFallbackChain,
-      });
-      onNotify({ type: "success", text: `Cadeia VIP salva (${nextChain.length} modelos).` });
+    const handleSaveVipTierLadder = async (tierId: VipTierAlias, rawText: string) => {
+      const entries = parseVipLadderInput(rawText, (m) => resolveGroupForModel(m).id);
+      if (entries.length === 0) {
+        onNotify({ type: "error", text: `Informe ao menos 1 modelo para ${tierId}.` });
+        return;
+      }
+      setSavingVipTier(tierId);
+      try {
+        const res = await saveVipLadderToControlPlane(ctx, tierId, entries);
+        if (!res.ok) {
+          onNotify({ type: "error", text: res.message });
+          return;
+        }
+        const nextLadders: ControlPlaneVipLadders = {
+          "tier/vip-iris": tierId === "tier/vip-iris" ? entries : cpVipLadders?.["tier/vip-iris"] || [],
+          "tier/diretoria": tierId === "tier/diretoria" ? entries : cpVipLadders?.["tier/diretoria"] || [],
+          manualTierGroups: Array.from(new Set([...(cpVipLadders?.manualTierGroups || []), res.groupKey])),
+          updatedAt: new Date().toISOString(),
+        };
+        setCpVipLadders(nextLadders);
+        const mergedChain = uniqueModels([
+          ...nextLadders["tier/vip-iris"].map((e) => e.model),
+          ...nextLadders["tier/diretoria"].map((e) => e.model),
+        ]);
+        if (mergedChain.length > 0) {
+          onUpdateVipPolicy({ ...vipPolicy, vipFallbackChain: mergedChain });
+        }
+        onNotify({ type: "success", text: res.message });
+      } finally {
+        setSavingVipTier(null);
+      }
     };
 
     const handleQuickProtectVips = () => {
@@ -652,24 +694,63 @@ export function createAutopilotFailoverTabComponent(
         h(
           "div",
           { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" } },
-          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Cadeia de Fallback Exclusiva VIP (Iris & Conselho)"),
-          h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, "Agentes VIP só trocam se falharem, e nunca caem para modelos fracos")
+          h("span", { style: { fontSize: "12.5px", fontWeight: 600 } }, "Escadas VIP no Roteador Local (Fonte Única: model-control-plane.json)"),
+          h(
+            "span",
+            { className: "nm-mono", style: { fontSize: "10.5px", color: "var(--nm-muted)" } },
+            cpVipLadders ? "Sincronizado com group/vip-iris e group/vip-leadership" : "Carregando model-control-plane.json..."
+          )
         ),
         h(
           "div",
-          { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
-          h("input", {
-            type: "text",
-            className: "nm-input nm-mono",
-            value: vipChainInput,
-            onChange: (e: any) => setVipChainInput(e.target.value),
-            placeholder: "claude-sonnet-4-6, claude-sonnet-5-5, claude-opus-4-6, gpt-6.1-terra",
-            style: { flex: "1", minWidth: "260px" },
-          }),
+          { style: { display: "flex", flexDirection: "column", gap: "8px" } },
           h(
-            "button",
-            { type: "button", className: "nm-btn", "data-variant": "soft", onClick: handleSaveVipChain },
-            "Salvar Cadeia VIP"
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h("span", { className: "nm-pill", "data-tone": "warn", style: { minWidth: "108px", justifyContent: "center" } }, "tier/vip-iris"),
+            h("input", {
+              type: "text",
+              className: "nm-input nm-mono",
+              value: irisLadderInput,
+              onChange: (e: any) => setIrisLadderInput(e.target.value),
+              placeholder: "gemini-4-hydrogen-sonar, gemini-4-hydrogen-high, claude-sonnet-4-6",
+              style: { flex: "1", minWidth: "260px" },
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "soft",
+                disabled: savingVipTier === "tier/vip-iris",
+                onClick: () => handleSaveVipTierLadder("tier/vip-iris", irisLadderInput),
+              },
+              savingVipTier === "tier/vip-iris" ? "Salvando..." : "Salvar Iris"
+            )
+          ),
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+            h("span", { className: "nm-pill", "data-tone": "info", style: { minWidth: "108px", justifyContent: "center" } }, "tier/diretoria"),
+            h("input", {
+              type: "text",
+              className: "nm-input nm-mono",
+              value: diretoriaLadderInput,
+              onChange: (e: any) => setDiretoriaLadderInput(e.target.value),
+              placeholder: "gemini-4-hydrogen-high, claude-sonnet-4-6, gemini-4-hydrogen-sonar",
+              style: { flex: "1", minWidth: "260px" },
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "nm-btn",
+                "data-variant": "soft",
+                disabled: savingVipTier === "tier/diretoria",
+                onClick: () => handleSaveVipTierLadder("tier/diretoria", diretoriaLadderInput),
+              },
+              savingVipTier === "tier/diretoria" ? "Salvando..." : "Salvar Diretoria"
+            )
           )
         ),
         allVipTargetModels.length > 0 &&
