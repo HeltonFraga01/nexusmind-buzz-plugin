@@ -16,10 +16,87 @@ import {
   stopLocalRouter,
   testRouterTier,
 } from "../services/local-router";
+import { renderBrandIcon } from "../ui";
+import { sanitizeDisplayModelName } from "./ModelRankingTab";
+
+const LOCAL_ROUTER_CSS = `
+.nm-lr-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.nm-lr-root *, .nm-lr-root *::before, .nm-lr-root *::after {
+  box-sizing: border-box;
+}
+.nm-lr-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+.nm-lr-table th {
+  padding: 6px 8px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--nm-muted);
+  border-bottom: 1px solid var(--border-primary, var(--nm-border));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nm-lr-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-primary, var(--nm-border));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.nm-lr-table th.nm-lr-num,
+.nm-lr-table td.nm-lr-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.nm-lr-cards {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+.nm-lr-card {
+  border: 1px solid var(--border-primary, var(--nm-border));
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface-inset, var(--nm-inset));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.nm-lr-pill-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+.nm-lr-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .nm-lr-table-wrap { display: none; }
+  .nm-lr-cards { display: flex; }
+}
+`;
 
 const TIER_DISPLAY: Array<{ alias: string; groupKey: string; label: string; badge?: string }> = [
   { alias: "tier/vip-iris", groupKey: "group/vip-iris", label: "VIP Iris (CEO)", badge: "VIP (Sticky Retry 2×5s)" },
-  { alias: "tier/diretoria", groupKey: "group/vip-leadership", label: "Diretoria & Conselho", badge: "VIP" },
+  { alias: "tier/diretoria", groupKey: "group/vip-leadership", label: "Diretoria e Conselho", badge: "VIP" },
   { alias: "tier/frontier", groupKey: "group/frontier", label: "Frontier / Arquitetura (Pool Auto)" },
   { alias: "tier/reasoning", groupKey: "group/reasoning", label: "Raciocínio / QA (Pool Auto)" },
   { alias: "tier/code", groupKey: "group/code", label: "Código / Dev (Pool Auto)" },
@@ -68,6 +145,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
   return function LocalRouterTab(props: {
     models?: any[];
     onNotify?: (msg: { type: "success" | "error" | "info"; text: string }) => void;
+    hostUI?: any;
   }) {
     const [health, setHealth] = React.useState<RouterHealthResponse | null>(null);
     const [metrics, setMetrics] = React.useState<RouterMetricsResponse | null>(null);
@@ -75,7 +153,6 @@ export function createLocalRouterTabComponent(ctx: Context) {
     const [tierProbes, setTierProbes] = React.useState<Record<string, TierProbeResult>>({});
     const [testingTier, setTestingTier] = React.useState<string | null>(null);
 
-    // Estado do editor manual de escadas (escolher API + modelo + posição em qualquer tier)
     const [editingTier, setEditingTier] = React.useState<string | null>(null);
     const [draftApi, setDraftApi] = React.useState<string>("nexusmind_anthropic");
     const [draftModel, setDraftModel] = React.useState<string>("");
@@ -219,7 +296,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
       groupKey: string,
       currentLadder: Array<{ model: string; provider: string }>
     ) => {
-      const chosenModel = (draftCustomModel.trim() || draftModel.trim());
+      const chosenModel = draftCustomModel.trim() || draftModel.trim();
       if (!chosenModel) {
         props.onNotify?.({ type: "error", text: "Selecione ou digite um modelo para adicionar." });
         return;
@@ -258,10 +335,12 @@ export function createLocalRouterTabComponent(ctx: Context) {
       Object.keys(openModelCircuits).length + Object.keys(openProviderCircuits).length;
     const absorbedEntries = Object.entries(metrics?.absorbed_errors || {});
     const totalAbsorbed = absorbedEntries.reduce((acc, [, n]) => acc + Number(n || 0), 0);
+    const recentEvents = (metrics?.recent_events || []).slice(0, 15);
 
     return h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "14px" } },
+      { className: "nm-lr-root" },
+      h("style", { "data-local-router-style": "true" }, LOCAL_ROUTER_CSS),
 
       // 1. Barra de Controle do Daemon Local
       h(
@@ -275,11 +354,12 @@ export function createLocalRouterTabComponent(ctx: Context) {
             justifyContent: "space-between",
             flexWrap: "wrap",
             gap: "10px",
+            minWidth: 0,
           },
         },
         h(
           "div",
-          { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } },
+          { style: { display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", minWidth: 0 } },
           h(
             "span",
             {
@@ -291,7 +371,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
           ),
           h(
             "span",
-            { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)" } },
+            { className: "nm-mono", style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)", wordBreak: "break-all" } },
             LOCAL_ROUTER_BASE_URL
           ),
           isOnline &&
@@ -344,7 +424,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
               disabled: busyAction !== null,
               onClick: () => runAction("register", () => registerRouterProviderViaPlugin(ctx)),
             },
-            busyAction === "register" ? "Registrando..." : "Registrar Goose & Pi"
+            busyAction === "register" ? "Registrando..." : "Registrar Goose e Pi"
           ),
           h(
             "button",
@@ -354,7 +434,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
               disabled: busyAction !== null,
               onClick: () => runAction("discover", () => runRouterDiscoveryEval(ctx, { maxModels: 80 })),
             },
-            busyAction === "discover" ? "Testando 4 APIs..." : "Descobrir & Testar (4 APIs)"
+            busyAction === "discover" ? "Testando 4 APIs..." : "Descobrir e Testar (4 APIs)"
           ),
           h(
             "button",
@@ -466,7 +546,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
               h(
                 "span",
                 { key: `mod-${mod}`, className: "nm-pill nm-num", "data-tone": "warn", title: info.reason },
-                `${mod} (${Math.round(info.remaining_sec)}s)`
+                `${sanitizeDisplayModelName(mod)} (${Math.round(info.remaining_sec)}s)`
               )
             )
           )
@@ -499,8 +579,9 @@ export function createLocalRouterTabComponent(ctx: Context) {
                   key: a.provider,
                   className: "nm-pill nm-num",
                   "data-tone": (a.approvedCount || 0) > 0 ? "ok" : a.online ? undefined : "err",
-                  style: { fontSize: "10.5px" },
+                  style: { fontSize: "10.5px", display: "inline-flex", alignItems: "center", gap: "5px" },
                 },
+                renderBrandIcon(React, { platform: a.platform, groupId: a.provider, size: 12, hostUI: props.hostUI }),
                 `${a.platform}: ${a.approvedCount ?? 0} aprov. / ${a.rawCount} cat.`
               )
             )
@@ -518,7 +599,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
         {
           className: "nm-surface",
           "data-tier-ladder-editor": "true",
-          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" },
+          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px", minWidth: 0 },
         },
         h(
           "div",
@@ -526,7 +607,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
           h(
             "span",
             { style: { fontSize: "13px", fontWeight: 600, color: "var(--nm-fg)" } },
-            "Escadas de Failover por Tier (model-control-plane.json)"
+            "Escadas de failover por tier"
           ),
           h(
             "span",
@@ -536,7 +617,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
         ),
         h(
           "div",
-          { style: { display: "flex", flexDirection: "column", gap: "8px" } },
+          { style: { display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 } },
           TIER_DISPLAY.map((tier) => {
             const ladder = health?.tierFallbackGroups?.[tier.groupKey] || [];
             const probe = tierProbes[tier.alias];
@@ -557,9 +638,9 @@ export function createLocalRouterTabComponent(ctx: Context) {
                   borderRadius: "8px",
                   backgroundColor: "var(--surface-inset, var(--nm-inset))",
                   border: `1px solid ${isEditing ? "var(--nm-primary)" : "var(--border-primary, var(--nm-border))"}`,
+                  minWidth: 0,
                 },
               },
-              // Linha principal do Tier
               h(
                 "div",
                 {
@@ -569,11 +650,12 @@ export function createLocalRouterTabComponent(ctx: Context) {
                     justifyContent: "space-between",
                     flexWrap: "wrap",
                     gap: "10px",
+                    minWidth: 0,
                   },
                 },
                 h(
                   "div",
-                  { style: { display: "flex", flexDirection: "column", gap: "6px", minWidth: "240px", flex: 1 } },
+                  { style: { display: "flex", flexDirection: "column", gap: "6px", minWidth: 0, flex: "1 1 220px" } },
                   h(
                     "div",
                     { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
@@ -593,43 +675,47 @@ export function createLocalRouterTabComponent(ctx: Context) {
                       h(
                         "span",
                         { className: "nm-pill", "data-tone": "ok", style: { fontSize: "10px" } },
-                        "Ordem Manual"
+                        "Ordem manual"
                       )
                   ),
                   h(
                     "div",
-                    { style: { display: "flex", gap: "6px", flexWrap: "wrap" } },
+                    { style: { display: "flex", gap: "6px", flexWrap: "wrap", minWidth: 0 } },
                     ladder.length === 0
                       ? h("span", { style: { fontSize: "11px", color: "var(--nm-muted)" } }, "Aguardando Control Plane...")
                       : ladder.slice(0, 8).map((item, idx) => {
                           const modOpen = Boolean(openModelCircuits[item.model.toLowerCase()]);
                           const provOpen = Boolean(openProviderCircuits[item.provider.toLowerCase()]);
                           const tone = modOpen || provOpen ? "warn" : idx === 0 ? "ok" : undefined;
+                          const displayName = sanitizeDisplayModelName(item.model);
                           return h(
                             "span",
                             {
                               key: `${tier.alias}-${item.provider}-${item.model}-${idx}`,
-                              className: "nm-pill nm-mono",
+                              className: "nm-pill nm-lr-pill-model",
                               "data-tone": tone,
                               style: {
                                 fontSize: "10.5px",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "5px",
                                 padding: isEditing ? "2px 6px" : undefined,
                               },
-                              title: `API: ${item.provider}${modOpen ? " (circuito modelo aberto)" : provOpen ? " (circuito provedor aberto)" : ""}`,
+                              title: `${item.model} (${item.provider})${modOpen ? " — circuito modelo aberto" : provOpen ? " — circuito provedor aberto" : ""}`,
                             },
-                            h("span", null, `#${idx + 1} ${item.model}`),
+                            renderBrandIcon(React, {
+                              model: item.model,
+                              groupId: item.provider,
+                              size: 12,
+                              hostUI: props.hostUI,
+                            }),
+                            h("span", { className: "nm-lr-pill-text" }, `#${idx + 1} ${displayName}`),
                             h(
                               "span",
-                              { style: { opacity: 0.72, fontSize: "9.5px" } },
+                              { style: { opacity: 0.72, fontSize: "9.5px", flexShrink: 0 } },
                               `(${providerShortLabel(item.provider)})`
                             ),
                             isEditing &&
                               h(
                                 "span",
-                                { style: { display: "inline-flex", alignItems: "center", gap: "2px", marginLeft: "3px" } },
+                                { style: { display: "inline-flex", alignItems: "center", gap: "2px", marginLeft: "3px", flexShrink: 0 } },
                                 h(
                                   "button",
                                   {
@@ -704,7 +790,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                         style: { fontSize: "10.5px" },
                       },
                       probe.ok
-                        ? `${probe.actualModel || "OK"} (hop ${probe.hop}, ${probe.latencyMs}ms)`
+                        ? `${sanitizeDisplayModelName(probe.actualModel || "OK")} (hop ${probe.hop}, ${probe.latencyMs}ms)`
                         : `HTTP ${probe.status || "erro"}`
                     ),
                   isManual &&
@@ -745,7 +831,6 @@ export function createLocalRouterTabComponent(ctx: Context) {
                 )
               ),
 
-              // Painel Inline de Adição (API + Modelo + Posição) quando o Tier está em edição
               isEditing &&
                 h(
                   "div",
@@ -757,6 +842,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                       gap: "8px",
                       paddingTop: "8px",
                       borderTop: "1px dashed var(--border-primary, var(--nm-border))",
+                      minWidth: 0,
                     },
                   },
                   h(
@@ -773,6 +859,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                         borderRadius: "6px",
                         padding: "5px 8px",
                         fontSize: "11.5px",
+                        maxWidth: "100%",
                       },
                     },
                     API_PROVIDERS.map((ap) => h("option", { key: ap.id, value: ap.id }, ap.label))
@@ -791,8 +878,9 @@ export function createLocalRouterTabComponent(ctx: Context) {
                         borderRadius: "6px",
                         padding: "5px 8px",
                         fontSize: "11.5px",
-                        minWidth: "220px",
-                        maxWidth: "320px",
+                        flex: "1 1 180px",
+                        minWidth: 0,
+                        maxWidth: "100%",
                       },
                     },
                     modelsForDraftApi.map((mid: string) => h("option", { key: mid, value: mid }, mid))
@@ -810,7 +898,9 @@ export function createLocalRouterTabComponent(ctx: Context) {
                       borderRadius: "6px",
                       padding: "5px 8px",
                       fontSize: "11.5px",
-                      width: "190px",
+                      flex: "1 1 160px",
+                      minWidth: 0,
+                      maxWidth: "100%",
                     },
                   }),
                   h(
@@ -856,20 +946,20 @@ export function createLocalRouterTabComponent(ctx: Context) {
         )
       ),
 
-      // 5. Telemetria Recente (Últimas Requisições)
+      // 5. Telemetria Recente (Últimas Requisições — sem rolagem lateral)
       h(
         "div",
         {
           className: "nm-surface",
-          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" },
+          style: { padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px", minWidth: 0 },
         },
         h(
           "div",
-          { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+          { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
           h(
             "span",
             { style: { fontSize: "13px", fontWeight: 600, color: "var(--nm-fg)" } },
-            "Últimas Requisições no Roteador"
+            "Últimas requisições no roteador"
           ),
           absorbedEntries.length > 0 &&
             h(
@@ -878,76 +968,145 @@ export function createLocalRouterTabComponent(ctx: Context) {
               `Erros absorvidos: ${absorbedEntries.slice(0, 3).map(([k, v]) => `${k} (${v}×)`).join(", ")}`
             )
         ),
-        (metrics?.recent_events || []).length === 0
+        recentEvents.length === 0
           ? h(
               "div",
               { style: { fontSize: "12px", color: "var(--nm-muted)", padding: "12px 0" } },
               "Nenhuma requisição registrada ainda em router-telemetry.jsonl."
             )
           : h(
-              "div",
-              { style: { overflowX: "auto" } },
+              React.Fragment,
+              null,
               h(
-                "table",
-                { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } },
+                "div",
+                { className: "nm-lr-table-wrap" },
                 h(
-                  "thead",
-                  null,
+                  "table",
+                  { className: "nm-lr-table" },
                   h(
-                    "tr",
-                    { style: { textAlign: "left", color: "var(--nm-muted)", borderBottom: "1px solid var(--border-primary, var(--nm-border))" } },
-                    ["Hora", "Tier", "Modelo real", "Provedor", "Hop", "Estado", "Latência"].map((col) =>
-                      h("th", { key: col, style: { padding: "6px 8px", fontWeight: 500 } }, col)
-                    )
-                  )
-                ),
-                h(
-                  "tbody",
-                  null,
-                  (metrics?.recent_events || []).slice(0, 15).map((ev, idx) =>
+                    "colgroup",
+                    null,
+                    h("col", { style: { width: "11%" } }),
+                    h("col", { style: { width: "17%" } }),
+                    h("col", { style: { width: "30%" } }),
+                    h("col", { style: { width: "14%" } }),
+                    h("col", { style: { width: "10%" } }),
+                    h("col", { style: { width: "8%" } }),
+                    h("col", { style: { width: "10%" } })
+                  ),
+                  h(
+                    "thead",
+                    null,
                     h(
                       "tr",
-                      {
-                        key: `${ev.ts}-${idx}`,
-                        style: { borderBottom: "1px solid var(--border-primary, var(--nm-border))" },
-                      },
-                      h("td", { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
-                      h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg)" } }, ev.requested_model),
-                      h("td", { className: "nm-mono", style: { padding: "6px 8px", color: "var(--nm-fg-secondary)" } }, ev.actual_model || "—"),
-                      h("td", { style: { padding: "6px 8px", color: "var(--nm-muted)" } }, ev.provider || "—"),
+                      null,
+                      h("th", null, "Hora"),
+                      h("th", null, "Tier"),
+                      h("th", null, "Modelo real"),
+                      h("th", null, "Provedor"),
+                      h("th", null, "Hop"),
+                      h("th", null, "Estado"),
+                      h("th", { className: "nm-lr-num" }, "Latência")
+                    )
+                  ),
+                  h(
+                    "tbody",
+                    null,
+                    recentEvents.map((ev, idx) =>
                       h(
-                        "td",
-                        { style: { padding: "6px 8px" } },
+                        "tr",
+                        { key: `${ev.ts}-${idx}` },
+                        h("td", { className: "nm-num", style: { color: "var(--nm-muted)" } }, formatShortTime(ev.ts)),
+                        h("td", { className: "nm-mono", style: { color: "var(--nm-fg)" }, title: ev.requested_model }, ev.requested_model),
                         h(
-                          "span",
-                          {
-                            className: "nm-pill nm-num",
-                            "data-tone": ev.hop > 0 ? "warn" : "ok",
-                            style: { fontSize: "10.5px" },
-                          },
-                          ev.sticky_attempt && ev.sticky_attempt > 0
-                            ? `sticky #${ev.sticky_attempt}`
-                            : `hop ${ev.hop}`
-                        )
-                      ),
-                      h(
-                        "td",
-                        { style: { padding: "6px 8px" } },
+                          "td",
+                          { title: ev.actual_model || "—" },
+                          h(
+                            "div",
+                            { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                            ev.actual_model &&
+                              renderBrandIcon(React, { model: ev.actual_model, groupId: ev.provider || undefined, size: 13, hostUI: props.hostUI }),
+                            h(
+                              "span",
+                              { style: { overflow: "hidden", textOverflow: "ellipsis", color: "var(--nm-fg-secondary)" } },
+                              ev.actual_model ? sanitizeDisplayModelName(ev.actual_model) : "—"
+                            )
+                          )
+                        ),
+                        h("td", { style: { color: "var(--nm-muted)" } }, providerShortLabel(ev.provider)),
                         h(
-                          "span",
-                          {
-                            className: "nm-pill nm-num",
-                            "data-tone": ev.status === 200 ? "ok" : "err",
-                            style: { fontSize: "10.5px" },
-                          },
-                          String(ev.status)
+                          "td",
+                          null,
+                          h(
+                            "span",
+                            {
+                              className: "nm-pill nm-num",
+                              "data-tone": ev.hop > 0 ? "warn" : "ok",
+                              style: { fontSize: "10.5px" },
+                            },
+                            ev.sticky_attempt && ev.sticky_attempt > 0
+                              ? `sticky #${ev.sticky_attempt}`
+                              : `hop ${ev.hop}`
+                          )
+                        ),
+                        h(
+                          "td",
+                          null,
+                          h(
+                            "span",
+                            {
+                              className: "nm-pill nm-num",
+                              "data-tone": ev.status === 200 ? "ok" : "err",
+                              style: { fontSize: "10.5px" },
+                            },
+                            String(ev.status)
+                          )
+                        ),
+                        h(
+                          "td",
+                          { className: "nm-lr-num", style: { color: "var(--nm-muted)" } },
+                          `${ev.latency_ms}ms`
                         )
-                      ),
-                      h(
-                        "td",
-                        { className: "nm-num", style: { padding: "6px 8px", color: "var(--nm-muted)" } },
-                        `${ev.latency_ms}ms`
                       )
+                    )
+                  )
+                )
+              ),
+              h(
+                "div",
+                { className: "nm-lr-cards" },
+                recentEvents.map((ev, idx) =>
+                  h(
+                    "div",
+                    { key: `card-${ev.ts}-${idx}`, className: "nm-lr-card" },
+                    h(
+                      "div",
+                      { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" } },
+                      h(
+                        "div",
+                        { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 } },
+                        ev.actual_model &&
+                          renderBrandIcon(React, { model: ev.actual_model, groupId: ev.provider || undefined, size: 14, hostUI: props.hostUI }),
+                        h(
+                          "span",
+                          {
+                            style: { fontSize: "12px", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+                            title: ev.actual_model || ev.requested_model,
+                          },
+                          ev.actual_model ? sanitizeDisplayModelName(ev.actual_model) : ev.requested_model
+                        )
+                      ),
+                      h(
+                        "span",
+                        { className: "nm-pill nm-num", "data-tone": ev.status === 200 ? "ok" : "err", style: { fontSize: "10px" } },
+                        String(ev.status)
+                      )
+                    ),
+                    h(
+                      "div",
+                      { style: { display: "flex", justifyContent: "space-between", gap: "8px", fontSize: "11px", color: "var(--nm-muted)", flexWrap: "wrap" } },
+                      h("span", { className: "nm-mono" }, ev.requested_model),
+                      h("span", { className: "nm-num" }, `${providerShortLabel(ev.provider)} / hop ${ev.hop} / ${ev.latency_ms}ms / ${formatShortTime(ev.ts)}`)
                     )
                   )
                 )

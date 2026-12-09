@@ -187,7 +187,7 @@ test("T165: RoutingTab usa Tabs segmented do host e exibe titulo + frase explica
   const hostTabs = collectNodes(subnav, (n) => n.type === MockHostTabs);
   assert.equal(hostTabs.length, 1);
   assert.equal(hostTabs[0].props.variant, "segmented");
-  assert.equal(hostTabs[0].props.items[2].label, "Autopiloto & VIP (1)");
+  assert.equal(hostTabs[0].props.items[2].label, "Autopiloto e VIP (1)");
 
   // Renderiza RoutingTab e verifica titulo + frase mudando ao alternar subsecoes
   React._reset();

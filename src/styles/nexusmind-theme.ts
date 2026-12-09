@@ -64,6 +64,8 @@ export const NEXUSMIND_THEME_CSS = `
 
   color: var(--nm-fg);
   font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
   box-sizing: border-box;
   -webkit-font-smoothing: antialiased;
 }
@@ -74,10 +76,7 @@ export const NEXUSMIND_THEME_CSS = `
   box-sizing: border-box;
 }
 
-[data-nexusmind-root="true"] button,
-[data-nexusmind-root="true"] input,
-[data-nexusmind-root="true"] select,
-[data-nexusmind-root="true"] textarea {
+:where([data-nexusmind-root="true"]) :where(button, input, select, textarea) {
   font-family: inherit;
   font-size: inherit;
 }
@@ -790,12 +789,18 @@ export const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-seg-btn {
-  padding: 5px 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 8px;
   border: none;
   background: transparent;
   color: var(--nm-muted);
+  font-family: inherit;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -817,14 +822,18 @@ export const NEXUSMIND_THEME_CSS = `
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  height: 30px;
+  padding: 0 12px;
   border-radius: 8px;
   border: 1px solid var(--nm-border);
   background: var(--nm-surface);
   color: var(--nm-fg);
+  font-family: inherit;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
 
@@ -882,12 +891,15 @@ export const NEXUSMIND_THEME_CSS = `
 }
 
 .nm-input, .nm-select {
+  height: 30px;
   border-radius: 8px;
   background: var(--nm-inset);
   border: 1px solid var(--nm-border);
   color: var(--nm-fg);
+  font-family: inherit;
   font-size: 12px;
-  padding: 5px 10px;
+  line-height: 1.2;
+  padding: 0 10px;
   outline: none;
   transition: border-color 0.12s ease;
 }

@@ -6,7 +6,7 @@
 //   `aria-label`, tooltip, estado ativo visível e anel de foco por teclado.
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type IconActionKind = "test" | "qualify" | "auto" | "vip" | "block" | "power";
+export type IconActionKind = "test" | "qualify" | "auto" | "vip" | "block" | "power" | "pin" | "apply";
 
 export interface IconActionProps {
   kind: IconActionKind;
@@ -156,6 +156,19 @@ export function renderActionGlyphSvg(React: any, kind: IconActionKind, size: num
         base,
         h("circle", { cx: 12, cy: 12, r: 9 }),
         h("line", { x1: 5.6, y1: 5.6, x2: 18.4, y2: 18.4 })
+      );
+    case "pin":
+      return h(
+        "svg",
+        base,
+        h("line", { x1: 12, y1: 17, x2: 12, y2: 22 }),
+        h("path", { d: "M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" })
+      );
+    case "apply":
+      return h(
+        "svg",
+        base,
+        h("polyline", { points: "20 6 9 17 4 12" })
       );
     case "power":
     default:
