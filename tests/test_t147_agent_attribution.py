@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -22,6 +23,22 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import local_router as lr  # noqa: E402
 import usage_by_agent as uba  # noqa: E402
+
+
+def _wait_telemetry_lines(path: Path, expected: int, timeout_s: float = 5.0) -> list[str]:
+    """O roteador grava a telemetria depois de responder (a duração inclui o envio).
+
+    O teste espera a linha aparecer, com prazo, em vez de ler o arquivo logo após a resposta.
+    """
+    deadline = time.monotonic() + timeout_s
+    lines: list[str] = []
+    while time.monotonic() < deadline:
+        if path.exists():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            if len(lines) >= expected:
+                return lines
+        time.sleep(0.02)
+    return lines
 
 
 def _loopback_bind_allowed() -> bool:
@@ -369,7 +386,7 @@ class TestT147LocalRouterSessionAttribution(unittest.TestCase):
             up_headers = self.upstream.received[0]["headers"]
             self.assertEqual(up_headers.get("session_id"), "buzz-agent:orgfy-teo")
 
-            telemetry_lines = harness.state.telemetry_path.read_text(encoding="utf-8").splitlines()
+            telemetry_lines = _wait_telemetry_lines(harness.state.telemetry_path, 1)
             self.assertEqual(len(telemetry_lines), 1)
             ev = json.loads(telemetry_lines[0])
             self.assertEqual(ev["agent_slug"], "orgfy-teo")
