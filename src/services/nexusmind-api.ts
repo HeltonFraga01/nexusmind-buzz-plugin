@@ -1123,6 +1123,24 @@ export function createNexusMindApiClient(
       });
     },
 
+    listAvailableGroups(): Promise<ResourceState<GroupDto[]>> {
+      return requestResource<GroupDto[]>({
+        method: "GET",
+        path: "/groups/available",
+        cacheKey: "groups_available",
+        isEmpty: (d) => !Array.isArray(d) || d.length === 0,
+      });
+    },
+
+    getUserGroupRates(): Promise<ResourceState<Record<string, number>>> {
+      return requestResource<Record<string, number>>({
+        method: "GET",
+        path: "/groups/rates",
+        cacheKey: "groups_rates",
+        isEmpty: (d) => !d || typeof d !== "object" || Object.keys(d).length === 0,
+      });
+    },
+
     getApiKeysUsage(apiKeyIds: number[]): Promise<ResourceState<BatchApiKeysUsageResponseDto>> {
       const sortedIds = [...apiKeyIds].sort((a, b) => a - b);
       return requestResource<BatchApiKeysUsageResponseDto>({
