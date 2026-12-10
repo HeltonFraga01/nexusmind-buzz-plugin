@@ -25,6 +25,7 @@ import {
 } from "./components/ModelRankingTab";
 import {
   createNexusMindAgentsTabComponent,
+  countBuzzAgentsFromSnapshot,
   loadAgentUsage30dFromMcp,
   type AgentUsage30dMetric,
 } from "./components/NexusMindAgentsTab";
@@ -59,6 +60,7 @@ import {
   resolveModelRowStatus,
   resolveShortGroupLabel,
   countAgentsByModelFromSnapshot,
+  countActiveCatalogModels,
 } from "./views/ModelsTab";
 import {
   loadOverviewData,
@@ -365,6 +367,7 @@ import {
   MISSING_LOCAL_SECRET_WARNING,
   PI_RESTART_NOTICE,
   createModelCatalogService,
+  createDefaultTargetWriter,
   computeCatalogHash,
   computeCatalogDiff,
   formatCatalogDiffBanner,
@@ -531,6 +534,7 @@ export {
   OVERVIEW_TAB_CSS,
   OVERVIEW_SEMANTIC_COLORS,
   createNexusMindAgentsTabComponent,
+  countBuzzAgentsFromSnapshot,
   loadAgentUsage30dFromMcp,
   type AgentUsage30dMetric,
   createModelsTabComponent,
@@ -558,6 +562,7 @@ export {
   resolveModelRowStatus,
   resolveShortGroupLabel,
   countAgentsByModelFromSnapshot,
+  countActiveCatalogModels,
   loadOverviewData,
   readCachedOverviewSnapshot,
   writeCachedOverviewSnapshot,
@@ -708,6 +713,7 @@ export {
   MISSING_LOCAL_SECRET_WARNING,
   PI_RESTART_NOTICE,
   createModelCatalogService,
+  createDefaultTargetWriter,
   computeCatalogHash,
   computeCatalogDiff,
   formatCatalogDiffBanner,
@@ -1919,19 +1925,24 @@ export function apply(ctx: Context) {
         } catch {}
       };
     }, []);
-    const buzzAgentsCount = React.useMemo(() => {
-      try {
-        const snap = (ctx as any)?.agents?.snapshot?.() || {};
-        const keys = new Set<string>();
-        for (const list of [snap.agents, snap.running]) {
-          if (!Array.isArray(list)) continue;
-          for (const a of list) if (a?.key) keys.add(String(a.key));
-        }
-        return keys.size;
-      } catch {
-        return 0;
+    const [buzzAgentsCount, setBuzzAgentsCount] = React.useState<number>(() =>
+      countBuzzAgentsFromSnapshot(ctx)
+    );
+    React.useEffect(() => {
+      setBuzzAgentsCount(countBuzzAgentsFromSnapshot(ctx));
+      const agentsApi = (ctx as any)?.agents;
+      if (typeof agentsApi?.subscribe === "function") {
+        try {
+          const unsub = agentsApi.subscribe(() => {
+            setBuzzAgentsCount(countBuzzAgentsFromSnapshot(ctx));
+          });
+          return () => {
+            if (typeof unsub === "function") unsub();
+          };
+        } catch {}
       }
-    }, [activeSection, models.length]);
+      return undefined;
+    }, []);
 
     // Filter & Pagination States
     const [selectedGroupTab, setSelectedGroupTab] = React.useState<string>("all");
@@ -2678,7 +2689,7 @@ print("SAVE_KEY_OK", json.dumps(res))
       setLoadingSync(true);
       setStatusMessage({
         type: "info",
-        text: "Sincronizando catálogo completo por grupo (/v1/models) com Pi e Goose...",
+        text: "Sincronizando catálogo de modelos por grupo...",
       });
 
       try {
@@ -2686,6 +2697,42 @@ print("SAVE_KEY_OK", json.dumps(res))
         const catalogSync = await catalogService.sync({ force: true, reason: "manual" });
         if (catalogSync.snapshot && catalogSync.status !== "error") {
           setCatalogSnapshot(catalogSync.snapshot);
+          const flatMap = new Map<string, any>();
+          for (const g of catalogSync.snapshot.groups || []) {
+            const gid = String(g?.provider_id || "").trim();
+            if (!gid) continue;
+            for (const cm of g.models || []) {
+              const mid = String(cm?.id || "").trim();
+              if (!mid) continue;
+              const existing = flatMap.get(mid);
+              if (existing) {
+                if (!existing.groups.includes(gid)) existing.groups.push(gid);
+              } else {
+                flatMap.set(mid, {
+                  id: mid,
+                  name: cm.name || mid,
+                  primaryGroup: gid,
+                  groups: [gid],
+                });
+              }
+            }
+          }
+          const flat = Array.from(flatMap.values());
+          if (flat.length > 0) {
+            setModels(flat);
+            try {
+              localStorage.setItem("nexusmind_cached_models", JSON.stringify(flat));
+            } catch {}
+          }
+          const now = new Date().toLocaleTimeString("pt-BR", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          });
+          setLastSyncTime(now);
+          try {
+            localStorage.setItem("nexusmind_last_sync_time", now);
+          } catch {}
           if (catalogSync.banner) {
             setStatusMessage({ type: "success", text: catalogSync.banner });
           } else if (catalogSync.unchanged) {
@@ -2696,7 +2743,7 @@ print("SAVE_KEY_OK", json.dumps(res))
           } else {
             setStatusMessage({
               type: "success",
-              text: "Catálogo sincronizado com Goose e Pi.",
+              text: "Catálogo de modelos sincronizado.",
             });
           }
           setLoadingSync(false);
@@ -2835,12 +2882,12 @@ print("SYNC_SUCCESS", json.dumps(res))
         const warnText = allWarnings.length > 0 ? ` Avisos: ${allWarnings.map((w) => w.message).join("; ")}.` : "";
         setStatusMessage({
           type: allWarnings.length > 0 ? "info" : "success",
-          text: `Sincronização concluída (${syncProviders.length} provedores)! Pi: ${piTotal} modelos em packages/nexusmind/catalog.json. Goose: ${gooseTotal} modelos.${warnText}`,
+          text: `Sincronização concluída (${syncProviders.length} provedores): ${piTotal} modelos atualizados — ${PI_RESTART_NOTICE}${warnText}`,
         });
         try {
           (ctx as any)?.notifications?.notify?.({
             title: "NexusMind Gateway",
-            body: `Sincronizado: Pi ${piTotal} modelos, Goose ${gooseTotal} modelos.${warnText}`,
+            body: `Catálogo atualizado com ${piTotal} modelos (${syncProviders.length} provedores).${warnText}`,
           });
         } catch {}
       } catch (err: any) {
@@ -3223,7 +3270,7 @@ print("SYNC_SUCCESS", json.dumps(res))
             { className: "nm-container" },
             // 1. CASCA V3 DO NEXUSMIND (T160: marca + saúde + ações + 6 abas em uma linha)
             (() => {
-              const activeModelsCount = models.filter((m: any) => !disabledModels.includes(m.id)).length;
+              const activeModelsCount = countActiveCatalogModels(models, disabledModels, catalogSnapshot);
               const shellTabs = buildV3ShellTabs({
                 activeModelsCount,
                 agentsCount: buzzAgentsCount,
@@ -3299,7 +3346,8 @@ print("SYNC_SUCCESS", json.dumps(res))
               );
 
               // 2. BARRA DE STATUS DISCRETA (T204: conectado nunca pede colar chave; grupo sem chave oferece 'Criar chave para <grupo>')
-              const keylessGroups = (catalogSnapshot?.groups || []).filter((g) => !g.has_key);
+              const keylessGroups =
+                activeSection === "models" ? [] : (catalogSnapshot?.groups || []).filter((g) => !g.has_key);
               const statusBanner =
                 statusMessage || keylessGroups.length > 0
                   ? h(

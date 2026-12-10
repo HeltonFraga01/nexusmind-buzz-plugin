@@ -310,6 +310,38 @@ export const NEXUSMIND_THEME_CSS = `
   color: var(--nm-danger);
 }
 
+.nm-status-banner[data-tone="warn"] {
+  border-color: var(--nm-warn-border);
+  color: var(--nm-warn);
+}
+
+.nm-status-banner[data-tone="info"] {
+  border-color: var(--nm-info-border);
+  color: var(--nm-info);
+}
+
+.nm-status-banner-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  line-height: 1;
+  font-size: 13px;
+  flex-shrink: 0;
+  transition: background 0.12s ease;
+}
+
+.nm-status-banner-close:hover {
+  background: var(--nm-surface-hover);
+}
+
+.nm-status-banner-close:focus-visible {
+  outline: 2px solid var(--nm-primary);
+  outline-offset: 2px;
+}
+
 .nm-routing-subnav {
   display: flex;
   align-items: center;

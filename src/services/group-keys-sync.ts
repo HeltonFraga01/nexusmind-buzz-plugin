@@ -37,37 +37,48 @@ updates = json.loads(raw)
 if not isinstance(updates, dict) or not updates:
     sys.exit(0)
 
-auth_path = os.environ.get("NEXUSMIND_AUTH_JSON_PATH") or os.path.expanduser("~/.buzz/.pi/auth.json")
-os.makedirs(os.path.dirname(auth_path), exist_ok=True)
+explicit = os.environ.get("NEXUSMIND_AUTH_JSON_PATH")
+if explicit:
+    auth_paths = [explicit]
+else:
+    pi_dir = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
+    auth_paths = list(dict.fromkeys([
+        os.path.expanduser("~/.buzz/.pi/auth.json"),
+        os.path.join(pi_dir, "auth.json"),
+    ]))
 
-data = {}
-if os.path.exists(auth_path):
-    try:
-        with open(auth_path, "r", encoding="utf-8") as f:
-            parsed = json.load(f)
-            if isinstance(parsed, dict):
-                data = parsed
-    except Exception:
-        data = {}
-
-changed = False
+clean = {}
 for provider_id, secret in updates.items():
     pid = str(provider_id or "").strip()
     sec = str(secret or "").strip()
-    if not pid or not sec:
-        continue
-    cur = data.get(pid)
-    if not isinstance(cur, dict) or cur.get("key") != sec or cur.get("type") != "api_key":
-        data[pid] = {"type": "api_key", "key": sec}
-        changed = True
+    if pid and sec:
+        clean[pid] = sec
 
-if changed or not os.path.exists(auth_path):
-    tmp_path = auth_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    os.chmod(tmp_path, 0o600)
-    os.replace(tmp_path, auth_path)
-    os.chmod(auth_path, 0o600)
+for auth_path in auth_paths:
+    os.makedirs(os.path.dirname(auth_path), exist_ok=True)
+    data = {}
+    if os.path.exists(auth_path):
+        try:
+            with open(auth_path, "r", encoding="utf-8") as f:
+                parsed = json.load(f)
+                if isinstance(parsed, dict):
+                    data = parsed
+        except Exception:
+            data = {}
+    changed = False
+    for pid, sec in clean.items():
+        cur = data.get(pid)
+        if not isinstance(cur, dict) or cur.get("key") != sec or cur.get("type") != "api_key":
+            data[pid] = {"type": "api_key", "key": sec}
+            changed = True
+    if changed or not os.path.exists(auth_path):
+        tmp_path = auth_path + ".tmp"
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, auth_path)
+        os.chmod(auth_path, 0o600)
 `;
 
 /**

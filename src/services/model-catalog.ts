@@ -46,7 +46,7 @@ export const MODEL_CATALOG_STORAGE_KEY = "nm_model_catalog_snapshot_v1";
 export const CATALOG_STALE_MS = 5 * 60 * 1000; // 5 minutos
 export const CATALOG_POLL_INTERVAL_MS = 10 * 60 * 1000; // 10 minutos
 export const MISSING_LOCAL_SECRET_WARNING = "chave sem segredo neste computador";
-export const PI_RESTART_NOTICE = "o Pi vê as mudanças depois de reiniciar o Buzz";
+export const PI_RESTART_NOTICE = "as mudanças nos modelos entram em vigor depois de reiniciar o Buzz";
 
 export type CatalogPriceSource =
   | "litellm"
@@ -1002,7 +1002,7 @@ export function formatCatalogDiffBanner(diff: ModelCatalogDiff): string | null {
 
   if (segments.length === 0) return null;
 
-  const summary = segments.slice(0, 3).join(" · ") + (segments.length > 3 ? ` (+${segments.length - 3})` : "");
+  const summary = segments.join(" · ");
   return diff.affectsPi ? `${summary} — ${PI_RESTART_NOTICE}` : summary;
 }
 
@@ -1143,7 +1143,7 @@ export function buildGooseProvidersPayload(
   return out;
 }
 
-function createDefaultTargetWriter(
+export function createDefaultTargetWriter(
   ctx: ModelCatalogContext,
   opts: { piAgentDir?: string; gooseConfigDir?: string } = {}
 ): CatalogTargetWriter {
@@ -1152,7 +1152,7 @@ function createDefaultTargetWriter(
       return { piWritten: false, gooseWritten: false, piPath: null, goosePaths: [] };
     }
 
-    const piBase = opts.piAgentDir || "~/.pi/agent/extensions/nexusmind";
+    const piBase = opts.piAgentDir || "~/.pi/agent/packages/nexusmind";
     const piPath = `${piBase.replace(/\/+$/, "")}/catalog.json`;
     const gooseBase = opts.gooseConfigDir || "~/.config/goose/custom_providers";
 

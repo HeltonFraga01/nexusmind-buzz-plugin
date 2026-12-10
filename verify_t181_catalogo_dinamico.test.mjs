@@ -755,7 +755,7 @@ test("T181 GUARDA ESTATICA: re-exports, aviso de reinicio do Pi e zero segredos 
   assert.ok(indexSrc.includes("modelsByGroup"));
   assert.ok(indexSrc.includes("priceOf"));
   assert.ok(indexSrc.includes("MISSING_LOCAL_SECRET_WARNING"));
-  assert.ok(catalogSrc.includes("o Pi vê as mudanças depois de reiniciar o Buzz"));
+  assert.ok(catalogSrc.includes("as mudanças nos modelos entram em vigor depois de reiniciar o Buzz"));
   assert.ok(catalogSrc.includes("chave sem segredo neste computador"));
   assert.ok(!catalogSrc.includes("console.log("));
 });

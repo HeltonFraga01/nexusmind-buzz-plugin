@@ -648,6 +648,34 @@ function comparePreparedRows(a: PreparedModelRow, b: PreparedModelRow, sortBy: M
   }
 }
 
+export function countActiveCatalogModels(
+  models: readonly ModelCatalogItem[],
+  disabledModels: readonly string[],
+  catalogSnapshot?: ModelCatalogSnapshot | null
+): number {
+  const disabledSet = new Set(disabledModels || []);
+  const catGroups = catalogSnapshot ? groupsWithModels(catalogSnapshot) : [];
+  const uniqueIds = new Set<string>();
+  if (catGroups.length > 0 && catalogSnapshot) {
+    for (const g of catGroups) {
+      for (const cm of modelsByGroup(g.provider_id, catalogSnapshot)) {
+        const mid = String(cm?.id || "").trim();
+        if (mid) uniqueIds.add(mid);
+      }
+    }
+  } else {
+    for (const item of models || []) {
+      const mid = String(item?.id || "").trim();
+      if (mid) uniqueIds.add(mid);
+    }
+  }
+  let active = 0;
+  for (const mid of uniqueIds) {
+    if (!disabledSet.has(mid)) active += 1;
+  }
+  return active;
+}
+
 export function prepareModelsList(input: PrepareModelsListInput): PreparedModelsResult {
   const disabledSet = new Set(input.disabledModels || []);
   const spendMap = input.spendByModel || {};
@@ -2487,7 +2515,7 @@ export function createModelsTabComponent(ctx: any) {
           h("span", { className: "nm-models-head-actions" }, "Ações")
         ),
 
-        props.loadingCatalog && props.models.length === 0
+        props.loadingCatalog && prepared.totalCatalogCount === 0
           ? [0, 1, 2, 3, 4].map((idx) =>
               h(
                 "div",
@@ -2507,7 +2535,7 @@ export function createModelsTabComponent(ctx: any) {
               h(
                 "span",
                 { className: "nm-models-empty-title" },
-                props.models.length === 0
+                prepared.totalCatalogCount === 0
                   ? "Nenhum modelo carregado ainda."
                   : "Nenhum modelo com esses filtros"
               ),
@@ -2537,7 +2565,7 @@ export function createModelsTabComponent(ctx: any) {
                     },
                     "Mostrar desativados"
                   ),
-                props.models.length === 0 &&
+                prepared.totalCatalogCount === 0 &&
                   props.onPullModels &&
                   h(
                     "button",

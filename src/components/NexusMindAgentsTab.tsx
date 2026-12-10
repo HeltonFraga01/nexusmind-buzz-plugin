@@ -758,6 +758,10 @@ function readBuzzAgents(ctx: any): BuzzAgentRow[] {
   }
 }
 
+export function countBuzzAgentsFromSnapshot(ctx: any): number {
+  return readBuzzAgents(ctx).length;
+}
+
 // TODO(T171): substituir esta barra local por `src/ui/FilterBar.tsx` quando T171 entrar na main.
 interface LocalFilterChip {
   id: string;
