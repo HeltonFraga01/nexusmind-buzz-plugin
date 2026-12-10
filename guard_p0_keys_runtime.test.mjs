@@ -44,12 +44,53 @@ test("resolveGroupKey le auth.json via ctx.host.readFile com fallback agent/auth
 });
 
 // Anti-mina (P4): sync NUNCA grava chave vazia — preserva valor existente no auth.json/keychain.
-test("anti-mina: sync nunca grava chave vazia (preserva valor existente) no src e no build", () => {
-  for (const f of ["src/index.tsx", "plugin.js"]) {
-    const text = fs.readFileSync(path.join(root, f), "utf8");
-    assert.ok(
-      text.includes("preserva o valor existente"),
-      `regra anti-mina (nunca gravar chave vazia) ausente em ${f}`
+test("anti-mina: sync nunca grava chave vazia (preserva valor existente) no src e no build", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const os = await import("node:os");
+
+  assert.equal(typeof nmMod.PERSIST_GROUP_SECRETS_PY, "string", "plugin.js deve exportar PERSIST_GROUP_SECRETS_PY");
+  const syncSrc = fs.readFileSync(path.join(root, "src/services/group-keys-sync.ts"), "utf8");
+  assert.ok(
+    syncSrc.includes("if pid and sec:") && syncSrc.includes("canonical_nm"),
+    "regra anti-mina (nunca gravar chave vazia) ausente em src/services/group-keys-sync.ts"
+  );
+  const built = fs.readFileSync(path.join(root, "plugin.js"), "utf8");
+  assert.ok(
+    built.includes("if pid and sec:") && built.includes("canonical_nm"),
+    "regra anti-mina (nunca gravar chave vazia) ausente em plugin.js"
+  );
+
+  // Teste comportamental com auth.json temporario (sem tocar ~/.buzz real)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nm-anti-mina-"));
+  const authPath = path.join(tmpDir, "auth.json");
+  try {
+    fs.writeFileSync(
+      authPath,
+      JSON.stringify({ nexusmind_openai: { type: "api_key", key: "existing-secret-preserve-123" } }),
+      { mode: 0o600 }
     );
+    execFileSync(
+      "/usr/local/bin/python3",
+      ["-c", nmMod.PERSIST_GROUP_SECRETS_PY, JSON.stringify({
+        nexusmind_openai: "",
+        nexusmind_gemini: "   ",
+        nexusmind_grok: "new-valid-secret-456",
+      })],
+      {
+        env: { ...process.env, HOME: tmpDir, NEXUSMIND_AUTH_JSON_PATH: authPath },
+        encoding: "utf8",
+      }
+    );
+    const after = JSON.parse(fs.readFileSync(authPath, "utf8"));
+    assert.equal(
+      after.nexusmind_openai?.key,
+      "existing-secret-preserve-123",
+      "chave existente deve ser preservada quando update vier vazio"
+    );
+    assert.equal(after.nexusmind_gemini, undefined, "chave vazia/espacos nunca deve ser gravada");
+    assert.equal(after.nexusmind_grok?.key, "new-valid-secret-456", "chave valida deve ser gravada");
+    assert.equal(fs.statSync(authPath).mode & 0o777, 0o600, "auth.json deve manter permissao 0600");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

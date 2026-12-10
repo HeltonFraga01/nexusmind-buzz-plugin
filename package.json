@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc && vite build",
     "check": "tsc --noEmit",
-    "test": "node --test verify_nexusmind_router.test.mjs 'verify_t*.test.mjs' 'tests/pi-package/*.test.mjs'"
+    "test": "node --test verify_gateway.test.mjs guard_p0_keys_runtime.test.mjs verify_nexusmind_router.test.mjs 'verify_t*.test.mjs' 'tests/pi-package/*.test.mjs'"
   },
   "devDependencies": {
     "@buzz/author": "file:vendor/buzz-author-0.0.0-preview.1-89e2d15.tgz",

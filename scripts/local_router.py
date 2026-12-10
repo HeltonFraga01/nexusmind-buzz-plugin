@@ -349,7 +349,7 @@ def _auth_read_candidates(buzz_dir: Path, pi_dir: Path | None = None) -> list[Pa
         env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
         if env_pi:
             candidates.append(Path(env_pi).expanduser() / "auth.json")
-        elif buzz_dir.resolve() == _resolve_buzz_dir().resolve():
+        elif buzz_dir.resolve() == (_resolve_real_home() / ".buzz").resolve():
             candidates.append(_resolve_real_home() / ".pi" / "agent" / "auth.json")
     candidates.append(buzz_dir / ".pi" / "auth.json")
     candidates.append(buzz_dir / ".pi" / "agent" / "auth.json")
@@ -387,9 +387,9 @@ def _read_union_auth_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[st
     """T214: união de todos os auth.json na precedência de `_auth_read_candidates` (a primeira chave não vazia vence)."""
     keys: dict[str, str] = {}
     for ap in _auth_read_candidates(buzz_dir, pi_dir=pi_dir):
-        if not ap.exists():
-            continue
         try:
+            if not ap.exists():
+                continue
             parsed = json.loads(ap.read_text(encoding="utf-8"))
         except Exception:
             continue
@@ -2523,7 +2523,7 @@ def register_router_provider(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
     if env_pi:
         auth_targets.append(Path(env_pi).expanduser() / "auth.json")
-    elif bdir.resolve() == _resolve_buzz_dir().resolve():
+    elif bdir.resolve() == (real_home / ".buzz").resolve():
         auth_targets.append(real_home / ".pi" / "agent" / "auth.json")
     auth_targets.extend([bdir / ".pi" / "auth.json", bdir / ".pi" / "agent" / "auth.json"])
 

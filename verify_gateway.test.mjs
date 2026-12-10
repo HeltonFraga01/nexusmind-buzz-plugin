@@ -540,7 +540,12 @@ assert.equal(byId.get("qwen3-coder-32b")?.inLadder, false, "Modelo bloqueado fic
 assert.equal(byId.get("qwen3-coder-32b")?.ladderExclusionReason, "bloqueado");
 
 const rankingTabSrc = fs.readFileSync(path.resolve(process.cwd(), "src/components/ModelRankingTab.tsx"), "utf8");
-assert.ok(rankingTabSrc.includes("Na escada"), "ModelRankingTab.tsx deve exibir a coluna 'Na escada'");
+assert.ok(
+  rankingTabSrc.includes("row.inLadder") &&
+    rankingTabSrc.includes("Ativo na escada") &&
+    rankingTabSrc.includes("row.ladderExclusionReason"),
+  "ModelRankingTab.tsx deve exibir o estado na escada (row.inLadder / 'Ativo na escada' / ladderExclusionReason)"
+);
 
 console.log("[NEXUSMIND GATEWAY v3.0 OK]", JSON.stringify({
   tools: Array.from(tools.keys()),
