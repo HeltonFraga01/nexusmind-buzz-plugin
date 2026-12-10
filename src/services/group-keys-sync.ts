@@ -1,12 +1,16 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// NEXUSMIND AUTOMATIC GROUP KEYS SYNC (T204 + T216b)
-// - Sincroniza as chaves de todos os grupos da conta via MCP:
+// NEXUSMIND AUTOMATIC GROUP KEYS SYNC (T204 + T216b + T216c)
+// - Sincroniza as chaves dos grupos da conta via MCP:
 //   1. `user_list_api_keys` -> seleciona chave ativa por `group_id`
-//   2. `user_reveal_api_key` -> recupera o segredo da chave ativa (T216a)
-//   3. Grupo sem chave ativa (ou com todas revogadas/inativas, ou grupo novo) ->
-//      `user_create_api_key` com `{ name: "Buzz <grupo>", group_id }`
-//   4. Servidor antigo sem `user_reveal_api_key` -> fallback para
-//      `user_create_api_key` apenas para grupos sem chave local usável + aviso na UI
+//   2. `user_reveal_api_key` -> recupera o segredo de TODA chave ativa já existente
+//      (inclusive em grupos inativos na UI, sem criar nada neles)
+//   3. Auto-criação (`user_create_api_key` com `{ name: "Buzz <grupo>", group_id }`) ->
+//      ocorre APENAS para grupos ativos na UI (`activeGroups`); grupos inativos sem chave
+//      nunca têm chave criada automaticamente (ficam com botão explícito "Criar chave")
+//   4. Guarda contra duplicação: se já existe chave ativa `"Buzz <grupo>"` para o
+//      `group_id`, revela-a em vez de criar outra
+//   5. Servidor antigo sem `user_reveal_api_key` -> fallback para `user_create_api_key`
+//      apenas para grupos ATIVOS sem chave local usável + aviso na UI
 // - Persiste no cofre local (~/.buzz/.pi/auth.json e $PI_CODING_AGENT_DIR/auth.json)
 //   com permissão 0600 e escrita atômica (tmp + chmod 0600 + os.replace + chmod 0600)
 // - Nunca grava segredos em localStorage, nunca imprime segredos em logs ou UI
@@ -16,13 +20,25 @@ import type { ApiKeyDto, CreateApiKeyRequestDto, ResourceState } from "./nexusmi
 import { isMcpToolNotFoundError } from "./nexusmind-mcp";
 
 export const REVEAL_UNSUPPORTED_UI_WARNING =
-  "O servidor NexusMind ainda não suporta leitura automática de chaves existentes (user_reveal_api_key); novas chaves foram criadas apenas para grupos sem chave local.";
+  "O servidor NexusMind ainda não suporta leitura automática de chaves existentes (user_reveal_api_key); novas chaves foram criadas apenas para grupos ativos sem chave local.";
 
 export interface GroupKeyTarget {
   id: number;
   provider_id: string;
   name: string;
 }
+
+export interface ActiveGroupDescriptor {
+  id?: number | string | null;
+  groupId?: number | null;
+  provider_id?: string | null;
+  enabled?: boolean;
+}
+
+export type ActiveGroupsFilter =
+  | ReadonlySet<number | string>
+  | readonly (number | string | ActiveGroupDescriptor)[]
+  | Record<string, ActiveGroupDescriptor | boolean>;
 
 export interface PersistSecretsResult {
   written: number;
@@ -35,6 +51,7 @@ export interface CreateGroupKeyResult {
   keyName?: string;
   providerId: string;
   groupId: number;
+  reusedExisting?: boolean;
   error?: string;
 }
 
@@ -171,6 +188,80 @@ export function isKeyRevokedOrInactiveError(
 }
 
 /**
+ * Constrói predicado de grupos ativos na UI autorizados para criação automática de chaves.
+ * Padrão seguro (T216c): se `activeGroups` for omitido ou vazio, nenhum grupo recebe criação automática.
+ */
+function buildActiveGroupMatcher(
+  activeGroups?: ActiveGroupsFilter | null
+): (group: GroupKeyTarget) => boolean {
+  if (!activeGroups) {
+    return () => false;
+  }
+
+  const activeNumericIds = new Set<number>();
+  const activeStringIds = new Set<string>();
+
+  const registerDescriptor = (desc: ActiveGroupDescriptor, fallbackKey?: string) => {
+    if (!desc || typeof desc !== "object") return;
+    if (desc.enabled === false) return;
+    if (fallbackKey && fallbackKey.trim()) {
+      activeStringIds.add(fallbackKey.trim().toLowerCase());
+    }
+    if (typeof desc.id === "number" && Number.isFinite(desc.id)) {
+      activeNumericIds.add(desc.id);
+    } else if (typeof desc.id === "string" && desc.id.trim()) {
+      activeStringIds.add(desc.id.trim().toLowerCase());
+    }
+    if (typeof desc.groupId === "number" && Number.isFinite(desc.groupId)) {
+      activeNumericIds.add(desc.groupId);
+    }
+    if (typeof desc.provider_id === "string" && desc.provider_id.trim()) {
+      activeStringIds.add(desc.provider_id.trim().toLowerCase());
+    }
+  };
+
+  if (activeGroups instanceof Set) {
+    for (const entry of activeGroups) {
+      if (typeof entry === "number" && Number.isFinite(entry)) {
+        activeNumericIds.add(entry);
+      } else if (typeof entry === "string" && entry.trim()) {
+        activeStringIds.add(entry.trim().toLowerCase());
+      }
+    }
+  } else if (Array.isArray(activeGroups)) {
+    for (const entry of activeGroups) {
+      if (typeof entry === "number" && Number.isFinite(entry)) {
+        activeNumericIds.add(entry);
+      } else if (typeof entry === "string" && entry.trim()) {
+        activeStringIds.add(entry.trim().toLowerCase());
+      } else if (entry && typeof entry === "object") {
+        registerDescriptor(entry);
+      }
+    }
+  } else if (typeof activeGroups === "object") {
+    for (const [key, val] of Object.entries(activeGroups)) {
+      if (val === true) {
+        if (key.trim()) activeStringIds.add(key.trim().toLowerCase());
+      } else if (val && typeof val === "object") {
+        registerDescriptor(val, key);
+      }
+    }
+  }
+
+  if (activeNumericIds.size === 0 && activeStringIds.size === 0) {
+    return () => false;
+  }
+
+  return (group: GroupKeyTarget) => {
+    if (typeof group.id === "number" && activeNumericIds.has(group.id)) {
+      return true;
+    }
+    const pid = String(group.provider_id || "").trim().toLowerCase();
+    return Boolean(pid && activeStringIds.has(pid));
+  };
+}
+
+/**
  * Mapeia chaves ativas da conta (/keys) para `provider_id -> segredo`.
  * Ignora chaves inativas/revogadas, sem group_id ou sem segredo preenchido.
  */
@@ -269,23 +360,28 @@ function buildDefaultBuzzKeyName(group: GroupKeyTarget): string {
 }
 
 /**
- * Sincroniza as chaves de todos os grupos da conta via MCP:
+ * Sincroniza as chaves dos grupos da conta via MCP:
  *  - `user_list_api_keys` -> identifica chaves ativas por `group_id`
- *  - `user_reveal_api_key` -> obtém o segredo de cada chave ativa (T216a)
- *  - Grupo sem chave ativa (ou com todas revogadas/inativas) -> `user_create_api_key` com `{ name: "Buzz <grupo>", group_id }`
- *  - Servidor antigo sem `user_reveal_api_key` -> fallback para `user_create_api_key` APENAS para grupos sem chave local usável + aviso claro na UI
+ *  - `user_reveal_api_key` -> obtém o segredo de TODA chave ativa já existente (inclusive em grupos inativos)
+ *  - Grupo ATIVO na UI (`activeGroups`) sem chave ativa (ou com todas revogadas/inativas) ->
+ *    `user_create_api_key` com `{ name: "Buzz <grupo>", group_id }`
+ *  - Grupo INATIVO sem chave ativa -> NUNCA cria automaticamente (fica em `skippedProviders`)
+ *  - Guarda contra duplicação: se já existir chave ativa `"Buzz <grupo>"` para o `group_id`, revela-a em vez de criar outra
+ *  - Servidor antigo sem `user_reveal_api_key` -> fallback para `user_create_api_key` APENAS para grupos ativos sem chave local usável + aviso claro na UI
  *  - Persiste tudo via escritor atômico único (0600, ambos os `auth.json`)
  *  - Nunca grava em localStorage nem expõe segredos em logs/erros/avisos
  */
 export async function syncAccountGroupKeysViaMcp(params: {
   mcpClient: McpGroupKeyClient;
   groups: readonly GroupKeyTarget[];
+  /** T216c: grupos ativos na UI autorizados para criação automática. Omitido/vazio => 0 criações automáticas. */
+  activeGroups?: ActiveGroupsFilter | null;
   existingLocalKeys?: Record<string, string> | null;
   saveLocalKeys?: (secretsByProvider: Record<string, string>) => Promise<unknown>;
   ctx?: { host?: { spawn?: (...args: any[]) => Promise<any> } } | null;
   knownAccountKeys?: readonly Partial<ApiKeyDto>[] | null;
 }): Promise<SyncGroupKeysViaMcpResult> {
-  const { mcpClient, groups, existingLocalKeys, saveLocalKeys, ctx, knownAccountKeys } = params;
+  const { mcpClient, groups, activeGroups, existingLocalKeys, saveLocalKeys, ctx, knownAccountKeys } = params;
   const revealedProviders: string[] = [];
   const createdProviders: string[] = [];
   const skippedProviders: string[] = [];
@@ -302,6 +398,8 @@ export async function syncAccountGroupKeysViaMcp(params: {
       errors,
     };
   }
+
+  const isGroupActiveForAutoCreate = buildActiveGroupMatcher(activeGroups);
 
   let accountKeys: Partial<ApiKeyDto>[] = [];
   if (Array.isArray(knownAccountKeys)) {
@@ -343,44 +441,64 @@ export async function syncAccountGroupKeysViaMcp(params: {
     activeKeysByGroupId.set(gid, list);
   }
 
-  // Prioriza chaves criadas pelo Buzz ("Buzz ...") e depois ordem determinística por id
-  for (const [gid, list] of activeKeysByGroupId.entries()) {
-    list.sort((a, b) => {
-      const aBuzz = String(a?.name || "").trim().toLowerCase().startsWith("buzz ") ? 0 : 1;
-      const bBuzz = String(b?.name || "").trim().toLowerCase().startsWith("buzz ") ? 0 : 1;
-      if (aBuzz !== bBuzz) return aBuzz - bBuzz;
-      return Number(a?.id ?? 0) - Number(b?.id ?? 0);
-    });
-    activeKeysByGroupId.set(gid, list);
-  }
-
   const localMap = existingLocalKeys || {};
   const discoveredSecrets: Record<string, string> = {};
   let revealUnsupported = typeof mcpClient.revealApiKey !== "function";
 
+  const sortActiveKeysForGroup = (
+    keys: Partial<ApiKeyDto>[],
+    group: GroupKeyTarget
+  ): Partial<ApiKeyDto>[] => {
+    const exactBuzzName = buildDefaultBuzzKeyName(group).toLowerCase();
+    return [...keys].sort((a, b) => {
+      const aName = String(a?.name || "").trim().toLowerCase();
+      const bName = String(b?.name || "").trim().toLowerCase();
+      const aRank = aName === exactBuzzName ? 0 : aName.startsWith("buzz ") ? 1 : 2;
+      const bRank = bName === exactBuzzName ? 0 : bName.startsWith("buzz ") ? 1 : 2;
+      if (aRank !== bRank) return aRank - bRank;
+      return Number(a?.id ?? 0) - Number(b?.id ?? 0);
+    });
+  };
+
   const createKeyForGroup = async (group: GroupKeyTarget): Promise<void> => {
+    const providerId = group.provider_id.trim();
+    // Guarda contra criação duplicada dentro da mesma execução
+    if (discoveredSecrets[providerId]) {
+      return;
+    }
     if (typeof mcpClient.createApiKey !== "function") {
       errors.push({
         groupId: group.id,
-        providerId: group.provider_id,
+        providerId,
         message: "Cliente MCP não suporta user_create_api_key",
       });
       return;
     }
+    const keyName = buildDefaultBuzzKeyName(group);
     const res = await mcpClient
       .createApiKey({
-        name: buildDefaultBuzzKeyName(group),
+        name: keyName,
         group_id: group.id,
       })
       .catch(() => null);
     if (res && res.status === "live" && res.data && typeof res.data.key === "string" && res.data.key.trim()) {
-      discoveredSecrets[group.provider_id] = res.data.key.trim();
-      createdProviders.push(group.provider_id);
+      const createdSecret = res.data.key.trim();
+      discoveredSecrets[providerId] = createdSecret;
+      createdProviders.push(providerId);
+      const list = activeKeysByGroupId.get(group.id) || [];
+      list.push({
+        id: res.data.id,
+        name: res.data.name || keyName,
+        status: "active",
+        group_id: group.id,
+        key: createdSecret,
+      });
+      activeKeysByGroupId.set(group.id, list);
       return;
     }
     errors.push({
       groupId: group.id,
-      providerId: group.provider_id,
+      providerId,
       message: res?.error?.message || `Falha ao criar chave para ${group.name}`,
     });
   };
@@ -391,11 +509,16 @@ export async function syncAccountGroupKeysViaMcp(params: {
     }
     const providerId = group.provider_id.trim();
     const hasUsableLocal = Boolean(typeof localMap[providerId] === "string" && localMap[providerId].trim());
-    const activeKeys = activeKeysByGroupId.get(group.id) || [];
+    const activeKeys = sortActiveKeysForGroup(activeKeysByGroupId.get(group.id) || [], group);
+    const allowAutoCreate = isGroupActiveForAutoCreate(group);
 
     if (activeKeys.length === 0) {
-      // Grupo sem nenhuma chave ativa na conta (ou todas revogadas/inativas, ou grupo novo)
-      await createKeyForGroup(group);
+      // T216c: grupo sem chave ativa só cria automaticamente se estiver ativo na UI
+      if (allowAutoCreate) {
+        await createKeyForGroup(group);
+      } else {
+        skippedProviders.push(providerId);
+      }
       continue;
     }
 
@@ -407,6 +530,7 @@ export async function syncAccountGroupKeysViaMcp(params: {
       continue;
     }
 
+    // Revelação continua para TODO grupo com chave ativa (inclusive inativos na UI)
     if (!revealUnsupported && typeof mcpClient.revealApiKey === "function") {
       let resolvedViaReveal = false;
       let allCandidatesRevoked = true;
@@ -438,7 +562,7 @@ export async function syncAccountGroupKeysViaMcp(params: {
         }
 
         if (revealRes && isKeyRevokedOrInactiveError(revealRes.error?.http_status, revealRes.error?.message)) {
-          // Chave revogada/inativa no servidor (HTTP 410) — tenta próxima ativa ou cria nova
+          // Chave revogada/inativa no servidor (HTTP 410) — tenta próxima ativa ou avalia criação
           continue;
         }
 
@@ -458,16 +582,21 @@ export async function syncAccountGroupKeysViaMcp(params: {
       }
 
       if (allCandidatesRevoked) {
-        // Todas as chaves listadas como ativas já estavam revogadas/inativas (410) -> cria nova
-        await createKeyForGroup(group);
+        // Todas as chaves listadas como ativas já estavam revogadas/inativas (410)
+        // T216c: só cria nova automaticamente se o grupo estiver ativo na UI
+        if (allowAutoCreate) {
+          await createKeyForGroup(group);
+        } else {
+          skippedProviders.push(providerId);
+        }
         continue;
       }
     }
 
     // Fallback para servidor antigo sem `user_reveal_api_key`:
-    // cria nova chave APENAS para grupos que ainda não têm chave local usável
+    // cria nova chave APENAS para grupos ATIVOS que ainda não têm chave local usável
     if (revealUnsupported) {
-      if (hasUsableLocal) {
+      if (hasUsableLocal || !allowAutoCreate) {
         skippedProviders.push(providerId);
       } else {
         await createKeyForGroup(group);
@@ -499,9 +628,13 @@ export async function syncAccountGroupKeysViaMcp(params: {
  * Cria uma API key para um grupo sem chave via MCP (`user_create_api_key`)
  * ou cliente REST legado (`POST /keys`) e persiste imediatamente o segredo
  * retornado no cofre local 0600.
+ * Guarda contra duplicação (T216c): se já existir chave ativa com o mesmo nome
+ * `"Buzz <grupo>"` para esse `group_id`, revela-a em vez de criar outra.
  */
 export async function createAndPersistGroupKey(params: {
   mcpClient?: {
+    listApiKeys?: McpGroupKeyClient["listApiKeys"];
+    revealApiKey?: McpGroupKeyClient["revealApiKey"];
     createApiKey: (
       payload: CreateApiKeyRequestDto,
       opts?: { idempotencyKey?: string }
@@ -525,6 +658,47 @@ export async function createAndPersistGroupKey(params: {
       groupId: group.id,
       error: `Cliente indisponível para criar chave de ${group.name}`,
     };
+  }
+
+  // Guarda contra duplicação: se já existe chave ativa "Buzz <grupo>" para esse group_id, revela-a
+  if (mcpClient && typeof mcpClient.listApiKeys === "function") {
+    const listRes = await mcpClient
+      .listApiKeys({ page: 1, page_size: 100 }, { bypassCache: true })
+      .catch(() => null);
+    const items = Array.isArray(listRes?.data?.items) ? listRes!.data!.items : [];
+    const existingActive = items.find(
+      (k) =>
+        k &&
+        k.group_id === group.id &&
+        String(k.status ?? "active").trim().toLowerCase() === "active" &&
+        String(k.name || "").trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (existingActive) {
+      let existingSecret = typeof existingActive.key === "string" ? existingActive.key.trim() : "";
+      if (!existingSecret && typeof mcpClient.revealApiKey === "function" && Number(existingActive.id) > 0) {
+        const revealRes = await mcpClient.revealApiKey(Number(existingActive.id)).catch(() => null);
+        if (
+          revealRes &&
+          revealRes.status === "live" &&
+          revealRes.data &&
+          typeof revealRes.data.key === "string" &&
+          revealRes.data.key.trim()
+        ) {
+          existingSecret = revealRes.data.key.trim();
+        }
+      }
+      if (existingSecret) {
+        await saveLocalKeys({ [group.provider_id]: existingSecret });
+        return {
+          ok: true,
+          keyId: existingActive.id,
+          keyName: existingActive.name || cleanName,
+          providerId: group.provider_id,
+          groupId: group.id,
+          reusedExisting: true,
+        };
+      }
+    }
   }
 
   const res = await client.createApiKey({

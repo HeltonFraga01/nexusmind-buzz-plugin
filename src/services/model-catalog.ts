@@ -41,6 +41,7 @@ import {
   extractActiveGroupSecrets,
   persistLocalGroupSecrets,
   syncAccountGroupKeysViaMcp,
+  type ActiveGroupsFilter,
 } from "./group-keys-sync";
 
 export const MODEL_CATALOG_STORAGE_KEY = "nm_model_catalog_snapshot_v1";
@@ -268,6 +269,12 @@ export interface ModelCatalogServiceOptions {
   fetchAccountKeys?: () => Promise<Partial<ApiKeyDto>[] | null | undefined>;
   /** T216b: sincroniza chaves de todos os grupos da conta via MCP (user_list_api_keys + user_reveal_api_key / user_create_api_key) */
   syncGroupKeysViaMcp?: boolean;
+  /** T216c: grupos ativos na UI autorizados para criação automática de chaves (inativos nunca criam automaticamente) */
+  getActiveGroups?: () =>
+    | ActiveGroupsFilter
+    | null
+    | undefined
+    | Promise<ActiveGroupsFilter | null | undefined>;
   /** T204/T216b: persiste segredos descobertos com permissão 0600 (nunca localStorage) */
   saveLocalKeys?: (secretsByProvider: Record<string, string>) => Promise<unknown>;
   /** T214: verifica e repara integridade do pacote Pi e auth.json mesmo quando o hash do catálogo não mudou */
@@ -1630,16 +1637,20 @@ export function createModelCatalogService(
       if (!Array.isArray(groups) || groups.length === 0) return false;
       let anyHydrated = false;
 
-      // T216b: caminho primário via MCP (user_list_api_keys -> user_reveal_api_key / user_create_api_key)
+      // T216b/T216c: caminho primário via MCP (revela toda chave ativa; cria automaticamente só em grupos ativos)
       if (options.syncGroupKeysViaMcp && typeof (mcpClient as any)?.listApiKeys === "function") {
         const targets = groups.map((g) => ({
           id: g.id,
           provider_id: g.provider_id,
           name: g.name || g.provider_id,
         }));
+        const activeGroups = options.getActiveGroups
+          ? await Promise.resolve(options.getActiveGroups()).catch(() => undefined)
+          : undefined;
         const mcpSync = await syncAccountGroupKeysViaMcp({
           mcpClient,
           groups: targets,
+          activeGroups,
           existingLocalKeys: localKeysRecord,
           saveLocalKeys: persistDiffIfNeeded,
           ctx,

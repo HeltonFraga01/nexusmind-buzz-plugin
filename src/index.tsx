@@ -405,6 +405,8 @@ import {
   syncAccountGroupKeysViaMcp,
   createAndPersistGroupKey,
   type GroupKeyTarget,
+  type ActiveGroupDescriptor,
+  type ActiveGroupsFilter,
   type McpGroupKeyClient,
   type SyncGroupKeysViaMcpResult,
   type PersistSecretsResult,
@@ -757,6 +759,8 @@ export {
   syncAccountGroupKeysViaMcp,
   createAndPersistGroupKey,
   type GroupKeyTarget,
+  type ActiveGroupDescriptor,
+  type ActiveGroupsFilter,
   type McpGroupKeyClient,
   type SyncGroupKeysViaMcpResult,
   type PersistSecretsResult,
@@ -1604,9 +1608,9 @@ export function apply(ctx: Context) {
         createModelCatalogService(ctx, {
           getToken: () => loadPersistedAccountToken(ctx),
           getLocalKeys: () => readAllLocalGroupKeys(ctx).catch(() => ({})),
-          // T216b: sincronização automática das chaves dos grupos 100% via MCP
-          // (user_list_api_keys -> user_reveal_api_key / user_create_api_key -> auth.json 0600)
+          // T216b/T216c: sincronização das chaves via MCP (revela toda chave ativa; cria só nos grupos ativos da UI)
           syncGroupKeysViaMcp: true,
+          getActiveGroups: () => getActiveGroupsMap(),
           saveLocalKeys: async (map) => {
             await persistLocalGroupSecrets(ctx, map);
             _spawnedAuthCache = null;
