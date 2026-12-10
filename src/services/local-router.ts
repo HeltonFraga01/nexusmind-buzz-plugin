@@ -16,6 +16,16 @@ export interface RouterCircuitInfo {
   reason: string;
 }
 
+export interface RouterQuarantineInfo {
+  model: string;
+  provider: string;
+  reason: string;
+  httpStatus?: number | null;
+  strikes: number;
+  remaining_sec: number;
+  until?: string | null;
+}
+
 export interface RouterHealthResponse {
   online: boolean;
   service?: string;
@@ -31,6 +41,7 @@ export interface RouterHealthResponse {
   };
   open_circuits: Record<string, RouterCircuitInfo>;
   open_provider_circuits: Record<string, RouterCircuitInfo>;
+  quarantined_models?: Record<string, RouterQuarantineInfo>;
   vip_sticky_policy?: {
     tier: string;
     retries: number;
@@ -96,6 +107,7 @@ export interface RouterMetricsResponse {
   absorbed_errors: Record<string, number>;
   open_circuits: Record<string, RouterCircuitInfo>;
   open_provider_circuits: Record<string, RouterCircuitInfo>;
+  quarantined_models?: Record<string, RouterQuarantineInfo>;
   recent_events: RouterTelemetryEvent[];
 }
 
@@ -158,6 +170,7 @@ export async function getRouterHealth(ctx: any): Promise<RouterHealthResponse> {
         stats: data.stats,
         open_circuits: data.open_circuits || {},
         open_provider_circuits: data.open_provider_circuits || {},
+        quarantined_models: data.quarantined_models || {},
         vip_sticky_policy: data.vip_sticky_policy,
         discovery_report: data.discovery_report || null,
         manualTierGroups: Array.isArray(data.manualTierGroups) ? data.manualTierGroups : [],
@@ -168,6 +181,7 @@ export async function getRouterHealth(ctx: any): Promise<RouterHealthResponse> {
       online: false,
       open_circuits: {},
       open_provider_circuits: {},
+      quarantined_models: {},
       tierFallbackGroups: {},
       error: wrap?.error || "Roteador local offline na porta 4199",
     };
@@ -176,6 +190,7 @@ export async function getRouterHealth(ctx: any): Promise<RouterHealthResponse> {
       online: false,
       open_circuits: {},
       open_provider_circuits: {},
+      quarantined_models: {},
       tierFallbackGroups: {},
       error: err?.message || "Roteador local offline na porta 4199",
     };
@@ -201,6 +216,7 @@ export async function getRouterMetrics(ctx: any): Promise<RouterMetricsResponse>
         absorbed_errors: data.absorbed_errors || {},
         open_circuits: data.open_circuits || {},
         open_provider_circuits: data.open_provider_circuits || {},
+        quarantined_models: data.quarantined_models || {},
         recent_events: Array.isArray(data.recent_events) ? data.recent_events : [],
       };
     }
@@ -275,6 +291,83 @@ export async function getRouterMetrics(ctx: any): Promise<RouterMetricsResponse>
     open_provider_circuits: {},
     recent_events: [],
   };
+}
+
+export function formatQuarantineRemaining(remainingSec: number): string {
+  const sec = Math.max(0, Math.round(Number(remainingSec) || 0));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const remS = sec % 60;
+  if (mins < 60) return remS > 0 ? `${mins}m ${remS}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remM = mins % 60;
+  return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
+}
+
+export async function quarantineRouterModels(
+  ctx: any,
+  models: Array<string | { model: string; provider?: string; reason?: string; httpStatus?: number; ttlSec?: number }>,
+  reason = "manual_error_quarantine"
+): Promise<{
+  ok: boolean;
+  count: number;
+  message: string;
+  quarantined_models?: Record<string, RouterQuarantineInfo>;
+  offlineFallback?: boolean;
+}> {
+  if (!Array.isArray(models) || models.length === 0) {
+    return { ok: false, count: 0, message: "Nenhum modelo informado para quarentena." };
+  }
+  try {
+    const payload = JSON.stringify({ models, reason });
+    const { stdout } = await runRouterCliArgs(ctx, ["--quarantine-models", payload]);
+    const wrap = parseJsonSafe(stdout);
+    const data = wrap?.body;
+    if (wrap?.ok && wrap?.status === 200 && data?.ok) {
+      const count = Number(data.count ?? (Array.isArray(data.quarantined) ? data.quarantined.length : models.length));
+      return {
+        ok: true,
+        count,
+        quarantined_models: data.quarantined_models || {},
+        offlineFallback: Boolean(wrap.offline_fallback),
+        message: `${count} modelo(s) colocado(s) em quarentena temporária (reavaliação automática a cada 5 min).`,
+      };
+    }
+    return { ok: false, count: 0, message: wrap?.error || "Falha ao colocar modelos em quarentena." };
+  } catch (err: any) {
+    return { ok: false, count: 0, message: err?.message || "Roteador local não respondeu." };
+  }
+}
+
+export async function releaseRouterQuarantine(
+  ctx: any,
+  modelId: string
+): Promise<{
+  ok: boolean;
+  released: boolean;
+  message: string;
+  quarantined_models?: Record<string, RouterQuarantineInfo>;
+}> {
+  const mid = String(modelId || "").trim();
+  if (!mid) {
+    return { ok: false, released: false, message: "Modelo não informado." };
+  }
+  try {
+    const { stdout } = await runRouterCliArgs(ctx, ["--release-quarantine", mid]);
+    const wrap = parseJsonSafe(stdout);
+    const data = wrap?.body;
+    if (wrap?.ok && wrap?.status === 200 && data?.ok) {
+      return {
+        ok: true,
+        released: Boolean(data.released),
+        quarantined_models: data.quarantined_models || {},
+        message: `Modelo ${mid} liberado da quarentena.`,
+      };
+    }
+    return { ok: false, released: false, message: wrap?.error || `Falha ao soltar ${mid} da quarentena.` };
+  } catch (err: any) {
+    return { ok: false, released: false, message: err?.message || "Roteador local não respondeu." };
+  }
 }
 
 export async function resetRouterCircuits(ctx: any): Promise<{ ok: boolean; message: string }> {
