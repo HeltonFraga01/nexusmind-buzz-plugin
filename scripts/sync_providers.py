@@ -447,6 +447,14 @@ def _normalize_models_url(base_url: str) -> str:
     return f"{url}/v1/models"
 
 
+def _ssl_context():
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from tls_context import build_ssl_context
+    return build_ssl_context()
+
+
 def fetch_group_models_raw(base_url: str, api_key: str, timeout: int = 14) -> List[Dict[str, Any]]:
     """Consulta GET /v1/models com a chave do grupo e devolve objetos brutos sem duplicatas."""
     if not base_url or not is_usable_secret(api_key):
@@ -461,7 +469,8 @@ def fetch_group_models_raw(base_url: str, api_key: str, timeout: int = 14) -> Li
         },
         method="GET",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    ctx_ssl = _ssl_context() if url.startswith("https://") else None
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx_ssl) as resp:
         if resp.status < 200 or resp.status >= 300:
             return []
         body = json.loads(resp.read().decode("utf-8"))

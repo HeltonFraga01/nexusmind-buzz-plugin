@@ -5,6 +5,7 @@ import {
   type RouterMetricsResponse,
   type TierProbeResult,
   clearManualTierLadder,
+  formatDiscoveryTlsError,
   getRouterHealth,
   getRouterMetrics,
   installRouterLaunchAgent,
@@ -552,7 +553,36 @@ export function createLocalRouterTabComponent(ctx: Context) {
           )
         ),
 
-      // 3.5 Cobertura das 4 APIs
+      // 3.5 Cobertura das 4 APIs (e banner explícito de erro TLS, nunca silencioso)
+      (() => {
+        const tlsDiscoveryError = formatDiscoveryTlsError(health?.discovery_report);
+        if (!tlsDiscoveryError) return null;
+        return h(
+          "div",
+          {
+            className: "nm-surface",
+            "data-tls-error-banner": "true",
+            style: {
+              padding: "12px 14px",
+              borderColor: "var(--nm-danger)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "4px",
+            },
+          },
+          h(
+            "div",
+            { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-danger)" } },
+            "Erro de certificado TLS na descoberta"
+          ),
+          h(
+            "div",
+            { style: { fontSize: "11.5px", color: "var(--nm-fg)" } },
+            tlsDiscoveryError
+          )
+        );
+      })(),
+
       health?.discovery_report &&
         h(
           "div",
@@ -572,19 +602,23 @@ export function createLocalRouterTabComponent(ctx: Context) {
             "div",
             { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
             h("span", { style: { fontWeight: 600, color: "var(--nm-fg)" } }, "Cobertura 4 APIs:"),
-            ...(health.discovery_report.apis || []).map((a) =>
-              h(
+            ...(health.discovery_report.apis || []).map((a) => {
+              const isTlsErr = a.error === "tls";
+              return h(
                 "span",
                 {
                   key: a.provider,
                   className: "nm-pill nm-num",
-                  "data-tone": (a.approvedCount || 0) > 0 ? "ok" : a.online ? undefined : "err",
+                  "data-tone": isTlsErr ? "err" : (a.approvedCount || 0) > 0 ? "ok" : a.online ? undefined : "err",
+                  title: isTlsErr ? (a.errorDetail || "Falha de certificado TLS") : undefined,
                   style: { fontSize: "10.5px", display: "inline-flex", alignItems: "center", gap: "5px" },
                 },
                 renderBrandIcon(React, { platform: a.platform, groupId: a.provider, size: 12, hostUI: props.hostUI }),
-                `${a.platform}: ${a.approvedCount ?? 0} aprov. / ${a.rawCount} cat.`
-              )
-            )
+                isTlsErr
+                  ? `${a.platform}: Erro TLS`
+                  : `${a.platform}: ${a.approvedCount ?? 0} aprov. / ${a.rawCount} cat.`
+              );
+            })
           ),
           h(
             "span",
