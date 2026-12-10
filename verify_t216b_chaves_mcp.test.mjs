@@ -221,6 +221,10 @@ test("T216b (2): grupo sem chave cria via user_create_api_key { name: 'Buzz <gru
       { id: 17, provider_id: "nexusmind_openai", name: "Saldo OpenAI" },
       { id: 30, provider_id: "nexusmind_gemini", name: "Gemini-Saldo" },
     ],
+    activeGroups: {
+      nexusmind_openai: { id: "nexusmind_openai", groupId: 17, enabled: true },
+      nexusmind_gemini: { id: "nexusmind_gemini", groupId: 30, enabled: true },
+    },
     existingLocalKeys: {},
     saveLocalKeys: async (map) => {
       savedBatches.push(map);
@@ -302,6 +306,10 @@ test("T216b (3): servidor antigo sem user_reveal_api_key cria APENAS para grupos
     getToken: () => "mcp_at_t216b_old_server",
     getLocalKeys: () => ({ nexusmind_openai: "sk-local-existing-openai-999" }),
     syncGroupKeysViaMcp: true,
+    getActiveGroups: () => ({
+      nexusmind_openai: { id: "nexusmind_openai", groupId: 17, enabled: true },
+      nexusmind_grok: { id: "nexusmind_grok", groupId: 25, enabled: true },
+    }),
     saveLocalKeys: async (map) => {
       Object.assign(saved, map);
     },
@@ -387,6 +395,10 @@ test("T216b (4): ignora chaves revogadas/inativas (na lista ou HTTP 410 no revea
       { id: 16, provider_id: "nexusmind_anthropic", name: "Saldo Claude" },
       { id: 17, provider_id: "nexusmind_openai", name: "Saldo OpenAI" },
     ],
+    activeGroups: {
+      nexusmind_anthropic: { id: "nexusmind_anthropic", groupId: 16, enabled: true },
+      nexusmind_openai: { id: "nexusmind_openai", groupId: 17, enabled: true },
+    },
     existingLocalKeys: {},
     saveLocalKeys: async (map) => {
       Object.assign(saved, map);
@@ -461,6 +473,14 @@ test("T216b (5): 6º grupo dinâmico novo na conta é sincronizado automaticamen
     getToken: () => "mcp_at_t216b_6th",
     getLocalKeys: () => ({}),
     syncGroupKeysViaMcp: true,
+    getActiveGroups: () => ({
+      nexusmind_openai: { id: "nexusmind_openai", groupId: 17, enabled: true },
+      nexusmind_anthropic: { id: "nexusmind_anthropic", groupId: 16, enabled: true },
+      nexusmind_antigravity: { id: "nexusmind_antigravity", groupId: 24, enabled: true },
+      nexusmind_grok: { id: "nexusmind_grok", groupId: 25, enabled: true },
+      nexusmind_gemini: { id: "nexusmind_gemini", groupId: 30, enabled: true },
+      nexusmind_deepseek: { id: "nexusmind_deepseek", groupId: 99, enabled: true },
+    }),
     saveLocalKeys: async (map) => {
       Object.assign(saved, map);
     },
@@ -529,4 +549,273 @@ test("T216b (6): createAndPersistGroupKey via mcpClient usa user_create_api_key 
   assert.equal(restCalls.length, 0);
   assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 1);
   assert.ok(!storage.dumpAll().includes(SECRET_NEW_MANUAL));
+});
+
+test("T216c (a): grupo inativo sem chave -> 0 criações automáticas (permanece sem chave para botão explícito 'Criar chave')", async () => {
+  const storage = createMemoryStorage();
+  const saved = {};
+
+  const { ctx, calls } = createFakeMcpHost(async ({ id, toolName }) => {
+    if (toolName === "user_get_model_catalog") {
+      return rpcOk(id, {
+        generated_at: "2026-12-09T22:00:00Z",
+        hash: "hash_t216c_inactive_no_key",
+        keys: [],
+        groups: [
+          {
+            id: 70,
+            provider_id: "nexusmind_gratuito",
+            name: "Gratuito",
+            platform: "openai",
+            rate_multiplier: 1,
+            has_key: false,
+            models: [{ id: "gpt-free", price: { source: "none", input_per_mtok: null, output_per_mtok: null, cache_read_per_mtok: null, cache_write_per_mtok: null, effective_multiplier: 1 }, available: true }],
+          },
+        ],
+      });
+    }
+    if (toolName === "user_list_api_keys") {
+      return rpcOk(id, { items: [], total: 0 });
+    }
+    if (toolName === "user_create_api_key") {
+      assert.fail("NÃO pode chamar user_create_api_key para grupo inativo sem chave");
+    }
+    return rpcError(id, -32601, `Unknown tool: ${toolName}`);
+  });
+
+  const mcpClient = createNexusMindMcpClient(ctx, {
+    getToken: () => "mcp_at_t216c_a",
+    storage,
+  });
+
+  const directRes = await syncAccountGroupKeysViaMcp({
+    mcpClient,
+    groups: [{ id: 70, provider_id: "nexusmind_gratuito", name: "Gratuito" }],
+    activeGroups: {
+      nexusmind_openai: { id: "nexusmind_openai", groupId: 17, enabled: true },
+      nexusmind_gratuito: { id: "nexusmind_gratuito", groupId: 70, enabled: false },
+    },
+    existingLocalKeys: {},
+    saveLocalKeys: async (map) => {
+      Object.assign(saved, map);
+    },
+  });
+
+  assert.deepEqual(directRes.createdProviders, []);
+  assert.deepEqual(directRes.revealedProviders, []);
+  assert.deepEqual(directRes.skippedProviders, ["nexusmind_gratuito"]);
+  assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 0);
+  assert.equal(Object.keys(saved).length, 0);
+
+  // Também valida via createModelCatalogService: grupo permanece com has_key=false (exibe botão 'Criar chave' na UI)
+  const service = createModelCatalogService(ctx, {
+    getToken: () => "mcp_at_t216c_a",
+    getLocalKeys: () => ({}),
+    syncGroupKeysViaMcp: true,
+    getActiveGroups: () => ({
+      nexusmind_openai: { id: "nexusmind_openai", groupId: 17, enabled: true },
+      nexusmind_gratuito: { id: "nexusmind_gratuito", groupId: 70, enabled: false },
+    }),
+    saveLocalKeys: async (map) => {
+      Object.assign(saved, map);
+    },
+    storage,
+    targetWriter: async () => ({ piWritten: true, gooseWritten: true }),
+  });
+
+  const syncRes = await service.sync({ force: true, reason: "manual" });
+  assert.equal(syncRes.status, "updated");
+  const grp = syncRes.snapshot.groups.find((g) => g.id === 70);
+  assert.equal(grp.has_key, false);
+  assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 0);
+});
+
+test("T216c (b): grupo ativo sem chave -> 1 criação automática com nome 'Buzz <grupo>'", async () => {
+  const storage = createMemoryStorage();
+  const saved = {};
+  const SECRET_ACTIVE = "sk-t216c-active-created-101";
+
+  const { ctx, calls } = createFakeMcpHost(async ({ id, toolName, args }) => {
+    if (toolName === "user_list_api_keys") {
+      return rpcOk(id, { items: [], total: 0 });
+    }
+    if (toolName === "user_create_api_key") {
+      assert.equal(args.body?.group_id, 30);
+      assert.equal(args.body?.name, "Buzz Gemini-Saldo");
+      return rpcOk(id, {
+        id: 801,
+        name: args.body.name,
+        status: "active",
+        group_id: 30,
+        key: SECRET_ACTIVE,
+      });
+    }
+    return rpcError(id, -32601, `Unknown tool: ${toolName}`);
+  });
+
+  const mcpClient = createNexusMindMcpClient(ctx, {
+    getToken: () => "mcp_at_t216c_b",
+    storage,
+  });
+
+  const res = await syncAccountGroupKeysViaMcp({
+    mcpClient,
+    groups: [
+      { id: 30, provider_id: "nexusmind_gemini", name: "Gemini-Saldo" },
+      { id: 70, provider_id: "nexusmind_gratuito", name: "Gratuito" },
+    ],
+    activeGroups: {
+      nexusmind_gemini: { id: "nexusmind_gemini", groupId: 30, enabled: true },
+    },
+    existingLocalKeys: {},
+    saveLocalKeys: async (map) => {
+      Object.assign(saved, map);
+    },
+  });
+
+  assert.deepEqual(res.createdProviders, ["nexusmind_gemini"]);
+  assert.deepEqual(res.skippedProviders, ["nexusmind_gratuito"]);
+  assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 1);
+  assert.equal(saved.nexusmind_gemini, SECRET_ACTIVE);
+  assert.equal(saved.nexusmind_gratuito, undefined);
+  assert.ok(!storage.dumpAll().includes(SECRET_ACTIVE));
+});
+
+test("T216c (c): duas sincronizações seguidas -> continua 1 criação no total (e guarda contra duplicação revela 'Buzz <grupo>' existente)", async () => {
+  const storage = createMemoryStorage();
+  const saved = {};
+  const serverKeys = [];
+  const SECRET_ONCE = "sk-t216c-created-once-202";
+
+  const { ctx, calls } = createFakeMcpHost(async ({ id, toolName, args }) => {
+    if (toolName === "user_list_api_keys") {
+      return rpcOk(id, {
+        items: serverKeys.map(({ key: _secret, ...meta }) => meta),
+        total: serverKeys.length,
+      });
+    }
+    if (toolName === "user_reveal_api_key") {
+      const found = serverKeys.find((k) => k.id === args.id);
+      if (!found) return rpcError(id, -32000, "not found", 404);
+      return rpcOk(id, found);
+    }
+    if (toolName === "user_create_api_key") {
+      const created = {
+        id: 900 + serverKeys.length + 1,
+        name: args.body.name,
+        status: "active",
+        group_id: args.body.group_id,
+        key: SECRET_ONCE,
+      };
+      serverKeys.push(created);
+      return rpcOk(id, created);
+    }
+    return rpcError(id, -32601, `Unknown tool: ${toolName}`);
+  });
+
+  const mcpClient = createNexusMindMcpClient(ctx, {
+    getToken: () => "mcp_at_t216c_c",
+    storage,
+  });
+
+  const activeGroups = {
+    nexusmind_gemini: { id: "nexusmind_gemini", groupId: 30, enabled: true },
+  };
+  const groups = [{ id: 30, provider_id: "nexusmind_gemini", name: "Gemini-Saldo" }];
+
+  // Sync 1: cria 1 chave "Buzz Gemini-Saldo"
+  const r1 = await syncAccountGroupKeysViaMcp({
+    mcpClient,
+    groups,
+    activeGroups,
+    existingLocalKeys: {},
+    saveLocalKeys: async (map) => {
+      Object.assign(saved, map);
+    },
+  });
+  assert.deepEqual(r1.createdProviders, ["nexusmind_gemini"]);
+  assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 1);
+
+  // Sync 2 (mesmo sem segredo local): vê "Buzz Gemini-Saldo" ativa e revela em vez de criar outra
+  const r2 = await syncAccountGroupKeysViaMcp({
+    mcpClient,
+    groups,
+    activeGroups,
+    existingLocalKeys: {},
+    saveLocalKeys: async (map) => {
+      Object.assign(saved, map);
+    },
+  });
+  assert.deepEqual(r2.createdProviders, []);
+  assert.deepEqual(r2.revealedProviders, ["nexusmind_gemini"]);
+  assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 1);
+  assert.equal(calls.filter((c) => c.toolName === "user_reveal_api_key").length, 1);
+
+  // Guarda contra duplicação também no botão explícito createAndPersistGroupKey
+  const manualRes = await createAndPersistGroupKey({
+    mcpClient,
+    group: { id: 30, provider_id: "nexusmind_gemini", name: "Gemini-Saldo" },
+    saveLocalKeys: async (map) => {
+      Object.assign(saved, map);
+    },
+  });
+  assert.equal(manualRes.ok, true);
+  assert.equal(manualRes.reusedExisting, true);
+  assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 1);
+  assert.equal(saved.nexusmind_gemini, SECRET_ONCE);
+});
+
+test("T216c (d): grupo inativo com chave ativa -> revela via user_reveal_api_key com 0 criações", async () => {
+  const storage = createMemoryStorage();
+  const saved = {};
+  const SECRET_INACTIVE_EXISTING = "sk-t216c-inactive-existing-303";
+
+  const { ctx, calls } = createFakeMcpHost(async ({ id, toolName, args }) => {
+    if (toolName === "user_list_api_keys") {
+      return rpcOk(id, {
+        items: [
+          { id: 777, name: "Chave Legada Inativo", status: "active", group_id: 88, key_hint: "sk-t216…303" },
+        ],
+        total: 1,
+      });
+    }
+    if (toolName === "user_reveal_api_key" && args.id === 777) {
+      return rpcOk(id, {
+        id: 777,
+        name: "Chave Legada Inativo",
+        status: "active",
+        group_id: 88,
+        key: SECRET_INACTIVE_EXISTING,
+      });
+    }
+    if (toolName === "user_create_api_key") {
+      assert.fail("NÃO pode criar chave quando grupo inativo já tem chave ativa");
+    }
+    return rpcError(id, -32601, `Unknown tool: ${toolName}`);
+  });
+
+  const mcpClient = createNexusMindMcpClient(ctx, {
+    getToken: () => "mcp_at_t216c_d",
+    storage,
+  });
+
+  const res = await syncAccountGroupKeysViaMcp({
+    mcpClient,
+    groups: [{ id: 88, provider_id: "nexusmind_legado", name: "Grupo Legado" }],
+    activeGroups: {
+      nexusmind_openai: { id: "nexusmind_openai", groupId: 17, enabled: true },
+      nexusmind_legado: { id: "nexusmind_legado", groupId: 88, enabled: false },
+    },
+    existingLocalKeys: {},
+    saveLocalKeys: async (map) => {
+      Object.assign(saved, map);
+    },
+  });
+
+  assert.deepEqual(res.revealedProviders, ["nexusmind_legado"]);
+  assert.deepEqual(res.createdProviders, []);
+  assert.equal(calls.filter((c) => c.toolName === "user_reveal_api_key").length, 1);
+  assert.equal(calls.filter((c) => c.toolName === "user_create_api_key").length, 0);
+  assert.equal(saved.nexusmind_legado, SECRET_INACTIVE_EXISTING);
+  assert.ok(!storage.dumpAll().includes(SECRET_INACTIVE_EXISTING));
 });
