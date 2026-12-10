@@ -317,7 +317,85 @@ def _ssl_context() -> ssl.SSLContext | None:
         return ssl.create_default_context()
 
 
-def load_api_keys(buzz_dir: Path, registry_groups: list[dict[str, Any]] | None = None) -> dict[str, str]:
+def _auth_read_candidates(buzz_dir: Path, pi_dir: Path | None = None) -> list[Path]:
+    """Precedência documentada (T214):
+    1. PI_CODING_AGENT_DIR | ~/.pi/agent/auth.json
+    2. ORGFY_BUZZ_DIR | ~/.buzz/.pi/auth.json
+    3. ORGFY_BUZZ_DIR | ~/.buzz/.pi/agent/auth.json
+    """
+    candidates: list[Path] = []
+    if pi_dir is not None:
+        candidates.append(pi_dir / "auth.json")
+    else:
+        env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+        if env_pi:
+            candidates.append(Path(env_pi).expanduser() / "auth.json")
+        elif buzz_dir.resolve() == _resolve_buzz_dir().resolve():
+            candidates.append(_resolve_real_home() / ".pi" / "agent" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "agent" / "auth.json")
+    deduped: list[Path] = []
+    seen: set[Path] = set()
+    for p in candidates:
+        rp = p.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            deduped.append(p)
+    return deduped
+
+
+def _write_private_json(path: Path, data: dict[str, Any]) -> None:
+    """Escreve JSON atomicamente com permissão 0600 (stdlib-only)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
+    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _read_union_auth_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[str, str]:
+    """T214: união de todos os auth.json na precedência de `_auth_read_candidates` (a primeira chave não vazia vence)."""
+    keys: dict[str, str] = {}
+    for ap in _auth_read_candidates(buzz_dir, pi_dir=pi_dir):
+        if not ap.exists():
+            continue
+        try:
+            parsed = json.loads(ap.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        for pid, entry in parsed.items():
+            if not isinstance(pid, str) or not pid.startswith("nexusmind_") or keys.get(pid):
+                continue
+            k = entry.get("key") if isinstance(entry, dict) else None
+            if isinstance(k, str) and k.strip():
+                keys[pid] = k.strip()
+    return keys
+
+
+def load_api_keys(
+    buzz_dir: Path,
+    registry_groups: list[dict[str, Any]] | None = None,
+    pi_dir: Path | None = None,
+) -> dict[str, str]:
+    """Grupos vêm do registro (T212); chaves vêm da união com precedência documentada (T214)."""
+    loaded = _read_union_auth_keys(buzz_dir, pi_dir=pi_dir)
+    for pid, val in _group_registry.load_all_auth_keys(buzz_dir=buzz_dir).items():
+        if val and not loaded.get(pid):
+            loaded[pid] = val
+
     groups = registry_groups
     if groups is None:
         groups, _, exists = _group_registry.load_groups_registry(buzz_dir=buzz_dir)
@@ -326,14 +404,8 @@ def load_api_keys(buzz_dir: Path, registry_groups: list[dict[str, Any]] | None =
 
     if groups:
         keys: dict[str, str] = {str(g["provider_id"]): "" for g in groups if g.get("provider_id")}
-        loaded = _group_registry.load_all_auth_keys(buzz_dir=buzz_dir)
-        for pid, val in loaded.items():
-            if pid in keys or pid.startswith("nexusmind_"):
-                keys[pid] = val
-        return keys
-
-    keys = dict(CANONICAL_GROUP_KEYS)
-    loaded = _group_registry.load_all_auth_keys(buzz_dir=buzz_dir)
+    else:
+        keys = dict(CANONICAL_GROUP_KEYS)
     for pid, val in loaded.items():
         if pid in keys or pid.startswith("nexusmind_"):
             keys[pid] = val
@@ -2212,15 +2284,28 @@ def register_router_provider(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         pi_models_updated.append(str(p))
 
-    for ap in (bdir / ".pi" / "auth.json", bdir / ".pi" / "agent" / "auth.json"):
-        if not ap.parent.exists():
+    auth_targets: list[Path] = []
+    env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+    if env_pi:
+        auth_targets.append(Path(env_pi).expanduser() / "auth.json")
+    elif bdir.resolve() == _resolve_buzz_dir().resolve():
+        auth_targets.append(real_home / ".pi" / "agent" / "auth.json")
+    auth_targets.extend([bdir / ".pi" / "auth.json", bdir / ".pi" / "agent" / "auth.json"])
+
+    seen_ap: set[Path] = set()
+    for ap in auth_targets:
+        rap = ap.resolve()
+        if rap in seen_ap or not ap.parent.exists():
             continue
+        seen_ap.add(rap)
         try:
             adata = json.loads(ap.read_text(encoding="utf-8")) if ap.exists() else {}
         except Exception:
             adata = {}
+        if not isinstance(adata, dict):
+            adata = {}
         adata["nexusmind_router"] = {"type": "api_key", "key": "local-router-key"}
-        ap.write_text(json.dumps(adata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _write_private_json(ap, adata)
 
     return {"goose_provider": str(goose_path), "pi_models": ", ".join(pi_models_updated)}
 

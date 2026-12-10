@@ -25,6 +25,7 @@ Contrato v1.1 (`pi-package/README.md` + `gateway.go`):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -186,6 +187,177 @@ def resolve_pi_dir(explicit_pi_dir: Optional[str] = None) -> str:
     if env_dir:
         return os.path.expanduser(env_dir)
     return os.path.expanduser("~/.pi/agent")
+
+
+def resolve_buzz_dir(explicit_buzz_dir: Optional[str] = None) -> str:
+    """Resolve o diretório base do Buzz: ORGFY_BUZZ_DIR ou ~/.buzz."""
+    if explicit_buzz_dir:
+        return os.path.expanduser(explicit_buzz_dir)
+    env_dir = os.environ.get("ORGFY_BUZZ_DIR", "").strip()
+    if env_dir:
+        return os.path.expanduser(env_dir)
+    return os.path.expanduser("~/.buzz")
+
+
+def resolve_auth_json_paths(
+    pi_dir: Optional[str] = None,
+    buzz_dir: Optional[str] = None,
+    auth_paths: Optional[List[str]] = None,
+    *,
+    include_legacy_read: bool = False,
+) -> List[str]:
+    """Retorna caminhos de auth.json na precedência documentada:
+    1. PI_CODING_AGENT_DIR | ~/.pi/agent/auth.json
+    2. ORGFY_BUZZ_DIR | ~/.buzz/.pi/auth.json
+    3. (somente leitura legada) ORGFY_BUZZ_DIR | ~/.buzz/.pi/agent/auth.json
+    """
+    if auth_paths:
+        candidates = [os.path.expanduser(p) for p in auth_paths if p]
+    else:
+        target_pi_dir = resolve_pi_dir(pi_dir)
+        candidates = [os.path.join(target_pi_dir, "auth.json")]
+        env_buzz = os.environ.get("ORGFY_BUZZ_DIR", "").strip()
+        env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+        default_home_pi = os.path.expanduser("~/.pi/agent")
+        include_buzz = (
+            buzz_dir is not None
+            or bool(env_buzz)
+            or (pi_dir is None and not env_pi)
+            or os.path.realpath(target_pi_dir) == os.path.realpath(default_home_pi)
+        )
+        if include_buzz:
+            target_buzz_dir = resolve_buzz_dir(buzz_dir)
+            candidates.append(os.path.join(target_buzz_dir, ".pi", "auth.json"))
+            if include_legacy_read:
+                candidates.append(os.path.join(target_buzz_dir, ".pi", "agent", "auth.json"))
+
+    deduped: List[str] = []
+    seen: set = set()
+    for p in candidates:
+        norm = os.path.realpath(p)
+        if norm not in seen:
+            seen.add(norm)
+            deduped.append(p)
+    return deduped
+
+
+def read_union_auth_keys(
+    pi_dir: Optional[str] = None,
+    buzz_dir: Optional[str] = None,
+    auth_paths: Optional[List[str]] = None,
+) -> Dict[str, str]:
+    """Lê a UNIÃO de chaves `nexusmind_*` em todos os auth.json (sem break).
+    Precedência documentada: Pi > Buzz (.pi/auth.json) > Buzz legado (.pi/agent/auth.json).
+    """
+    read_paths = resolve_auth_json_paths(
+        pi_dir=pi_dir,
+        buzz_dir=buzz_dir,
+        auth_paths=auth_paths,
+        include_legacy_read=True,
+    )
+    merged: Dict[str, str] = {}
+    for ap in read_paths:
+        data = _load_json_safe(ap)
+        if not isinstance(data, dict):
+            continue
+        for pid, entry in data.items():
+            if not isinstance(pid, str) or not pid.startswith("nexusmind_"):
+                continue
+            if pid in merged:
+                continue
+            if isinstance(entry, dict):
+                raw_key = str(entry.get("key") or "").strip()
+                if is_usable_secret(raw_key) or (pid == LOCAL_ROUTER_PROVIDER_ID and raw_key):
+                    merged[pid] = raw_key
+    return merged
+
+
+def _verify_synced_auth_files(paths: List[str], expected_nexusmind: Dict[str, Dict[str, Any]]) -> None:
+    """Verifica pós-escrita que todos os auth.json têm permissão 0600 e entradas `nexusmind_*` idênticas."""
+    for p in paths:
+        if not os.path.isfile(p):
+            raise RuntimeError(f"auth.json ausente após escrita: {p}")
+        mode = os.stat(p).st_mode & 0o777
+        if mode != 0o600:
+            raise RuntimeError(f"auth.json com permissão incorreta ({oct(mode)} != 0o600): {p}")
+        loaded = _load_json_safe(p)
+        actual_nm = {
+            k: v for k, v in loaded.items() if isinstance(k, str) and k.startswith("nexusmind_")
+        }
+        if actual_nm != expected_nexusmind:
+            raise RuntimeError(f"Divergência pós-escrita nas entradas nexusmind_* em {p}")
+
+
+def write_synced_auth_files(
+    updates: Dict[str, str],
+    *,
+    pi_dir: Optional[str] = None,
+    buzz_dir: Optional[str] = None,
+    auth_paths: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Caminho único de escrita atômica (0600) para auth.json (Pi + Buzz).
+    Faz união das entradas `nexusmind_*` existentes (precedência Pi > Buzz > legado), aplica `updates`,
+    preserva entradas de terceiros por arquivo e verifica igualdade e modo 0600 após gravar.
+    """
+    write_paths = resolve_auth_json_paths(
+        pi_dir=pi_dir,
+        buzz_dir=buzz_dir,
+        auth_paths=auth_paths,
+        include_legacy_read=False,
+    )
+    read_paths = resolve_auth_json_paths(
+        pi_dir=pi_dir,
+        buzz_dir=buzz_dir,
+        auth_paths=auth_paths,
+        include_legacy_read=True,
+    )
+
+    merged_nexusmind: Dict[str, Dict[str, Any]] = {}
+    for rp in read_paths:
+        data = _load_json_safe(rp)
+        if not isinstance(data, dict):
+            continue
+        for k, v in data.items():
+            if not isinstance(k, str) or not k.startswith("nexusmind_"):
+                continue
+            if k in merged_nexusmind:
+                continue
+            if isinstance(v, dict):
+                raw_key = str(v.get("key") or "").strip()
+                if is_usable_secret(raw_key) or (k == LOCAL_ROUTER_PROVIDER_ID and raw_key):
+                    merged_nexusmind[k] = {"type": str(v.get("type") or "api_key"), "key": raw_key}
+
+    for pid, secret in (updates or {}).items():
+        pid_s = str(pid or "").strip()
+        sec_s = str(secret or "").strip()
+        if not pid_s:
+            continue
+        if is_usable_secret(sec_s) or (pid_s == LOCAL_ROUTER_PROVIDER_ID and sec_s):
+            merged_nexusmind[pid_s] = {"type": "api_key", "key": sec_s}
+
+    for wp in write_paths:
+        existing = _load_json_safe(wp)
+        third_party = {
+            k: v for k, v in existing.items() if not (isinstance(k, str) and k.startswith("nexusmind_"))
+        }
+        out_data = dict(third_party)
+        out_data.update(merged_nexusmind)
+        write_private(wp, json.dumps(out_data, indent=2, ensure_ascii=False) + "\n")
+
+    _verify_synced_auth_files(write_paths, merged_nexusmind)
+    return {
+        "paths": write_paths,
+        "verified": True,
+        "provider_ids": sorted(merged_nexusmind.keys()),
+    }
+
+
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def resolve_git_sha() -> str:
@@ -860,10 +1032,12 @@ def update_pi_settings(
 
 def install_pi_package(
     pi_dir: str,
-    catalog: Dict[str, Any],
+    catalog: Optional[Dict[str, Any]] = None,
     package_source_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Instala `pi-package/` (se existir), remove `node_modules` symlink obsoleto e grava `catalog.json` atomicamente."""
+    """Verifica e instala `pi-package/` arquivo por arquivo (versão + SHA-256),
+    remove arquivos extras obsoletos (ex.: `index.mjs` antigo) e symlink `node_modules`,
+    e grava `catalog.json` atomicamente quando fornecido ou divergente."""
     pkg_dir = os.path.join(pi_dir, "packages", "nexusmind")
     os.makedirs(pkg_dir, exist_ok=True)
 
@@ -875,13 +1049,28 @@ def install_pi_package(
         removed_stale_nm = True
 
     copied_files: List[str] = []
+    restored_files: List[str] = []
+    verified_files: List[str] = []
+    removed_stale_files: List[str] = []
+    expected_rel_files: set = set()
+
     src_dir = package_source_dir
     if src_dir is None:
         candidate = Path(__file__).resolve().parent.parent / "pi-package"
         if candidate.is_dir():
             src_dir = str(candidate)
 
+    src_pkg_version: Optional[str] = None
+    dst_pkg_version: Optional[str] = None
     if src_dir and os.path.isdir(src_dir):
+        src_pkg_json = os.path.join(src_dir, "package.json")
+        dst_pkg_json = os.path.join(pkg_dir, "package.json")
+        if os.path.isfile(src_pkg_json):
+            src_pkg_version = str(_load_json_safe(src_pkg_json).get("version") or "")
+        if os.path.isfile(dst_pkg_json):
+            dst_pkg_version = str(_load_json_safe(dst_pkg_json).get("version") or "")
+        version_mismatch = bool(src_pkg_version and src_pkg_version != dst_pkg_version)
+
         for root_dir, dirs, files in os.walk(src_dir):
             dirs[:] = [d for d in dirs if d != "node_modules"]
             rel_root = os.path.relpath(root_dir, src_dir)
@@ -892,17 +1081,73 @@ def install_pi_package(
                     continue
                 src_file = os.path.join(root_dir, fname)
                 dst_file = os.path.join(dest_root, fname)
-                shutil.copy2(src_file, dst_file)
-                copied_files.append(os.path.relpath(dst_file, pkg_dir))
+                rel_path = os.path.relpath(dst_file, pkg_dir)
+                expected_rel_files.add(rel_path)
 
-    sanitized_catalog = _sanitize_catalog_no_keys(catalog)
+                needs_copy = version_mismatch or (not os.path.isfile(dst_file))
+                if not needs_copy:
+                    try:
+                        needs_copy = _file_sha256(src_file) != _file_sha256(dst_file)
+                    except Exception:
+                        needs_copy = True
+                if needs_copy:
+                    shutil.copy2(src_file, dst_file)
+                    copied_files.append(rel_path)
+                    restored_files.append(rel_path)
+                else:
+                    verified_files.append(rel_path)
+
+        # Remove arquivos extras obsoletos no diretório do pacote (preservando catalog.json)
+        allowed_rel = expected_rel_files | {"catalog.json"}
+        for root_dir, dirs, files in os.walk(pkg_dir, topdown=False):
+            for fname in files:
+                full_p = os.path.join(root_dir, fname)
+                rel_p = os.path.relpath(full_p, pkg_dir)
+                if rel_p not in allowed_rel:
+                    try:
+                        os.unlink(full_p)
+                        removed_stale_files.append(rel_p)
+                    except Exception:
+                        pass
+            for dname in dirs:
+                full_d = os.path.join(root_dir, dname)
+                if os.path.islink(full_d):
+                    try:
+                        os.unlink(full_d)
+                        removed_stale_files.append(os.path.relpath(full_d, pkg_dir))
+                    except Exception:
+                        pass
+                elif os.path.isdir(full_d) and not os.listdir(full_d):
+                    try:
+                        os.rmdir(full_d)
+                    except Exception:
+                        pass
+
     catalog_path = os.path.join(pkg_dir, "catalog.json")
-    write_atomic(catalog_path, json.dumps(sanitized_catalog, indent=2, ensure_ascii=False) + "\n")
+    catalog_written = False
+    if catalog is not None:
+        sanitized_catalog = _sanitize_catalog_no_keys(catalog)
+        serialized = json.dumps(sanitized_catalog, indent=2, ensure_ascii=False) + "\n"
+        existing_bytes = None
+        if os.path.isfile(catalog_path):
+            try:
+                with open(catalog_path, "rb") as fh:
+                    existing_bytes = fh.read()
+            except Exception:
+                existing_bytes = None
+        if existing_bytes != serialized.encode("utf-8"):
+            write_atomic(catalog_path, serialized)
+            catalog_written = True
 
+    package_repaired = bool(restored_files or removed_stale_files or removed_stale_nm or catalog_written)
     return {
         "package_dir": pkg_dir,
         "catalog_path": catalog_path,
         "copied_files": sorted(copied_files),
+        "restored_files": sorted(restored_files),
+        "verified_files": sorted(verified_files),
+        "removed_stale_files": sorted(removed_stale_files),
+        "package_repaired": package_repaired,
         "removed_stale_node_modules_symlink": removed_stale_nm,
     }
 
@@ -912,25 +1157,28 @@ def save_group_key_to_auth(
     api_key: str,
     *,
     pi_dir: Optional[str] = None,
+    buzz_dir: Optional[str] = None,
     goose_secrets_path: Optional[str] = None,
     api_key_env: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Salva uma chave colada pelo usuário em `<pi_dir>/auth.json` (0600) sem nunca imprimir o valor."""
+    """Salva uma chave colada pelo usuário nos arquivos `auth.json` (0600, Pi + Buzz) sem nunca imprimir o valor."""
     pid = str(provider_id or "").strip()
     secret = str(api_key or "").strip()
     if not pid or not is_usable_secret(secret):
         return {"ok": False, "error": "provider_id ou chave inválida"}
 
-    target_pi_dir = resolve_pi_dir(pi_dir)
-    auth_path = os.path.join(target_pi_dir, "auth.json")
-    auth_data = _load_json_safe(auth_path)
-    auth_data[pid] = {"type": "api_key", "key": secret}
-    write_private(auth_path, json.dumps(auth_data, indent=2, ensure_ascii=False) + "\n")
+    auth_sync = write_synced_auth_files({pid: secret}, pi_dir=pi_dir, buzz_dir=buzz_dir)
 
     if goose_secrets_path and api_key_env:
         merge_goose_secrets(goose_secrets_path, {api_key_env: secret})
 
-    return {"ok": True, "provider_id": pid, "auth_path": auth_path}
+    return {
+        "ok": True,
+        "provider_id": pid,
+        "auth_path": auth_sync["paths"][0],
+        "auth_paths": auth_sync["paths"],
+        "auth_verified": auth_sync["verified"],
+    }
 
 
 def sync_providers_to_disk(
@@ -939,6 +1187,7 @@ def sync_providers_to_disk(
     goose_dir: str,
     secrets_path: str,
     pi_dir: Optional[str] = None,
+    buzz_dir: Optional[str] = None,
     pi_models_paths: Optional[List[str]] = None,
     pi_auth_paths: Optional[List[str]] = None,
     extra_auth_paths: Optional[List[str]] = None,
@@ -967,7 +1216,12 @@ def sync_providers_to_disk(
 
     os.makedirs(target_pi_dir, exist_ok=True)
     auth_path = os.path.join(target_pi_dir, "auth.json")
-    existing_auth = _load_json_safe(auth_path)
+    # T214: lê a UNIÃO das chaves entre Pi e Buzz (precedência Pi > Buzz > legado)
+    union_existing_keys = read_union_auth_keys(
+        pi_dir=target_pi_dir,
+        buzz_dir=buzz_dir,
+        auth_paths=pi_auth_paths,
+    )
 
     # T212: mescla chaves tanto de <target_pi_dir>/auth.json quanto de ~/.buzz/.pi/auth.json (e extras)
     merged_auth_paths: List[Path] = [Path(auth_path)]
@@ -990,14 +1244,14 @@ def sync_providers_to_disk(
         str(s.get("id")).strip(): s for s in providers_list if isinstance(s, dict) and s.get("id")
     }
 
-    # Resolve chaves efetivas (payload + todos os auth.json mesclados), sem nunca perder chaves já salvas
+    # Resolve chaves efetivas (payload + união de auth.json existentes), sem nunca perder chaves já salvas
     effective_keys: Dict[str, str] = {}
     for pid, spec in specs_by_id.items():
         cand = str(keys.get(pid) or spec.get("key") or "").strip()
         if not is_usable_secret(cand):
-            ex_entry = existing_auth.get(pid)
-            if isinstance(ex_entry, dict) and is_usable_secret(ex_entry.get("key")):
-                cand = str(ex_entry["key"]).strip()
+            ex_key = union_existing_keys.get(pid, "")
+            if is_usable_secret(ex_key):
+                cand = ex_key
         if not is_usable_secret(cand):
             disk_cand = str(merged_disk_keys.get(pid) or "").strip()
             if is_usable_secret(disk_cand):
@@ -1160,14 +1414,16 @@ def sync_providers_to_disk(
     # 3. Migra models.json (remove nexusmind_* com backup datado, preserva terceiros)
     migration_info = migrate_pi_models_json(target_pi_dir, now=now)
 
-    # 4. Grava auth.json (0600) preservando terceiros e chaves existentes
-    auth_data = dict(existing_auth)
-    for pid, secret in effective_keys.items():
-        if secret:
-            auth_data[pid] = {"type": "api_key", "key": secret}
+    # 4. Grava auth.json (0600) em caminho único (Pi + Buzz), espelhando união e verificando pós-escrita
+    auth_updates: Dict[str, str] = {pid: secret for pid, secret in effective_keys.items() if secret}
     if any(p.get("id") == LOCAL_ROUTER_PROVIDER_ID for p in catalog.get("providers") or []):
-        auth_data.setdefault(LOCAL_ROUTER_PROVIDER_ID, {"type": "api_key", "key": "local-router-key"})
-    write_private(auth_path, json.dumps(auth_data, indent=2, ensure_ascii=False) + "\n")
+        auth_updates.setdefault(LOCAL_ROUTER_PROVIDER_ID, union_existing_keys.get(LOCAL_ROUTER_PROVIDER_ID) or "local-router-key")
+    auth_sync_info = write_synced_auth_files(
+        auth_updates,
+        pi_dir=target_pi_dir,
+        buzz_dir=buzz_dir,
+        auth_paths=pi_auth_paths,
+    )
 
     # 5. Paridade Goose: gera custom_providers/<pid>.json com os MESMOS modelos `chat` do Pi, SEM corte de 40 modelos
     os.makedirs(goose_dir, exist_ok=True)
@@ -1327,6 +1583,8 @@ def sync_providers_to_disk(
         "settings_path": settings_path,
         "auth_path": auth_path,
         "groups_registry_path": written_registry_path,
+        "auth_paths": auth_sync_info["paths"],
+        "auth_verified": auth_sync_info["verified"],
         "providers_synced": sorted(catalog_prov_by_id.keys()),
         "providers": provider_summary,
         "tiers": tiers,
@@ -1334,20 +1592,58 @@ def sync_providers_to_disk(
         "default_model_repairs": default_model_repairs,
         "migration": migration_info,
         "copied_package_files": pkg_info["copied_files"],
+        "restored_package_files": pkg_info["restored_files"],
+        "removed_stale_package_files": pkg_info["removed_stale_files"],
+        "package_repaired": pkg_info["package_repaired"],
         "removed_stale_node_modules_symlink": pkg_info["removed_stale_node_modules_symlink"],
         "goose_files": written_goose,
         "secrets_keys": sorted(secrets_map.keys()),
     }
 
 
+def ensure_pi_package_and_auth(
+    *,
+    pi_dir: Optional[str] = None,
+    buzz_dir: Optional[str] = None,
+    catalog: Optional[Dict[str, Any]] = None,
+    package_source_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """T214: garante integridade arquivo-por-arquivo do pacote Pi + espelhamento 0600 de auth.json
+    mesmo quando o hash do catálogo não mudou."""
+    target_pi_dir = resolve_pi_dir(pi_dir)
+    os.makedirs(target_pi_dir, exist_ok=True)
+    pkg_info = install_pi_package(target_pi_dir, catalog, package_source_dir=package_source_dir)
+    settings_path, default_model_repairs = update_pi_settings(
+        target_pi_dir,
+        catalog or _load_json_safe(pkg_info["catalog_path"]),
+        {},
+    )
+    auth_sync_info = write_synced_auth_files({}, pi_dir=target_pi_dir, buzz_dir=buzz_dir)
+    return {
+        "ok": True,
+        "pi_dir": target_pi_dir,
+        "package_dir": pkg_info["package_dir"],
+        "catalog_path": pkg_info["catalog_path"],
+        "settings_path": settings_path,
+        "default_model_repairs": default_model_repairs,
+        "restored_package_files": pkg_info["restored_files"],
+        "removed_stale_package_files": pkg_info["removed_stale_files"],
+        "package_repaired": pkg_info["package_repaired"],
+        "auth_paths": auth_sync_info["paths"],
+        "auth_verified": auth_sync_info["verified"],
+    }
+
+
 def sync_from_payload(payload: Dict[str, Any], update_keychain: bool = True) -> Dict[str, Any]:
-    buzz_scratch = os.path.expanduser("~/.buzz/.scratch")
-    buzz_pi_auth = os.path.expanduser("~/.buzz/.pi/auth.json")
+    target_buzz_dir = resolve_buzz_dir(payload.get("buzzDir"))
+    buzz_scratch = os.path.join(target_buzz_dir, ".scratch")
+    buzz_pi_auth = os.path.join(target_buzz_dir, ".pi", "auth.json")
     return sync_providers_to_disk(
         payload,
         goose_dir=os.path.expanduser("~/.config/goose/custom_providers"),
         secrets_path=os.path.expanduser("~/.config/goose/secrets.yaml"),
         pi_dir=resolve_pi_dir(payload.get("piDir")),
+        buzz_dir=target_buzz_dir,
         extra_auth_paths=[buzz_pi_auth],
         groups_registry_path=os.path.join(buzz_scratch, _group_registry.REGISTRY_FILENAME),
         control_plane_path=os.path.join(buzz_scratch, "model-control-plane.json"),
@@ -1368,8 +1664,17 @@ if __name__ == "__main__":
             parsed.get("providerId", ""),
             parsed.get("apiKey", ""),
             pi_dir=parsed.get("piDir"),
+            buzz_dir=parsed.get("buzzDir"),
             goose_secrets_path=os.path.expanduser("~/.config/goose/secrets.yaml"),
             api_key_env=parsed.get("apiKeyEnv"),
+        )
+        print(json.dumps(res, ensure_ascii=False))
+        sys.exit(0 if res.get("ok") else 1)
+    if parsed.get("action") == "ensure_package_and_auth":
+        res = ensure_pi_package_and_auth(
+            pi_dir=parsed.get("piDir"),
+            buzz_dir=parsed.get("buzzDir"),
+            catalog=parsed.get("catalog") if isinstance(parsed.get("catalog"), dict) else None,
         )
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0 if res.get("ok") else 1)

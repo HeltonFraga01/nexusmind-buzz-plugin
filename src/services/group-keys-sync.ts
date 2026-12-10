@@ -30,22 +30,28 @@ export interface CreateGroupKeyResult {
 }
 
 export const PERSIST_GROUP_SECRETS_PY = `
-import json, os, sys
+import json, os, stat, sys
 
 raw = sys.argv[1] if len(sys.argv) > 1 else "{}"
 updates = json.loads(raw)
 if not isinstance(updates, dict) or not updates:
     sys.exit(0)
 
+# Precedência documentada: PI_CODING_AGENT_DIR|~/.pi/agent/auth.json > ORGFY_BUZZ_DIR|~/.buzz/.pi/auth.json > legado
 explicit = os.environ.get("NEXUSMIND_AUTH_JSON_PATH")
 if explicit:
-    auth_paths = [explicit]
+    raw_paths = [p.strip() for p in explicit.split(os.pathsep) if p.strip()]
+    auth_paths = list(dict.fromkeys(os.path.expanduser(p) for p in raw_paths))
+    read_paths = list(auth_paths)
 else:
     pi_dir = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
+    buzz_dir = os.path.expanduser(os.environ.get("ORGFY_BUZZ_DIR") or "~/.buzz")
     auth_paths = list(dict.fromkeys([
-        os.path.expanduser("~/.buzz/.pi/auth.json"),
         os.path.join(pi_dir, "auth.json"),
+        os.path.join(buzz_dir, ".pi", "auth.json"),
     ]))
+    legacy = os.path.join(buzz_dir, ".pi", "agent", "auth.json")
+    read_paths = list(auth_paths) + ([legacy] if os.path.exists(legacy) and legacy not in auth_paths else [])
 
 clean = {}
 for provider_id, secret in updates.items():
@@ -54,31 +60,56 @@ for provider_id, secret in updates.items():
     if pid and sec:
         clean[pid] = sec
 
+if not clean:
+    sys.exit(0)
+
+def _load(p):
+    if not os.path.exists(p):
+        return {}
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            parsed = json.load(f)
+            return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+# União das chaves nexusmind_* existentes (precedência definida) + updates
+canonical_nm = {}
+for rp in read_paths:
+    for k, v in _load(rp).items():
+        ks = str(k or "").strip()
+        if not ks.startswith("nexusmind_") or ks in canonical_nm:
+            continue
+        if isinstance(v, dict) and isinstance(v.get("key"), str) and v.get("key").strip():
+            canonical_nm[ks] = {"type": "api_key", "key": v["key"].strip()}
+
+for pid, sec in clean.items():
+    canonical_nm[pid] = {"type": "api_key", "key": sec}
+
 for auth_path in auth_paths:
-    os.makedirs(os.path.dirname(auth_path), exist_ok=True)
-    data = {}
-    if os.path.exists(auth_path):
-        try:
-            with open(auth_path, "r", encoding="utf-8") as f:
-                parsed = json.load(f)
-                if isinstance(parsed, dict):
-                    data = parsed
-        except Exception:
-            data = {}
-    changed = False
-    for pid, sec in clean.items():
-        cur = data.get(pid)
-        if not isinstance(cur, dict) or cur.get("key") != sec or cur.get("type") != "api_key":
-            data[pid] = {"type": "api_key", "key": sec}
-            changed = True
-    if changed or not os.path.exists(auth_path):
-        tmp_path = auth_path + ".tmp"
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, auth_path)
-        os.chmod(auth_path, 0o600)
+    parent = os.path.dirname(auth_path) or "."
+    os.makedirs(parent, exist_ok=True)
+    existing = _load(auth_path)
+    merged = {k: v for k, v in existing.items() if not str(k or "").strip().startswith("nexusmind_")}
+    for ks in sorted(canonical_nm.keys()):
+        merged[ks] = dict(canonical_nm[ks])
+    tmp_path = os.path.join(parent, f".{os.path.basename(auth_path)}.{os.getpid()}.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(merged, f, indent=2, ensure_ascii=False)
+        f.write("\\n")
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, auth_path)
+    os.chmod(auth_path, 0o600)
+
+# Verificação pós-escrita: 0600 e igualdade nas entradas nexusmind_*
+for auth_path in auth_paths:
+    if stat.S_IMODE(os.stat(auth_path).st_mode) != 0o600:
+        sys.exit(1)
+    reloaded = _load(auth_path)
+    reloaded_nm = {k: v for k, v in reloaded.items() if str(k or "").strip().startswith("nexusmind_") and isinstance(v, dict)}
+    if reloaded_nm != canonical_nm:
+        sys.exit(1)
 `;
 
 /**

@@ -146,6 +146,47 @@ def is_free_model(model_id: str) -> bool:
     return ":free" in m or "-free" in m or "/free" in m or m.endswith("free")
 
 
+def _read_union_auth_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[str, str]:
+    """Lê a UNIÃO de chaves `nexusmind_*` na precedência documentada (T214):
+    PI_CODING_AGENT_DIR|~/.pi/agent/auth.json > buzz_dir/.pi/auth.json > buzz_dir/.pi/agent/auth.json.
+    """
+    keys: dict[str, str] = {}
+    candidates: list[Path] = []
+    if pi_dir is not None:
+        candidates.append(pi_dir / "auth.json")
+    else:
+        env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+        if env_pi:
+            candidates.append(Path(env_pi).expanduser() / "auth.json")
+        elif buzz_dir.resolve() == (Path(os.environ.get("ORGFY_BUZZ_DIR", "").strip() or (Path.home() / ".buzz")).expanduser()).resolve():
+            candidates.append(Path.home() / ".pi" / "agent" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "agent" / "auth.json")
+
+    seen: set[Path] = set()
+    for ap in candidates:
+        rap = ap.resolve()
+        if rap in seen or not ap.exists():
+            continue
+        seen.add(rap)
+        try:
+            parsed = json.loads(ap.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                for pid, entry in parsed.items():
+                    if not isinstance(pid, str) or not pid.startswith("nexusmind_"):
+                        continue
+                    if pid in ("nexusmind_responses", "nexusmind_router"):
+                        continue
+                    if keys.get(pid):
+                        continue
+                    k = entry.get("key") if isinstance(entry, dict) else None
+                    if isinstance(k, str) and k.strip():
+                        keys[pid] = k.strip()
+        except Exception:
+            pass
+    return keys
+
+
 def load_group_platforms(buzz_dir: Path | None = None) -> dict[str, str]:
     platforms = dict(PLATFORM_BY_PROVIDER)
     groups, _, exists = _group_registry.load_groups_registry(buzz_dir=buzz_dir)
@@ -161,9 +202,13 @@ def load_group_platforms(buzz_dir: Path | None = None) -> dict[str, str]:
     return platforms
 
 
-def load_api_keys(buzz_dir: Path) -> dict[str, str]:
+def load_api_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[str, str]:
+    """Grupos vêm do registro (T212); chaves vêm da união com precedência documentada (T214)."""
     groups, _, exists = _group_registry.load_groups_registry(buzz_dir=buzz_dir)
-    loaded = _group_registry.load_all_auth_keys(buzz_dir=buzz_dir)
+    loaded = _read_union_auth_keys(buzz_dir, pi_dir)
+    for _pid, _val in _group_registry.load_all_auth_keys(buzz_dir=buzz_dir).items():
+        if _val and not loaded.get(_pid):
+            loaded[_pid] = _val
     if exists and groups:
         keys: dict[str, str] = {}
         for g in groups:

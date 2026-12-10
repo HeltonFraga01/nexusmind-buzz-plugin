@@ -266,6 +266,8 @@ export interface ModelCatalogServiceOptions {
   fetchAccountKeys?: () => Promise<Partial<ApiKeyDto>[] | null | undefined>;
   /** T204: persiste segredos descobertos com permissão 0600 (nunca localStorage) */
   saveLocalKeys?: (secretsByProvider: Record<string, string>) => Promise<unknown>;
+  /** T214: verifica e repara integridade do pacote Pi e auth.json mesmo quando o hash do catálogo não mudou */
+  verifyPackageIntegrity?: (snapshot: ModelCatalogSnapshot) => Promise<boolean | { repaired?: boolean }>;
   storage?: KeyValueStorage | null;
   targetWriter?: CatalogTargetWriter;
   piAgentDir?: string;
@@ -1666,12 +1668,23 @@ export function createModelCatalogService(
           currentSnapshot = refreshed;
           setActiveCatalogSnapshot(refreshed);
           writeStoredSnapshot(storage, refreshed);
+          let integrityRepaired = false;
+          if (typeof options.verifyPackageIntegrity === "function") {
+            try {
+              const checkRes = await options.verifyPackageIntegrity(refreshed);
+              integrityRepaired =
+                checkRes === true ||
+                Boolean(checkRes && typeof checkRes === "object" && checkRes.repaired);
+            } catch {
+              // falha silenciosa para não bloquear o sync
+            }
+          }
           const result: CatalogSyncResult = {
             status: "unchanged",
             reason,
             source: "mcp",
             unchanged: true,
-            filesWritten: false,
+            filesWritten: integrityRepaired,
             snapshot: refreshed,
             diff: createEmptyCatalogDiff(),
             banner: null,
@@ -1775,7 +1788,7 @@ export function createModelCatalogService(
       return result;
     }
 
-    // Hash igual → NÃO reescreve arquivos do Pi nem do Goose
+    // Hash igual → verifica integridade do pacote Pi e auth.json (T214) antes de pular escrita completa
     if (prevSnapshot && prevSnapshot.hash === nextSnapshot.hash) {
       const refreshed: ModelCatalogSnapshot = {
         ...prevSnapshot,
@@ -1784,12 +1797,23 @@ export function createModelCatalogService(
       currentSnapshot = refreshed;
       setActiveCatalogSnapshot(refreshed);
       writeStoredSnapshot(storage, refreshed);
+      let integrityRepaired = false;
+      if (typeof options.verifyPackageIntegrity === "function") {
+        try {
+          const checkRes = await options.verifyPackageIntegrity(refreshed);
+          integrityRepaired =
+            checkRes === true ||
+            Boolean(checkRes && typeof checkRes === "object" && checkRes.repaired);
+        } catch {
+          // falha silenciosa para não bloquear o sync
+        }
+      }
       const result: CatalogSyncResult = {
         status: "unchanged",
         reason,
         source: nextSnapshot.source,
         unchanged: true,
-        filesWritten: false,
+        filesWritten: integrityRepaired,
         snapshot: refreshed,
         diff: createEmptyCatalogDiff(),
         banner: null,
