@@ -312,20 +312,70 @@ def _ssl_context() -> ssl.SSLContext | None:
         return ssl.create_default_context()
 
 
-def load_api_keys(buzz_dir: Path) -> dict[str, str]:
-    keys = dict(CANONICAL_GROUP_KEYS)
-    for ap in (buzz_dir / ".pi" / "auth.json", buzz_dir / ".pi" / "agent" / "auth.json"):
-        if ap.exists():
+def _auth_read_candidates(buzz_dir: Path, pi_dir: Path | None = None) -> list[Path]:
+    """Precedência documentada (T214):
+    1. PI_CODING_AGENT_DIR | ~/.pi/agent/auth.json
+    2. ORGFY_BUZZ_DIR | ~/.buzz/.pi/auth.json
+    3. ORGFY_BUZZ_DIR | ~/.buzz/.pi/agent/auth.json
+    """
+    candidates: list[Path] = []
+    if pi_dir is not None:
+        candidates.append(pi_dir / "auth.json")
+    else:
+        env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+        if env_pi:
+            candidates.append(Path(env_pi).expanduser() / "auth.json")
+        elif buzz_dir.resolve() == _resolve_buzz_dir().resolve():
+            candidates.append(_resolve_real_home() / ".pi" / "agent" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "agent" / "auth.json")
+    deduped: list[Path] = []
+    seen: set[Path] = set()
+    for p in candidates:
+        rp = p.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            deduped.append(p)
+    return deduped
+
+
+def _write_private_json(path: Path, data: dict[str, Any]) -> None:
+    """Escreve JSON atomicamente com permissão 0600 (stdlib-only)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
+    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    finally:
+        if tmp.exists():
             try:
-                parsed = json.loads(ap.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict):
-                    for pid in CANONICAL_GROUP_KEYS:
-                        k = (parsed.get(pid) or {}).get("key") if isinstance(parsed.get(pid), dict) else None
-                        if isinstance(k, str) and k.strip():
-                            keys[pid] = k.strip()
-                break
-            except Exception:
+                tmp.unlink()
+            except OSError:
                 pass
+
+
+def load_api_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[str, str]:
+    """Lê a UNIÃO de chaves em todos os auth.json (sem break; primeira chave não vazia vence)."""
+    keys = dict(CANONICAL_GROUP_KEYS)
+    for ap in _auth_read_candidates(buzz_dir, pi_dir=pi_dir):
+        if not ap.exists():
+            continue
+        try:
+            parsed = json.loads(ap.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                for pid in CANONICAL_GROUP_KEYS:
+                    if keys.get(pid):
+                        continue
+                    k = (parsed.get(pid) or {}).get("key") if isinstance(parsed.get(pid), dict) else None
+                    if isinstance(k, str) and k.strip():
+                        keys[pid] = k.strip()
+        except Exception:
+            pass
     return keys
 
 
@@ -2080,15 +2130,28 @@ def register_router_provider(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         p.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         pi_models_updated.append(str(p))
 
-    for ap in (bdir / ".pi" / "auth.json", bdir / ".pi" / "agent" / "auth.json"):
-        if not ap.parent.exists():
+    auth_targets: list[Path] = []
+    env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+    if env_pi:
+        auth_targets.append(Path(env_pi).expanduser() / "auth.json")
+    elif bdir.resolve() == _resolve_buzz_dir().resolve():
+        auth_targets.append(real_home / ".pi" / "agent" / "auth.json")
+    auth_targets.extend([bdir / ".pi" / "auth.json", bdir / ".pi" / "agent" / "auth.json"])
+
+    seen_ap: set[Path] = set()
+    for ap in auth_targets:
+        rap = ap.resolve()
+        if rap in seen_ap or not ap.parent.exists():
             continue
+        seen_ap.add(rap)
         try:
             adata = json.loads(ap.read_text(encoding="utf-8")) if ap.exists() else {}
         except Exception:
             adata = {}
+        if not isinstance(adata, dict):
+            adata = {}
         adata["nexusmind_router"] = {"type": "api_key", "key": "local-router-key"}
-        ap.write_text(json.dumps(adata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _write_private_json(ap, adata)
 
     return {"goose_provider": str(goose_path), "pi_models": ", ".join(pi_models_updated)}
 

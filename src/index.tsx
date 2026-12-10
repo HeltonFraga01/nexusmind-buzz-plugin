@@ -1134,12 +1134,19 @@ export async function resolveGroupKey(ctx: any, grupo: string): Promise<string> 
       if (!_spawnedAuthCache || now - _spawnedAuthCache.ts > 60_000) {
         const py = [
           "import os, json",
-          "for p in [os.path.join(os.environ.get('PI_CODING_AGENT_DIR', os.path.expanduser('~/.pi/agent')), 'auth.json'), os.path.expanduser('~/.buzz/.pi/auth.json'), os.path.expanduser('~/.buzz/.pi/agent/auth.json')]:",
+          "merged = {}",
+          "pi_dir = os.path.expanduser(os.environ.get('PI_CODING_AGENT_DIR') or '~/.pi/agent')",
+          "buzz_dir = os.path.expanduser(os.environ.get('ORGFY_BUZZ_DIR') or '~/.buzz')",
+          "for p in [os.path.join(pi_dir, 'auth.json'), os.path.join(buzz_dir, '.pi', 'auth.json'), os.path.join(buzz_dir, '.pi', 'agent', 'auth.json')]:",
           "  if os.path.exists(p):",
           "    try:",
-          "      print(open(p, 'r', encoding='utf-8').read())",
-          "      break",
+          "      data = json.loads(open(p, 'r', encoding='utf-8').read())",
+          "      if isinstance(data, dict):",
+          "        for k, v in data.items():",
+          "          if k not in merged and isinstance(v, dict) and isinstance(v.get('key'), str) and v.get('key').strip():",
+          "            merged[k] = v",
           "    except Exception: pass",
+          "if merged: print(json.dumps(merged))",
         ].join("\n");
         let stdout = "";
         const proc = await ctx.host.spawn("python", {
@@ -1202,7 +1209,7 @@ export async function readAllLocalGroupKeys(ctx: any): Promise<Record<string, st
       } catch {}
     }
   }
-  if (Object.keys(out).length === 0 && typeof ctx?.host?.spawn === "function") {
+  if (typeof ctx?.host?.spawn === "function") {
     try {
       await resolveGroupKey(ctx, "nexusmind_openai");
       if (_spawnedAuthCache?.data) {
@@ -1610,6 +1617,39 @@ export function apply(ctx: Context) {
           saveLocalKeys: async (map) => {
             await persistLocalGroupSecrets(ctx, map);
             _spawnedAuthCache = null;
+          },
+          verifyPackageIntegrity: async (snapshot) => {
+            if (typeof ctx?.host?.spawn !== "function") return false;
+            try {
+              const scriptPath = "~/.buzz/plugins/nexusmind-buzz-plugin/scripts/sync_providers.py";
+              const piCatalog = buildPiCatalogJson(snapshot);
+              const payloadStr = JSON.stringify({
+                action: "ensure_package_and_auth",
+                catalog: piCatalog,
+              });
+              const py = [
+                "import os, sys, json, subprocess",
+                "sp = os.path.expanduser(sys.argv[1])",
+                "if not os.path.isfile(sp):",
+                "  print(json.dumps({'ok': False, 'repaired': False}))",
+                "  sys.exit(0)",
+                "res = subprocess.run([sys.executable, sp], input=sys.argv[2], text=True, capture_output=True)",
+                "if res.stdout.strip(): print(res.stdout.strip())",
+              ].join("\n");
+              let stdout = "";
+              const proc = await ctx.host.spawn("python", {
+                args: [py, scriptPath, payloadStr],
+                onStdout: (chunk: string) => {
+                  stdout += chunk;
+                },
+              });
+              await proc.exited;
+              const parsed = stdout.trim() ? JSON.parse(stdout.trim()) : null;
+              if (parsed?.package_repaired) _spawnedAuthCache = null;
+              return { repaired: Boolean(parsed?.package_repaired) };
+            } catch {
+              return false;
+            }
           },
         }),
       []

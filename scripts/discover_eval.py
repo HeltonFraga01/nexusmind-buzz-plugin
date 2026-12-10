@@ -147,24 +147,44 @@ def is_free_model(model_id: str) -> bool:
     return ":free" in m or "-free" in m or "/free" in m or m.endswith("free")
 
 
-def load_api_keys(buzz_dir: Path) -> dict[str, str]:
+def load_api_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[str, str]:
+    """Lê a UNIÃO de chaves `nexusmind_*` na precedência documentada (T214):
+    PI_CODING_AGENT_DIR|~/.pi/agent/auth.json > buzz_dir/.pi/auth.json > buzz_dir/.pi/agent/auth.json.
+    """
     keys = dict(CANONICAL_GROUP_KEYS)
-    for ap in (buzz_dir / ".pi" / "auth.json", buzz_dir / ".pi" / "agent" / "auth.json"):
-        if ap.exists():
-            try:
-                parsed = json.loads(ap.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict):
-                    for pid, entry in parsed.items():
-                        if not isinstance(pid, str) or not pid.startswith("nexusmind_"):
-                            continue
-                        if pid in ("nexusmind_responses", "nexusmind_router"):
-                            continue
-                        k = entry.get("key") if isinstance(entry, dict) else None
-                        if isinstance(k, str) and k.strip():
-                            keys[pid] = k.strip()
-                break
-            except Exception:
-                pass
+    candidates: list[Path] = []
+    if pi_dir is not None:
+        candidates.append(pi_dir / "auth.json")
+    else:
+        env_pi = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+        if env_pi:
+            candidates.append(Path(env_pi).expanduser() / "auth.json")
+        elif buzz_dir.resolve() == (Path(os.environ.get("ORGFY_BUZZ_DIR", "").strip() or (Path.home() / ".buzz")).expanduser()).resolve():
+            candidates.append(Path.home() / ".pi" / "agent" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "auth.json")
+    candidates.append(buzz_dir / ".pi" / "agent" / "auth.json")
+
+    seen: set[Path] = set()
+    for ap in candidates:
+        rap = ap.resolve()
+        if rap in seen or not ap.exists():
+            continue
+        seen.add(rap)
+        try:
+            parsed = json.loads(ap.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                for pid, entry in parsed.items():
+                    if not isinstance(pid, str) or not pid.startswith("nexusmind_"):
+                        continue
+                    if pid in ("nexusmind_responses", "nexusmind_router"):
+                        continue
+                    if keys.get(pid):
+                        continue
+                    k = entry.get("key") if isinstance(entry, dict) else None
+                    if isinstance(k, str) and k.strip():
+                        keys[pid] = k.strip()
+        except Exception:
+            pass
     return keys
 
 
