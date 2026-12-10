@@ -39,6 +39,78 @@ const OPT_IN_THINKING_LEVELS = ["xhigh", "max"];
 const ALLOWED_THINKING_KEYS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const ALLOWED_INPUT_MODALITIES = new Set(["text", "image"]);
 
+// T211 — Atribuição direta por agente no header session_id do gateway Sub2API
+// Paridade 1:1 com scripts/local_router.py (SESSION_ID_PREFIX / sanitize_agent_slug)
+export const SESSION_ID_PREFIX = "buzz-agent:";
+export const MAX_SESSION_ID_LENGTH = 255;
+export const MAX_AGENT_SLUG_LENGTH = 64;
+export const AGENT_SLUG_ENV_VARS = Object.freeze([
+  "BUZZ_AGENT_SLUG",
+  "BUZZ_AGENT_ID",
+  "BUZZ_AGENT",
+  "NEXUSMIND_AGENT_SLUG",
+  "NEXUSMIND_AGENT",
+  "ORGFY_AGENT",
+]);
+
+export function sanitizeAgentSlug(raw, maxLen = MAX_AGENT_SLUG_LENGTH) {
+  if (raw === null || raw === undefined) return "";
+  let s = String(raw).trim().toLowerCase();
+  if (!s) return "";
+  if (s.startsWith(SESSION_ID_PREFIX)) {
+    s = s.slice(SESSION_ID_PREFIX.length);
+  }
+  let cleaned = "";
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      cleaned += s[i];
+    }
+  }
+  s = cleaned
+    .replace(/[ /:]/g, "-")
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "");
+  if (maxLen > 0 && s.length > maxLen) {
+    s = s.slice(0, maxLen).replace(/[-._]+$/g, "");
+  }
+  return s;
+}
+
+export function resolveAgentSlugFromEnv(env = process.env) {
+  if (!env || typeof env !== "object") return "";
+  for (const name of AGENT_SLUG_ENV_VARS) {
+    const slug = sanitizeAgentSlug(env[name]);
+    if (slug) return slug;
+  }
+  return "";
+}
+
+export function buildAgentSessionId(rawSlug) {
+  const slug = sanitizeAgentSlug(rawSlug);
+  if (!slug) return "";
+  return `${SESSION_ID_PREFIX}${slug}`.slice(0, MAX_SESSION_ID_LENGTH);
+}
+
+function mergeAttributionHeaders(baseHeaders, agentSessionId) {
+  if (!agentSessionId) {
+    return baseHeaders;
+  }
+  const merged = baseHeaders ? { ...baseHeaders } : {};
+  for (const existingKey of Object.keys(merged)) {
+    if (existingKey.toLowerCase() === "session_id") {
+      const existingVal = String(merged[existingKey] ?? "").trim();
+      if (existingVal.toLowerCase().startsWith(SESSION_ID_PREFIX)) {
+        return merged;
+      }
+      delete merged[existingKey];
+    }
+  }
+  merged.session_id = agentSessionId;
+  return merged;
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -230,7 +302,7 @@ function resolveModelApi(rawApi, providerApi, providerId, modelId) {
   return api;
 }
 
-function buildModel(rawModel, providerId, providerApi, providerBaseUrl, index) {
+function buildModel(rawModel, providerId, providerApi, providerBaseUrl, index, agentSessionId) {
   if (!isPlainObject(rawModel)) {
     throw new Error(
       `Invalid NexusMind catalog provider "${providerId}": model at index ${index} must be an object`
@@ -270,7 +342,8 @@ function buildModel(rawModel, providerId, providerApi, providerBaseUrl, index) {
   const input = parseInputModalities(rawModel.input, providerId, modelId);
   const cost = parseCost(rawModel.cost, providerId, modelId);
   const thinkingLevelMap = buildThinkingLevelMap(rawModel, reasoning);
-  const headers = parseHeaders(rawModel.headers, `provider "${providerId}" (model "${modelId}")`);
+  const parsedHeaders = parseHeaders(rawModel.headers, `provider "${providerId}" (model "${modelId}")`);
+  const headers = mergeAttributionHeaders(parsedHeaders, agentSessionId);
 
   const defaultCompat = DEFAULT_COMPAT_BY_API[api] ?? {};
   const compat = isPlainObject(rawModel.compat)
@@ -320,7 +393,7 @@ function buildProviderApiMap(models, fallbackApi) {
   return map;
 }
 
-function buildProvider(rawProvider, index) {
+function buildProvider(rawProvider, index, agentSessionId) {
   if (!isPlainObject(rawProvider)) {
     throw new Error(`Invalid NexusMind catalog: provider at index ${index} must be an object`);
   }
@@ -346,7 +419,8 @@ function buildProvider(rawProvider, index) {
   }
   const baseUrl = rawProvider.baseUrl.trim();
   const envVars = parseAuthEnvVars(rawProvider.authEnvVars, providerId);
-  const headers = parseHeaders(rawProvider.headers, `provider "${providerId}"`);
+  const parsedHeaders = parseHeaders(rawProvider.headers, `provider "${providerId}"`);
+  const headers = mergeAttributionHeaders(parsedHeaders, agentSessionId);
 
   if (!Array.isArray(rawProvider.models) || rawProvider.models.length === 0) {
     throw new Error(
@@ -355,7 +429,7 @@ function buildProvider(rawProvider, index) {
   }
 
   const models = rawProvider.models
-    .map((rawModel, mIdx) => buildModel(rawModel, providerId, api, baseUrl, mIdx))
+    .map((rawModel, mIdx) => buildModel(rawModel, providerId, api, baseUrl, mIdx, agentSessionId))
     .filter((m) => m !== null);
 
   if (models.length === 0) {
@@ -410,6 +484,9 @@ export default async function setup() {
     throw new Error('Invalid NexusMind catalog: missing required array "providers"');
   }
 
-  const providers = catalog.providers.map((rawProvider, index) => buildProvider(rawProvider, index));
+  const agentSessionId = buildAgentSessionId(resolveAgentSlugFromEnv(process.env));
+  const providers = catalog.providers.map((rawProvider, index) =>
+    buildProvider(rawProvider, index, agentSessionId)
+  );
   return { providers };
 }
