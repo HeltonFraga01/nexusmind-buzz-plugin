@@ -40,6 +40,7 @@ import {
   diffNewLocalSecrets,
   extractActiveGroupSecrets,
   persistLocalGroupSecrets,
+  syncAccountGroupKeysViaMcp,
 } from "./group-keys-sync";
 
 export const MODEL_CATALOG_STORAGE_KEY = "nm_model_catalog_snapshot_v1";
@@ -234,6 +235,7 @@ export interface CatalogSyncResult {
   snapshot: ModelCatalogSnapshot | null;
   diff: ModelCatalogDiff;
   banner: string | null;
+  keySyncWarning?: string | null;
   writeResult: CatalogWriteResult | null;
   error?: string | null;
 }
@@ -264,7 +266,9 @@ export interface ModelCatalogServiceOptions {
     | Promise<Record<string, string> | LocalKeyEntry[]>;
   /** T204: busca /keys da conta logada para sincronizar segredos automaticamente */
   fetchAccountKeys?: () => Promise<Partial<ApiKeyDto>[] | null | undefined>;
-  /** T204: persiste segredos descobertos com permissão 0600 (nunca localStorage) */
+  /** T216b: sincroniza chaves de todos os grupos da conta via MCP (user_list_api_keys + user_reveal_api_key / user_create_api_key) */
+  syncGroupKeysViaMcp?: boolean;
+  /** T204/T216b: persiste segredos descobertos com permissão 0600 (nunca localStorage) */
   saveLocalKeys?: (secretsByProvider: Record<string, string>) => Promise<unknown>;
   storage?: KeyValueStorage | null;
   targetWriter?: CatalogTargetWriter;
@@ -1617,17 +1621,51 @@ export function createModelCatalogService(
       return localKeysRecord;
     };
 
+    let keySyncWarning: string | null = null;
     const hydrateAccountSecretsForGroups = async (
-      groups: readonly { id: number; provider_id: string }[]
+      groups: readonly { id: number; provider_id: string; name?: string }[]
     ): Promise<boolean> => {
-      if (!options.fetchAccountKeys || !Array.isArray(groups) || groups.length === 0) return false;
-      const accountKeys = await options.fetchAccountKeys().catch(() => null);
-      if (!Array.isArray(accountKeys) || accountKeys.length === 0) return false;
-      const incoming = extractActiveGroupSecrets(accountKeys, groups);
-      const beforeCount = Object.keys(diffNewLocalSecrets(localKeysRecord, incoming)).length;
-      if (beforeCount === 0) return false;
-      await persistDiffIfNeeded(incoming);
-      return true;
+      if (!Array.isArray(groups) || groups.length === 0) return false;
+      let anyHydrated = false;
+
+      // T216b: caminho primário via MCP (user_list_api_keys -> user_reveal_api_key / user_create_api_key)
+      if (options.syncGroupKeysViaMcp && typeof (mcpClient as any)?.listApiKeys === "function") {
+        const targets = groups.map((g) => ({
+          id: g.id,
+          provider_id: g.provider_id,
+          name: g.name || g.provider_id,
+        }));
+        const mcpSync = await syncAccountGroupKeysViaMcp({
+          mcpClient,
+          groups: targets,
+          existingLocalKeys: localKeysRecord,
+          saveLocalKeys: persistDiffIfNeeded,
+          ctx,
+        }).catch(() => null);
+        if (mcpSync) {
+          if (mcpSync.warning) {
+            keySyncWarning = mcpSync.warning;
+          }
+          if (Object.keys(mcpSync.secrets).length > 0) {
+            anyHydrated = true;
+          }
+        }
+      }
+
+      // T204: compatibilidade com fetchAccountKeys explícito (testes e fluxos legados)
+      if (options.fetchAccountKeys) {
+        const accountKeys = await options.fetchAccountKeys().catch(() => null);
+        if (Array.isArray(accountKeys) && accountKeys.length > 0) {
+          const incoming = extractActiveGroupSecrets(accountKeys, groups);
+          const beforeCount = Object.keys(diffNewLocalSecrets(localKeysRecord, incoming)).length;
+          if (beforeCount > 0) {
+            await persistDiffIfNeeded(incoming);
+            anyHydrated = true;
+          }
+        }
+      }
+
+      return anyHydrated;
     };
 
     const prevSnapshot = currentSnapshot;
@@ -1649,9 +1687,11 @@ export function createModelCatalogService(
           const updatedGroups = hydrated
             ? prevSnapshot.groups.map((g) => {
                 const hasSec = g.has_local_secret || Boolean(localKeysRecord[g.provider_id]);
-                const needsPaste = g.has_key && !hasSec;
+                const hasKey = g.has_key || hasSec;
+                const needsPaste = hasKey && !hasSec;
                 return {
                   ...g,
+                  has_key: hasKey,
                   has_local_secret: hasSec,
                   needs_key_paste: needsPaste,
                   warning: needsPaste ? MISSING_LOCAL_SECRET_WARNING : null,
@@ -1675,6 +1715,7 @@ export function createModelCatalogService(
             snapshot: refreshed,
             diff: createEmptyCatalogDiff(),
             banner: null,
+            ...(keySyncWarning ? { keySyncWarning } : {}),
             writeResult: null,
           };
           emit(result);
@@ -1686,13 +1727,30 @@ export function createModelCatalogService(
           source: "mcp",
         });
         const hydrated = await hydrateAccountSecretsForGroups(preliminary.groups);
-        nextSnapshot = hydrated
-          ? normalizeMcpCatalogPayload(raw, {
-              localKeys: localKeysRecord,
-              nowIso,
-              source: "mcp",
-            })
-          : preliminary;
+        if (hydrated) {
+          const normalizedAfterHydrate = normalizeMcpCatalogPayload(raw, {
+            localKeys: localKeysRecord,
+            nowIso,
+            source: "mcp",
+          });
+          nextSnapshot = {
+            ...normalizedAfterHydrate,
+            groups: normalizedAfterHydrate.groups.map((g) => {
+              const hasSec = g.has_local_secret || Boolean(localKeysRecord[g.provider_id]);
+              const hasKey = g.has_key || hasSec;
+              const needsPaste = hasKey && !hasSec;
+              return {
+                ...g,
+                has_key: hasKey,
+                has_local_secret: hasSec,
+                needs_key_paste: needsPaste,
+                warning: needsPaste ? MISSING_LOCAL_SECRET_WARNING : null,
+              };
+            }),
+          };
+        } else {
+          nextSnapshot = preliminary;
+        }
       } else if (
         mcpRes.status === "error" &&
         isMcpToolNotFoundError(mcpRes.error?.http_status, mcpRes.error?.message)
@@ -1793,6 +1851,7 @@ export function createModelCatalogService(
         snapshot: refreshed,
         diff: createEmptyCatalogDiff(),
         banner: null,
+        ...(keySyncWarning ? { keySyncWarning } : {}),
         writeResult: null,
       };
       emit(result);
@@ -1824,6 +1883,7 @@ export function createModelCatalogService(
       snapshot: nextSnapshot,
       diff,
       banner,
+      ...(keySyncWarning ? { keySyncWarning } : {}),
       writeResult,
       ...(writeResult?.error ? { error: writeResult.error } : {}),
     };

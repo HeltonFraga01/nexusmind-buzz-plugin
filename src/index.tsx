@@ -256,6 +256,7 @@ import {
   MCP_EMPTY_HEALTH_MESSAGE,
   normalizeMcpErrorMessage,
   isMcpUnauthorizedError,
+  isMcpToolNotFoundError,
   shouldUseMcp,
   parseMcpToolResponse,
   enumerateDateRange,
@@ -389,12 +390,17 @@ import {
   type ModelCatalogService,
 } from "./services/model-catalog";
 import {
+  REVEAL_UNSUPPORTED_UI_WARNING,
   PERSIST_GROUP_SECRETS_PY,
+  isKeyRevokedOrInactiveError,
   extractActiveGroupSecrets,
   diffNewLocalSecrets,
   persistLocalGroupSecrets,
+  syncAccountGroupKeysViaMcp,
   createAndPersistGroupKey,
   type GroupKeyTarget,
+  type McpGroupKeyClient,
+  type SyncGroupKeysViaMcpResult,
   type PersistSecretsResult,
   type CreateGroupKeyResult,
 } from "./services/group-keys-sync";
@@ -504,6 +510,7 @@ export {
   MCP_EMPTY_HEALTH_MESSAGE,
   normalizeMcpErrorMessage,
   isMcpUnauthorizedError,
+  isMcpToolNotFoundError,
   shouldUseMcp,
   parseMcpToolResponse,
   enumerateDateRange,
@@ -733,12 +740,17 @@ export {
   type CatalogModelPrice,
   type CatalogSyncResult,
   type ModelCatalogService,
+  REVEAL_UNSUPPORTED_UI_WARNING,
   PERSIST_GROUP_SECRETS_PY,
+  isKeyRevokedOrInactiveError,
   extractActiveGroupSecrets,
   diffNewLocalSecrets,
   persistLocalGroupSecrets,
+  syncAccountGroupKeysViaMcp,
   createAndPersistGroupKey,
   type GroupKeyTarget,
+  type McpGroupKeyClient,
+  type SyncGroupKeysViaMcpResult,
   type PersistSecretsResult,
   type CreateGroupKeyResult,
 };
@@ -1574,39 +1586,9 @@ export function apply(ctx: Context) {
         createModelCatalogService(ctx, {
           getToken: () => loadPersistedAccountToken(ctx),
           getLocalKeys: () => readAllLocalGroupKeys(ctx).catch(() => ({})),
-          fetchAccountKeys: async () => {
-            const tok = await loadPersistedAccountToken(ctx).catch(() => null);
-            if (!tok) return [];
-            // T204: consulta /keys da conta logada (REST com fallback MCP) para sincronizar segredos ativos
-            if (!shouldUseMcp(tok)) {
-              const restRes = await createNexusMindApiClient(ctx as any, {
-                getToken: () => tok,
-                userAgent: "BuzzDesktop/2.3",
-              })
-                .listApiKeys({ page: 1, page_size: 100 })
-                .catch(() => null);
-              if (restRes?.data?.items && restRes.data.items.length > 0) {
-                return restRes.data.items;
-              }
-            }
-            const mcpRes = await createNexusMindMcpClient(ctx as any, {
-              getToken: () => tok,
-              sessionManager: getAccountSessionManager(ctx),
-              userAgent: "BuzzDesktop/2.3",
-            })
-              .listApiKeys({ page: 1, page_size: 100 }, { bypassCache: true })
-              .catch(() => null);
-            if (mcpRes?.data?.items && mcpRes.data.items.length > 0) {
-              return mcpRes.data.items;
-            }
-            const restFallback = await createNexusMindApiClient(ctx as any, {
-              getToken: () => tok,
-              userAgent: "BuzzDesktop/2.3",
-            })
-              .listApiKeys({ page: 1, page_size: 100 })
-              .catch(() => null);
-            return restFallback?.data?.items || [];
-          },
+          // T216b: sincronização automática das chaves dos grupos 100% via MCP
+          // (user_list_api_keys -> user_reveal_api_key / user_create_api_key -> auth.json 0600)
+          syncGroupKeysViaMcp: true,
           saveLocalKeys: async (map) => {
             await persistLocalGroupSecrets(ctx, map);
             _spawnedAuthCache = null;
@@ -1635,7 +1617,12 @@ export function apply(ctx: Context) {
               });
           }
         }
-        if (syncRes.banner) {
+        if (syncRes.keySyncWarning) {
+          const text = syncRes.banner
+            ? `${syncRes.banner} · ${syncRes.keySyncWarning}`
+            : syncRes.keySyncWarning;
+          setStatusMessage({ type: "info", text });
+        } else if (syncRes.banner) {
           setStatusMessage({ type: "success", text: syncRes.banner });
         }
       });
@@ -1691,18 +1678,29 @@ export function apply(ctx: Context) {
           setStatusMessage({ type: "error", text: "Conecte sua conta NexusMind antes de criar uma chave." });
           return;
         }
-        const apiClient = createNexusMindApiClient(ctx as any, {
-          getToken: () => tok,
-          userAgent: "BuzzDesktop/2.3",
-        });
-        const created = await createAndPersistGroupKey({
-          apiClient,
-          group: { id: grp.id, provider_id: grp.provider_id, name: grp.name },
-          saveLocalKeys: async (map) => {
-            await persistLocalGroupSecrets(ctx, map);
-            _spawnedAuthCache = null;
-          },
-        });
+        const saveLocalKeys = async (map: Record<string, string>) => {
+          await persistLocalGroupSecrets(ctx, map);
+          _spawnedAuthCache = null;
+        };
+        // T216b: usa MCP user_create_api_key quando conectado via MCP (fallback REST apenas para token legado)
+        const created = shouldUseMcp(tok)
+          ? await createAndPersistGroupKey({
+              mcpClient: createNexusMindMcpClient(ctx as any, {
+                getToken: () => tok,
+                sessionManager: getAccountSessionManager(ctx),
+                userAgent: "BuzzDesktop/2.3",
+              }),
+              group: { id: grp.id, provider_id: grp.provider_id, name: grp.name },
+              saveLocalKeys,
+            })
+          : await createAndPersistGroupKey({
+              apiClient: createNexusMindApiClient(ctx as any, {
+                getToken: () => tok,
+                userAgent: "BuzzDesktop/2.3",
+              }),
+              group: { id: grp.id, provider_id: grp.provider_id, name: grp.name },
+              saveLocalKeys,
+            });
         if (!created.ok) {
           setStatusMessage({
             type: "error",
