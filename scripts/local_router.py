@@ -255,6 +255,7 @@ CANONICAL_GROUP_KEYS: dict[str, str] = {
     "nexusmind_anthropic": "",
     "nexusmind_antigravity": "",
     "nexusmind_grok": "",
+    "nexusmind_gemini": "",
 }
 
 TIER_ALIAS_TO_GROUP: dict[str, str] = {
@@ -329,11 +330,13 @@ def load_api_keys(buzz_dir: Path) -> dict[str, str]:
 
 
 def infer_provider(model_id: str) -> str:
-    m = model_id.lower()
+    m = (model_id or "").strip().lower()
     if "grok" in m and "/" not in m:
         return "nexusmind_grok"
-    if "gemini" in m or "antigravity" in m or "thinking" in m or "-hydrogen" in m or "gpt-oss" in m:
+    if "antigravity" in m or "thinking" in m or "tab_" in m or "gpt-oss" in m:
         return "nexusmind_antigravity"
+    if "gemini" in m or "gemma" in m:
+        return "nexusmind_gemini"
     if "claude" in m:
         return "nexusmind_anthropic"
     return "nexusmind_openai"
@@ -427,6 +430,8 @@ class RouterState:
         self._cp_cache: dict[str, Any] = {}
         self._policy_mtime: float = 0.0
         self._policy_cache: dict[str, Any] = {}
+        self._pi_models_mtime: float = 0.0
+        self._pi_models_cache: dict[str, list[str]] = {}
         self._circuit_open_until: dict[str, float] = {}
         self._circuit_reasons: dict[str, str] = {}
         self._circuit_strikes: dict[str, int] = {}
@@ -1064,6 +1069,130 @@ class RouterState:
                     }
         return out
 
+    def has_api_key(self, provider_id: str) -> bool:
+        """Retorna True se o provedor possui chave de API carregada e não vazia."""
+        pid = (provider_id or "").strip()
+        if not pid:
+            return False
+        val = self.api_keys.get(pid)
+        return isinstance(val, str) and bool(val.strip())
+
+    def _get_pi_models_catalog(self) -> dict[str, list[str]]:
+        """Indexa {model_lower: [provider_ids]} a partir de .pi/models.json (cache por mtime)."""
+        target_path: Path | None = None
+        for cand in (self.buzz_dir / ".pi" / "models.json", self.buzz_dir / ".pi" / "agent" / "models.json"):
+            if cand.exists():
+                target_path = cand
+                break
+        if target_path is None:
+            return {}
+        try:
+            mtime = target_path.stat().st_mtime
+            with self._lock:
+                if mtime == self._pi_models_mtime and self._pi_models_cache:
+                    return self._pi_models_cache
+            parsed = json.loads(target_path.read_text(encoding="utf-8"))
+            providers_obj = parsed.get("providers") if isinstance(parsed, dict) else None
+            index: dict[str, list[str]] = {}
+            if isinstance(providers_obj, dict):
+                for pid, pdata in providers_obj.items():
+                    if not isinstance(pid, str) or pid in ("nexusmind_router", "nexusmind_responses"):
+                        continue
+                    if not isinstance(pdata, dict):
+                        continue
+                    pmodels = pdata.get("models")
+                    model_ids: list[str] = []
+                    if isinstance(pmodels, dict):
+                        model_ids = [str(k).strip() for k in pmodels.keys() if str(k).strip()]
+                    elif isinstance(pmodels, list):
+                        for item in pmodels:
+                            if isinstance(item, str) and item.strip():
+                                model_ids.append(item.strip())
+                            elif isinstance(item, dict):
+                                mid = str(item.get("id") or item.get("name") or "").strip()
+                                if mid:
+                                    model_ids.append(mid)
+                    for mid in model_ids:
+                        ml = mid.lower()
+                        lst = index.setdefault(ml, [])
+                        if pid not in lst:
+                            lst.append(pid)
+            with self._lock:
+                self._pi_models_cache = index
+                self._pi_models_mtime = mtime
+            return index
+        except Exception:
+            return self._pi_models_cache
+
+    def get_catalog_providers_for_model(self, model_id: str) -> list[str]:
+        """Retorna todos os provedores que servem `model_id` segundo o control plane e catálogo local."""
+        ml = (model_id or "").strip().lower()
+        if not ml:
+            return []
+        found: list[str] = []
+
+        def _add(pid: Any) -> None:
+            p = str(pid or "").strip()
+            if p and p not in ("nexusmind_router", "nexusmind_responses") and p not in found:
+                found.append(p)
+
+        cp = self.get_control_plane()
+        if isinstance(cp, dict):
+            for entry in cp.get("models") or []:
+                if not isinstance(entry, dict):
+                    continue
+                if str(entry.get("model") or "").strip().lower() != ml:
+                    continue
+                _add(entry.get("provider"))
+                if isinstance(entry.get("providers"), list):
+                    for p in entry["providers"]:
+                        _add(p)
+            tfg = cp.get("tierFallbackGroups")
+            if isinstance(tfg, dict):
+                for entries in tfg.values():
+                    if not isinstance(entries, list):
+                        continue
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        if str(entry.get("model") or "").strip().lower() == ml:
+                            _add(entry.get("provider"))
+
+        pi_catalog = self._get_pi_models_catalog()
+        for p in pi_catalog.get(ml) or []:
+            _add(p)
+
+        return found
+
+    def resolve_concrete_model_providers(self, model_id: str) -> list[str]:
+        """Resolve os provedores válidos (com chave carregada) para um modelo concreto.
+
+        Usa todos os provedores do catálogo que servem o modelo, colocando o provedor nativo primeiro.
+        Só recorre a `infer_provider` se o modelo não constar em catálogo nenhum.
+        """
+        native = infer_provider(model_id)
+        catalog_providers = self.get_catalog_providers_for_model(model_id)
+        if catalog_providers:
+            ordered: list[str] = []
+            if native in catalog_providers:
+                ordered.append(native)
+            for p in catalog_providers:
+                if p not in ordered:
+                    ordered.append(p)
+            return [p for p in ordered if self.has_api_key(p)]
+
+        # Fallback para infer_provider apenas quando o modelo não está em catálogo nenhum
+        fallback_provs = [native]
+        if native == "nexusmind_gemini" and not self.has_api_key("nexusmind_gemini"):
+            fallback_provs.append("nexusmind_antigravity")
+        return [p for p in fallback_provs if self.has_api_key(p)]
+
+    def _default_provider_for(self, model_id: str) -> str:
+        provs = self.resolve_concrete_model_providers(model_id)
+        if provs:
+            return provs[0]
+        return infer_provider(model_id)
+
     def resolve_candidates(self, requested_model: str) -> list[dict[str, str]]:
         """Retorna lista ordenada de candidatos [{model, provider}] respeitando VIP, bloqueios ao vivo e Circuit Breakers."""
         req = (requested_model or "").strip()
@@ -1080,8 +1209,9 @@ class RouterState:
                 p = str(entry.get("provider") or infer_provider(m)).strip()
                 if m:
                     raw_ladder.append({"model": m, "provider": p})
-        elif req:
-            raw_ladder.append({"model": req, "provider": infer_provider(req)})
+        elif req and not group_key:
+            for p in self.resolve_concrete_model_providers(req):
+                raw_ladder.append({"model": req, "provider": p})
             fallback_group = "group/vip-iris" if is_iris_req else "group/code"
             for entry in groups.get(fallback_group) or []:
                 m = str(entry.get("model") or "").strip()
@@ -1098,9 +1228,9 @@ class RouterState:
                 ]
             else:
                 raw_ladder = [
-                    {"model": "codex-auto-review", "provider": "nexusmind_openai"},
-                    {"model": "gemini-2.5-flash", "provider": "nexusmind_antigravity"},
-                    {"model": "gemini-4-hydrogen-high", "provider": "nexusmind_antigravity"},
+                    {"model": "codex-auto-review", "provider": self._default_provider_for("codex-auto-review")},
+                    {"model": "gemini-2.5-flash", "provider": self._default_provider_for("gemini-2.5-flash")},
+                    {"model": "gemini-4-hydrogen-high", "provider": self._default_provider_for("gemini-4-hydrogen-high")},
                 ]
 
         manual_ladders = self.get_manual_tier_ladders()
