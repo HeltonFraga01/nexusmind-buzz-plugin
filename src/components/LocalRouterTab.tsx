@@ -17,6 +17,7 @@ import {
   testRouterTier,
 } from "../services/local-router";
 import { renderBrandIcon } from "../ui";
+import { getOfflineFallbackGroups, getPlatformPresentation, type AccountGroup } from "../services/account-groups";
 import { sanitizeDisplayModelName } from "./ModelRankingTab";
 
 const LOCAL_ROUTER_CSS = `
@@ -103,15 +104,50 @@ const TIER_DISPLAY: Array<{ alias: string; groupKey: string; label: string; badg
   { alias: "tier/fast", groupKey: "group/fast", label: "Rápido / Operações (Pool Auto)" },
 ];
 
-const API_PROVIDERS: Array<{ id: string; shortLabel: string; label: string }> = [
-  { id: "nexusmind_openai", shortLabel: "OpenAI", label: "OpenAI / Nvidia / Mistral (nexusmind_openai)" },
-  { id: "nexusmind_anthropic", shortLabel: "Anthropic", label: "Anthropic Claude (nexusmind_anthropic)" },
-  { id: "nexusmind_antigravity", shortLabel: "Antigravity", label: "Antigravity / Gemini (nexusmind_antigravity)" },
-  { id: "nexusmind_grok", shortLabel: "Grok", label: "xAI Grok (nexusmind_grok)" },
-];
+interface DynamicApiProviderOption {
+  id: string;
+  shortLabel: string;
+  label: string;
+  platformKey: string;
+}
 
-function providerShortLabel(providerId?: string | null): string {
-  const found = API_PROVIDERS.find((p) => p.id === providerId);
+function buildApiProviders(
+  activeGroups?: AccountGroup[],
+  discoveryApis?: Array<{ provider?: string; platform?: string }>
+): DynamicApiProviderOption[] {
+  const baseGroups = Array.isArray(activeGroups) && activeGroups.length > 0
+    ? activeGroups
+    : getOfflineFallbackGroups();
+  const byId = new Map<string, DynamicApiProviderOption>();
+  for (const g of baseGroups) {
+    if (!g?.id) continue;
+    const pres = getPlatformPresentation(g.platformKey);
+    byId.set(g.id, {
+      id: g.id,
+      shortLabel: g.groupName || pres.label,
+      label: `${g.displayName || g.groupName || pres.label} (${g.id})`,
+      platformKey: g.platformKey,
+    });
+  }
+  for (const api of discoveryApis || []) {
+    const pid = String(api?.provider || "").trim();
+    if (!pid || byId.has(pid)) continue;
+    const pres = getPlatformPresentation(api?.platform || pid.replace(/^nexusmind_/, ""));
+    byId.set(pid, {
+      id: pid,
+      shortLabel: pres.label,
+      label: `${pres.label} (${pid})`,
+      platformKey: pres.platformKey,
+    });
+  }
+  return Array.from(byId.values());
+}
+
+function providerShortLabel(
+  providerId?: string | null,
+  providers?: DynamicApiProviderOption[]
+): string {
+  const found = (providers || []).find((p) => p.id === providerId);
   if (found) return found.shortLabel;
   return String(providerId || "OpenAI").replace(/^nexusmind_/, "");
 }
@@ -144,6 +180,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
 
   return function LocalRouterTab(props: {
     models?: any[];
+    activeGroups?: AccountGroup[];
     onNotify?: (msg: { type: "success" | "error" | "info"; text: string }) => void;
     hostUI?: any;
   }) {
@@ -153,8 +190,13 @@ export function createLocalRouterTabComponent(ctx: Context) {
     const [tierProbes, setTierProbes] = React.useState<Record<string, TierProbeResult>>({});
     const [testingTier, setTestingTier] = React.useState<string | null>(null);
 
+    const apiProviders = React.useMemo(
+      () => buildApiProviders(props.activeGroups, health?.discovery_report?.apis),
+      [props.activeGroups, health?.discovery_report?.apis]
+    );
+
     const [editingTier, setEditingTier] = React.useState<string | null>(null);
-    const [draftApi, setDraftApi] = React.useState<string>("nexusmind_anthropic");
+    const [draftApi, setDraftApi] = React.useState<string>(() => apiProviders[0]?.id || "nexusmind_anthropic");
     const [draftModel, setDraftModel] = React.useState<string>("");
     const [draftCustomModel, setDraftCustomModel] = React.useState<string>("");
     const [draftPosition, setDraftPosition] = React.useState<string>("0");
@@ -180,13 +222,15 @@ export function createLocalRouterTabComponent(ctx: Context) {
         .filter(Boolean);
       const unique: string[] = Array.from(new Set<string>(list)).sort((a, b) => a.localeCompare(b));
       if (unique.length > 0) return unique;
-      if (draftApi === "nexusmind_anthropic") {
+      const selectedProv = apiProviders.find((p) => p.id === draftApi);
+      const plat = selectedProv?.platformKey || draftApi.replace(/^nexusmind_/, "");
+      if (plat === "anthropic") {
         return ["claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
       }
-      if (draftApi === "nexusmind_antigravity") {
+      if (plat === "gemini" || plat === "antigravity") {
         return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.8-flash", "claude-opus-4-6-thinking"];
       }
-      if (draftApi === "nexusmind_grok") {
+      if (plat === "grok") {
         return ["grok-4.5", "grok-4", "grok-3"];
       }
       return [
@@ -196,7 +240,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
         "gpt-6.1-terra",
         "gpt-6.2-sol",
       ];
-    }, [catalogModels, draftApi]);
+    }, [catalogModels, draftApi, apiProviders]);
 
     React.useEffect(() => {
       if (!modelsForDraftApi.includes(draftModel)) {
@@ -710,7 +754,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                             h(
                               "span",
                               { style: { opacity: 0.72, fontSize: "9.5px", flexShrink: 0 } },
-                              `(${providerShortLabel(item.provider)})`
+                              `(${providerShortLabel(item.provider, apiProviders)})`
                             ),
                             isEditing &&
                               h(
@@ -862,7 +906,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                         maxWidth: "100%",
                       },
                     },
-                    API_PROVIDERS.map((ap) => h("option", { key: ap.id, value: ap.id }, ap.label))
+                    apiProviders.map((ap) => h("option", { key: ap.id, value: ap.id }, ap.label))
                   ),
                   h(
                     "select",
@@ -1033,7 +1077,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                             )
                           )
                         ),
-                        h("td", { style: { color: "var(--nm-muted)" } }, providerShortLabel(ev.provider)),
+                        h("td", { style: { color: "var(--nm-muted)" } }, providerShortLabel(ev.provider, apiProviders)),
                         h(
                           "td",
                           null,
@@ -1106,7 +1150,7 @@ export function createLocalRouterTabComponent(ctx: Context) {
                       "div",
                       { style: { display: "flex", justifyContent: "space-between", gap: "8px", fontSize: "11px", color: "var(--nm-muted)", flexWrap: "wrap" } },
                       h("span", { className: "nm-mono" }, ev.requested_model),
-                      h("span", { className: "nm-num" }, `${providerShortLabel(ev.provider)} / hop ${ev.hop} / ${ev.latency_ms}ms / ${formatShortTime(ev.ts)}`)
+                      h("span", { className: "nm-num" }, `${providerShortLabel(ev.provider, apiProviders)} / hop ${ev.hop} / ${ev.latency_ms}ms / ${formatShortTime(ev.ts)}`)
                     )
                   )
                 )

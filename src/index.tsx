@@ -1043,58 +1043,9 @@ const ICON =
   );
 
 // ─────────────────────────────────────────────────────────────────────────────
-// OS 4 GRUPOS CANÔNICOS DO NEXUSMIND (CHAVES LIDAS EM RUNTIME DE ~/.buzz/.pi/auth.json via resolveGroupKey — ZERO HARDCODE SEC-02)
+// GRUPOS CANÔNICOS (SEED DE COMPATIBILIDADE DERIVADO DE account-groups.ts — ZERO LISTA FIXA SEC-02/T212)
 // ─────────────────────────────────────────────────────────────────────────────
-export const CANONICAL_GROUPS = {
-  nexusmind_openai: {
-    id: "nexusmind_openai",
-    platformKey: "openai",
-    groupName: "Saldo OpenAI",
-    displayName: "NexusMind OpenAI",
-    defaultKey: "",
-    defaultModel: "gpt-6.1-terra",
-    defaultCtx: 131072,
-    defaultOut: 8192,
-    accentColor: "#10a37f",
-    logoKey: "openai",
-  },
-  nexusmind_anthropic: {
-    id: "nexusmind_anthropic",
-    platformKey: "anthropic",
-    groupName: "Saldo Claude",
-    displayName: "NexusMind Anthropic",
-    defaultKey: "",
-    defaultModel: "claude-sonnet-4-6",
-    defaultCtx: 200000,
-    defaultOut: 8192,
-    accentColor: "#d97706",
-    logoKey: "claude",
-  },
-  nexusmind_antigravity: {
-    id: "nexusmind_antigravity",
-    platformKey: "antigravity",
-    groupName: "Antigravity-Saldo",
-    displayName: "NexusMind Anti-Gravity",
-    defaultKey: "",
-    defaultModel: "gemini-2.5-flash",
-    defaultCtx: 1048576,
-    defaultOut: 65536,
-    accentColor: "#0284c7",
-    logoKey: "gemini",
-  },
-  nexusmind_grok: {
-    id: "nexusmind_grok",
-    platformKey: "grok",
-    groupName: "Grok",
-    displayName: "NexusMind Grok",
-    defaultKey: "",
-    defaultModel: "grok-4.5",
-    defaultCtx: 131072,
-    defaultOut: 8192,
-    accentColor: "#a855f7",
-    logoKey: "grok",
-  },
-};
+export const CANONICAL_GROUPS: Record<string, any> = accountGroupsToMap(getOfflineFallbackGroups());
 
 // ─────────────────────────────────────────────────────────────────────────────
 // P0-KEYS-RUNTIME: chave de cada grupo lida em runtime de ~/.buzz/.pi/auth.json
@@ -1256,6 +1207,14 @@ export const ANTIGRAVITY_ONLY_CLAUDE = new Set([
   "claude-sonnet-5-5-medium",
 ]);
 
+function findGroupIdByPlatform(knownGroups: Record<string, any>, platformKey: string): string | null {
+  const vals = Object.values(knownGroups || {}) as any[];
+  const hit =
+    vals.find((g) => g?.platformKey === platformKey && g?.defaultKey) ||
+    vals.find((g) => g?.platformKey === platformKey);
+  return hit?.id ? String(hit.id) : null;
+}
+
 export function getModelGroups(m: any, activeGroups?: Record<string, any>): string[] {
   if (!m) return [];
   if (Array.isArray(m.groups) && m.groups.length > 0) return m.groups;
@@ -1263,23 +1222,29 @@ export function getModelGroups(m: any, activeGroups?: Record<string, any>): stri
   const mid = rawId.toLowerCase();
   if (!mid) return [];
 
-  const knownGroups = activeGroups || getActiveGroupsMap();
+  const rawGroups = activeGroups || getActiveGroupsMap();
+  const knownGroups =
+    rawGroups && Object.keys(rawGroups).length > 0
+      ? rawGroups
+      : accountGroupsToMap(getOfflineFallbackGroups());
   const groups: string[] = [];
+  const pushIf = (gid: string | null) => {
+    if (gid && !groups.includes(gid)) groups.push(gid);
+  };
+
+  const grokGroupId = findGroupIdByPlatform(knownGroups, "grok");
+  const geminiGroupId = findGroupIdByPlatform(knownGroups, "gemini");
+  const antigravityGroupId = findGroupIdByPlatform(knownGroups, "antigravity");
+  const anthropicGroupId = findGroupIdByPlatform(knownGroups, "anthropic");
+  const openaiGroupId = findGroupIdByPlatform(knownGroups, "openai") || Object.keys(knownGroups)[0] || "nexusmind_openai";
 
   if (mid.includes("grok")) {
-    groups.push("nexusmind_grok");
+    pushIf(grokGroupId);
   }
 
   if (mid.includes("gemini")) {
-    const geminiGroup = Object.values(knownGroups).find(
-      (g: any) => g?.platformKey === "gemini" || g?.id === "nexusmind_gemini"
-    ) as any;
-    if (geminiGroup && !groups.includes(geminiGroup.id)) {
-      groups.push(geminiGroup.id);
-    }
-    if (!groups.includes("nexusmind_antigravity")) {
-      groups.push("nexusmind_antigravity");
-    }
+    pushIf(geminiGroupId);
+    pushIf(antigravityGroupId);
   }
 
   if (
@@ -1288,9 +1253,7 @@ export function getModelGroups(m: any, activeGroups?: Record<string, any>): stri
     mid.includes("gpt-oss") ||
     mid.includes("imagen")
   ) {
-    if (!groups.includes("nexusmind_antigravity")) {
-      groups.push("nexusmind_antigravity");
-    }
+    pushIf(antigravityGroupId);
   }
 
   if (mid.includes("claude")) {
@@ -1301,25 +1264,17 @@ export function getModelGroups(m: any, activeGroups?: Record<string, any>): stri
       mid.includes("-low") ||
       mid.includes("-medium")
     ) {
-      if (!groups.includes("nexusmind_antigravity")) {
-        groups.push("nexusmind_antigravity");
-      }
+      pushIf(antigravityGroupId);
     } else if (
       ANTHROPIC_ONLY_CLAUDE.has(rawId) ||
       mid.includes("2025") ||
       mid.includes("mythos")
     ) {
-      if (!groups.includes("nexusmind_anthropic")) {
-        groups.push("nexusmind_anthropic");
-      }
+      pushIf(anthropicGroupId);
     } else {
       // Modelos Claude compartilhados operacionais em Anthropic e Antigravity
-      if (!groups.includes("nexusmind_anthropic")) {
-        groups.push("nexusmind_anthropic");
-      }
-      if (!groups.includes("nexusmind_antigravity")) {
-        groups.push("nexusmind_antigravity");
-      }
+      pushIf(anthropicGroupId);
+      pushIf(antigravityGroupId);
     }
   }
 
@@ -1338,13 +1293,11 @@ export function getModelGroups(m: any, activeGroups?: Record<string, any>): stri
     mid.includes("muse") ||
     mid.includes("laguna")
   ) {
-    if (!groups.includes("nexusmind_openai")) {
-      groups.push("nexusmind_openai");
-    }
+    pushIf(openaiGroupId);
   }
 
   if (groups.length === 0) {
-    groups.push("nexusmind_openai");
+    pushIf(openaiGroupId);
   }
 
   return groups;
@@ -3444,6 +3397,7 @@ print("SYNC_SUCCESS", json.dumps(res))
                       }),
                       routerElement: h(LocalRouterTab, {
                         models,
+                        activeGroups,
                         onNotify: setStatusMessage,
                         hostUI,
                       }),

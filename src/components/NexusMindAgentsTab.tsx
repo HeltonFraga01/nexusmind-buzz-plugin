@@ -1172,15 +1172,28 @@ export function createNexusMindAgentsTabComponent(
       return undefined;
     };
 
+    const findGroupByPlatform = (platform: string): string | null => {
+      const vals = Object.values(groups || {});
+      const hit =
+        vals.find((g) => g?.platformKey === platform && g?.defaultKey) ||
+        vals.find((g) => g?.platformKey === platform);
+      return hit?.id || null;
+    };
+
     const resolveGroupForModel = (modelId: string): string => {
       const low = String(modelId || "").toLowerCase();
       if (low.startsWith("tier/")) return "nexusmind_router";
       const found = activeCatalogOptions.find((o) => o.id === modelId);
       if (found?.group) return found.group;
-      if (low.includes("grok")) return "nexusmind_grok";
-      if (low.includes("gemini") || low.includes("thinking")) return "nexusmind_antigravity";
-      if (low.includes("claude")) return "nexusmind_anthropic";
-      return "nexusmind_openai";
+      if (low.includes("grok")) return findGroupByPlatform("grok") || "nexusmind_openai";
+      if (low.includes("gemini")) {
+        return findGroupByPlatform("gemini") || findGroupByPlatform("antigravity") || "nexusmind_openai";
+      }
+      if (low.includes("thinking") || low.includes("antigravity")) {
+        return findGroupByPlatform("antigravity") || "nexusmind_openai";
+      }
+      if (low.includes("claude")) return findGroupByPlatform("anthropic") || "nexusmind_openai";
+      return findGroupByPlatform("openai") || Object.keys(groups || {})[0] || "nexusmind_openai";
     };
 
     const [applyingAllTiers, setApplyingAllTiers] = React.useState<boolean>(false);

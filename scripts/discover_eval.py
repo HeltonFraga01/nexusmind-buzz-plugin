@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Descoberta Dinâmica + Eval Real de Tool-Calling nas 4 APIs do NexusMind Gateway.
+"""Descoberta Dinâmica + Eval Real de Tool-Calling nos grupos da conta NexusMind Gateway.
 
-Consulta ao vivo `GET /v1/models` nos 4 grupos canônicos (`nexusmind_openai`,
-`nexusmind_anthropic`, `nexusmind_antigravity`, `nexusmind_grok`), extrai todos os
-modelos ativos (respeitando `disabledModels`, `blockedModels` e `vipModels` de
+Consulta ao vivo `GET /v1/models` em todos os grupos com chave descobertos no registro
+dinâmico (~/.buzz/.scratch/nexusmind-groups.json), extrai todos os modelos ativos
+(respeitando `disabledModels`, `blockedModels` e `vipModels` de
 ~/.buzz/.scratch/nexusmind-routing-policy.json), roda sonda real de Tool-Calling +
 Schema em paralelo controlado e reconstrói atomicamente:
   1. ~/.buzz/.scratch/model-control-plane.json (consumido ao vivo pelo local_router.py)
@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -27,22 +28,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import group_registry as _group_registry  # type: ignore
+
 UPSTREAM_BASE = "https://api.nexusmind.digital"
 
+# Seed de compatibilidade usado APENAS quando ~/.buzz/.scratch/nexusmind-groups.json não existe.
 CANONICAL_GROUP_KEYS: dict[str, str] = {
-    "nexusmind_openai": "",
-    "nexusmind_anthropic": "",
-    "nexusmind_antigravity": "",
-    "nexusmind_grok": "",
-    "nexusmind_gemini": "",
+    str(g["provider_id"]): "" for g in _group_registry.LEGACY_SEED_GROUPS
 }
 
 PLATFORM_BY_PROVIDER: dict[str, str] = {
-    "nexusmind_openai": "openai",
-    "nexusmind_anthropic": "anthropic",
-    "nexusmind_antigravity": "antigravity",
-    "nexusmind_grok": "grok",
-    "nexusmind_gemini": "gemini",
+    str(g["provider_id"]): str(g["platform"]) for g in _group_registry.LEGACY_SEED_GROUPS
 }
 
 UNSUPPORTED_SUBSTRINGS = (
@@ -147,24 +146,42 @@ def is_free_model(model_id: str) -> bool:
     return ":free" in m or "-free" in m or "/free" in m or m.endswith("free")
 
 
+def load_group_platforms(buzz_dir: Path | None = None) -> dict[str, str]:
+    platforms = dict(PLATFORM_BY_PROVIDER)
+    groups, _, exists = _group_registry.load_groups_registry(buzz_dir=buzz_dir)
+    if exists and groups:
+        for g in groups:
+            pid = str(g.get("provider_id") or "").strip()
+            if pid:
+                platforms[pid] = _group_registry.normalize_platform_name(
+                    g.get("platform"),
+                    name=str(g.get("name") or ""),
+                    provider_id=pid,
+                )
+    return platforms
+
+
 def load_api_keys(buzz_dir: Path) -> dict[str, str]:
+    groups, _, exists = _group_registry.load_groups_registry(buzz_dir=buzz_dir)
+    loaded = _group_registry.load_all_auth_keys(buzz_dir=buzz_dir)
+    if exists and groups:
+        keys: dict[str, str] = {}
+        for g in groups:
+            pid = str(g.get("provider_id") or "").strip()
+            if not pid or pid in ("nexusmind_responses", "nexusmind_router"):
+                continue
+            if g.get("has_key") is False:
+                keys[pid] = ""
+            else:
+                keys[pid] = loaded.get(pid, "")
+        return keys
+
     keys = dict(CANONICAL_GROUP_KEYS)
-    for ap in (buzz_dir / ".pi" / "auth.json", buzz_dir / ".pi" / "agent" / "auth.json"):
-        if ap.exists():
-            try:
-                parsed = json.loads(ap.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict):
-                    for pid, entry in parsed.items():
-                        if not isinstance(pid, str) or not pid.startswith("nexusmind_"):
-                            continue
-                        if pid in ("nexusmind_responses", "nexusmind_router"):
-                            continue
-                        k = entry.get("key") if isinstance(entry, dict) else None
-                        if isinstance(k, str) and k.strip():
-                            keys[pid] = k.strip()
-                break
-            except Exception:
-                pass
+    for pid, val in loaded.items():
+        if pid in ("nexusmind_responses", "nexusmind_router"):
+            continue
+        if pid in keys or pid.startswith("nexusmind_"):
+            keys[pid] = val
     return keys
 
 
@@ -1478,15 +1495,22 @@ def reconcile_radar_loop_quarantines(
     return {"checked": len(penalties), "quarantined": newly_quarantined}
 
 
-def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = UPSTREAM_BASE) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def discover_models_from_4_apis(
+    api_keys: dict[str, str],
+    upstream_base: str = UPSTREAM_BASE,
+    group_platforms: dict[str, str] | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Consulta GET /v1/models em paralelo nos grupos dinâmicos ativos e retorna (catalog_by_model, api_summary)."""
     ctx_ssl = _ssl_context() if upstream_base.startswith("https://") else None
     catalog: dict[str, dict[str, Any]] = {}
     api_summary: dict[str, dict[str, Any]] = {}
+    platforms = dict(PLATFORM_BY_PROVIDER)
+    if group_platforms:
+        platforms.update(group_platforms)
 
     active_keys: dict[str, str] = {}
     for gid, key in api_keys.items():
-        platform = PLATFORM_BY_PROVIDER.get(gid, gid.removeprefix("nexusmind_") or "openai")
+        platform = platforms.get(gid, gid.removeprefix("nexusmind_") or "openai")
         if isinstance(key, str) and key.strip():
             active_keys[gid] = key.strip()
         else:
@@ -1516,7 +1540,7 @@ def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = U
         futs = [pool.submit(_fetch_group, gid, key) for gid, key in active_keys.items()]
         for fut in concurrent.futures.as_completed(futs):
             gid, items, err = fut.result()
-            platform = PLATFORM_BY_PROVIDER.get(gid, gid.removeprefix("nexusmind_") or "openai")
+            platform = platforms.get(gid, gid.removeprefix("nexusmind_") or "openai")
             api_summary[gid] = {
                 "provider": gid,
                 "platform": platform,
@@ -1543,30 +1567,26 @@ def discover_models_from_4_apis(api_keys: dict[str, str], upstream_base: str = U
                     if gid not in catalog[mid]["providers"]:
                         catalog[mid]["providers"].append(gid)
 
-    # Atribuição determinística do provedor canônico (evita race condition de as_completed)
+    # Atribuição determinística do provedor canônico pela plataforma do registro (sem lista fixa)
     for mid, meta in catalog.items():
         provs = meta["providers"]
-        ml = mid.lower()
-        if "nexusmind_grok" in provs and "grok" in ml:
-            meta["provider"] = "nexusmind_grok"
-        elif "nexusmind_gemini" in provs and "gemini" in ml and "thinking" not in ml and "antigravity" not in ml:
-            meta["provider"] = "nexusmind_gemini"
-        elif "nexusmind_antigravity" in provs and (
-            "gemini" in ml or "antigravity" in ml or "thinking" in ml or "gpt-oss" in ml
-        ):
-            meta["provider"] = "nexusmind_antigravity"
-        elif "nexusmind_anthropic" in provs and "claude" in ml:
-            meta["provider"] = "nexusmind_anthropic"
-        elif "nexusmind_gemini" in provs:
-            meta["provider"] = "nexusmind_gemini"
-        elif "nexusmind_anthropic" in provs:
-            meta["provider"] = "nexusmind_anthropic"
-        elif "nexusmind_grok" in provs:
-            meta["provider"] = "nexusmind_grok"
-        elif "nexusmind_antigravity" in provs:
-            meta["provider"] = "nexusmind_antigravity"
-        else:
-            meta["provider"] = provs[0]
+        serving = [
+            {
+                "provider_id": p,
+                "name": p,
+                "platform": platforms.get(p, p.removeprefix("nexusmind_") or "openai"),
+            }
+            for p in provs
+        ]
+
+        def _disambig_key(g: dict[str, Any]) -> tuple[int, int, str]:
+            plat = _group_registry.normalize_platform_name(g.get("platform"), provider_id=str(g["provider_id"]))
+            native_rank = 0 if _group_registry.is_native_platform_for_model(g, mid, serving) else 1
+            bridge_rank = 1 if plat in _group_registry.BRIDGE_PLATFORMS else 0
+            return (native_rank, bridge_rank, str(g["provider_id"]))
+
+        serving.sort(key=_disambig_key)
+        meta["provider"] = str(serving[0]["provider_id"])
     return catalog, api_summary
 
 
@@ -2366,6 +2386,7 @@ def run_discover_and_eval(
     report_path = scratch / "router-discovery-report.json"
 
     api_keys = load_api_keys(bdir)
+    group_platforms = load_group_platforms(bdir)
     blocked, vip, auto_overrides, auto_protect_anthropic, pol_raw = load_policy(scratch)
     usage_sample, nm_usage = load_nm_usage(scratch)
     prod_24h = load_prod_24h(scratch_dir=scratch)
@@ -2384,7 +2405,11 @@ def run_discover_and_eval(
         except Exception:
             pass
 
-    catalog, api_summary = discover_models_from_4_apis(api_keys, upstream_base=upstream_base)
+    catalog, api_summary = discover_models_from_4_apis(
+        api_keys,
+        upstream_base=upstream_base,
+        group_platforms=group_platforms,
+    )
 
     active_candidates: list[dict[str, Any]] = []
     skipped_disabled = 0
@@ -2408,7 +2433,7 @@ def run_discover_and_eval(
             "usageCalls": usage_calls,
         })
 
-    # Intercala candidatos pelas 4 APIs para evitar que OpenAI monopolize o lote de testes
+    # Intercala candidatos pelos grupos descobertos para evitar que um único provedor monopolize o lote
     by_prov_cands: dict[str, list[dict[str, Any]]] = {}
     for c in active_candidates:
         by_prov_cands.setdefault(c["provider"], []).append(c)
@@ -2426,10 +2451,7 @@ def run_discover_and_eval(
         to_eval = active_candidates
     else:
         interleaved: list[dict[str, Any]] = []
-        prov_order = ["nexusmind_anthropic", "nexusmind_grok", "nexusmind_antigravity", "nexusmind_openai"]
-        for p in list(by_prov_cands.keys()):
-            if p not in prov_order:
-                prov_order.append(p)
+        prov_order = sorted(by_prov_cands.keys())
         idx_by_p = {p: 0 for p in prov_order}
         while len(interleaved) < max_models:
             progressed = False
@@ -2518,7 +2540,7 @@ def run_discover_and_eval(
             "model": mid,
             "provider": prov,
             "group": prov,
-            "platform": PLATFORM_BY_PROVIDER.get(prov, "openai"),
+            "platform": group_platforms.get(prov, PLATFORM_BY_PROVIDER.get(prov, "openai")),
             "online": probe["online"],
             "evalApproved": approved,
             "toolCallOk": probe["toolCallOk"],

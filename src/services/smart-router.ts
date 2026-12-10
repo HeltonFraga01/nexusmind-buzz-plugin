@@ -407,7 +407,7 @@ export async function applyBestModelToAgent(
   const nextCfg = {
     ...(target.config && typeof target.config === "object" ? target.config : {}),
     model: selection.selectedModel,
-    provider: selection.selectedGroup || "nexusmind_antigravity",
+    provider: selection.selectedGroup || Object.values(groups)[0]?.id || "nexusmind_openai",
   };
   await agentsApi.save(target.key, { config: nextCfg });
 
@@ -478,22 +478,23 @@ function resolveGroupForModel(
     values.find((g) => g.platformKey === platform && g.defaultKey) ||
     values.find((g) => g.platformKey === platform);
   if (m.includes("grok")) {
-    const g = groups.nexusmind_grok || findByPlatform("grok");
+    const g = findByPlatform("grok");
     if (g) return g;
   }
   if (m.includes("claude")) {
-    const g = groups.nexusmind_anthropic || findByPlatform("anthropic");
+    const g = findByPlatform("anthropic");
     if (g) return g;
   }
   if (m.includes("antigravity") || m.includes("thinking") || m.includes("-high") || m.includes("-medium") || m.includes("-low")) {
-    const g = groups.nexusmind_antigravity || findByPlatform("antigravity");
+    const g = findByPlatform("antigravity");
     if (g) return g;
   }
   if (m.includes("gemini")) {
-    const g = groups.nexusmind_gemini || findByPlatform("gemini") || groups.nexusmind_antigravity || findByPlatform("antigravity");
+    const g = findByPlatform("gemini") || findByPlatform("antigravity");
     if (g) return g;
   }
-  if (groups.nexusmind_openai) return groups.nexusmind_openai;
+  const openai = findByPlatform("openai");
+  if (openai) return openai;
   return values.find((g) => Boolean(g.defaultKey)) || fallbackGroup;
 }
 
@@ -556,7 +557,12 @@ export function createNexusMindDecisionProvider(
   ctx: Context,
   groups: Record<string, CanonicalGroupDef>
 ) {
-  const fastGroup = groups.nexusmind_antigravity || Object.values(groups)[0];
+  const groupList = Object.values(groups);
+  const fastGroup =
+    groupList.find((g) => g.platformKey === "gemini" && g.defaultKey) ||
+    groupList.find((g) => g.platformKey === "antigravity" && g.defaultKey) ||
+    groupList.find((g) => Boolean(g.defaultKey)) ||
+    groupList[0];
   const defaultModel = fastGroup?.defaultModel || "gemini-3.8-flash-medium";
   const listeners = new Set<() => void>();
   const notifyListeners = () => {
