@@ -1571,8 +1571,11 @@ def sync_providers_to_disk(
         resolved_reg_path = Path(os.path.expanduser(groups_registry_path))
     elif control_plane_path:
         resolved_reg_path = Path(os.path.expanduser(control_plane_path)).parent / _group_registry.REGISTRY_FILENAME
+    elif buzz_dir:
+        resolved_reg_path = Path(os.path.expanduser(buzz_dir)) / ".scratch" / _group_registry.REGISTRY_FILENAME
     written_registry_path: Optional[str] = None
-    if registry_entries:
+    # T220: sem caminho explícito (nem control plane nem buzz_dir) não grava no ~/.buzz real.
+    if registry_entries and resolved_reg_path is not None:
         written_registry_path = str(_group_registry.write_groups_registry(registry_entries, registry_path=resolved_reg_path))
 
     existing_secrets = merge_goose_secrets(secrets_path, secrets_map)
