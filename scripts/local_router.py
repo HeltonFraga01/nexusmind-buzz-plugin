@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
@@ -502,6 +503,146 @@ class RouterState:
         except Exception:
             pass
         return out
+
+    def quarantine_models(
+        self,
+        models: list[Any],
+        reason: str = "manual_error_quarantine",
+        ttl_sec: float | None = None,
+        http_status: int | None = None,
+    ) -> dict[str, Any]:
+        """Coloca um ou mais modelos em quarentena persistente com prazo (sem desativação permanente)."""
+        de = _import_discover_eval()
+        now_t = time.time()
+        existing_disk = de.load_quarantine(self.scratch_dir, now_t) if de is not None else {}
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        for item in models or []:
+            if isinstance(item, str):
+                mid = item.strip()
+                prov = None
+                item_reason = reason
+                item_status = http_status
+                item_ttl = ttl_sec
+            elif isinstance(item, dict):
+                mid = str(item.get("model") or item.get("id") or "").strip()
+                prov = str(item.get("provider") or "").strip() or None
+                item_reason = str(item.get("reason") or reason or "manual_error_quarantine").strip()
+                raw_st = item.get("httpStatus") if "httpStatus" in item else item.get("http_status", http_status)
+                try:
+                    item_status = int(raw_st) if raw_st is not None else None
+                except Exception:
+                    item_status = None
+                raw_ttl = item.get("ttlSec") if "ttlSec" in item else item.get("ttl_sec", ttl_sec)
+                try:
+                    item_ttl = float(raw_ttl) if raw_ttl is not None and float(raw_ttl) > 0 else None
+                except Exception:
+                    item_ttl = None
+            else:
+                continue
+
+            if not mid:
+                continue
+            key = mid.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            eff_prov = prov or infer_provider(mid)
+            eff_reason = (item_reason or "manual_error_quarantine")[:160]
+            low_reason = eff_reason.lower()
+
+            with self._lock:
+                prev_mem_strikes = int(self._circuit_strikes.get(key) or 0)
+            prev_disk_strikes = int((existing_disk.get(key) or {}).get("strikes") or 0)
+            prev_strikes = max(prev_mem_strikes, prev_disk_strikes)
+
+            if item_ttl is not None and item_ttl > 0:
+                eff_ttl = float(item_ttl)
+            elif item_status in (404, 400) or "http 404" in low_reason or "not found" in low_reason:
+                eff_ttl = float(self.not_found_ttl_sec)
+            else:
+                # Backoff progressivo alinhado ao circuit breaker: 15m -> 30m -> 1h -> 2h -> 4h
+                eff_ttl = min(14400.0, 900.0 * (2 ** min(prev_strikes, 4)))
+
+            res_disk: dict[str, Any] = {}
+            if de is not None:
+                try:
+                    res_disk = de.demote_and_quarantine_model(
+                        model_id=mid,
+                        provider_id=eff_prov,
+                        reason=eff_reason,
+                        ttl_sec=eff_ttl,
+                        http_status=item_status,
+                        buzz_dir=self.buzz_dir,
+                    )
+                except Exception:
+                    res_disk = {}
+
+            new_strikes = max(1, int(res_disk.get("strikes") or (prev_strikes + 1)))
+            until_ts = now_t + eff_ttl
+            with self._lock:
+                self._circuit_open_until[key] = until_ts
+                self._circuit_reasons[key] = eff_reason
+                self._circuit_strikes[key] = new_strikes
+                self._cp_mtime = 0.0
+                self.auto_reeval_stats["demoted"] += 1
+
+            results.append(
+                {
+                    "model": mid,
+                    "provider": eff_prov,
+                    "reason": eff_reason,
+                    "httpStatus": item_status,
+                    "strikes": new_strikes,
+                    "ttl_sec": round(eff_ttl, 1),
+                    "until": res_disk.get("until") or datetime.fromtimestamp(until_ts, timezone.utc).isoformat(),
+                }
+            )
+
+        return {
+            "ok": True,
+            "quarantined": results,
+            "count": len(results),
+            "quarantined_models": self.get_quarantined_models(),
+        }
+
+    def release_quarantined_model(self, model_id: str, provider_id: str | None = None) -> dict[str, Any]:
+        """Solta imediatamente um modelo específico da quarentena (disco + memória) e reconstrói escadas."""
+        mid = str(model_id or "").strip()
+        if not mid:
+            return {"ok": False, "error": "model_id vazio", "released": False}
+        key = mid.lower()
+        de = _import_discover_eval()
+        was_in_disk = False
+        prov = provider_id
+        if de is not None:
+            try:
+                disk_q = de.load_quarantine(self.scratch_dir)
+                if key in disk_q:
+                    was_in_disk = True
+                    if not prov:
+                        prov = str(disk_q[key].get("provider") or "") or None
+            except Exception:
+                pass
+        with self._lock:
+            was_in_mem = key in self._circuit_open_until
+        self.close_circuit(mid, prov)
+        if de is not None:
+            try:
+                de.clear_model_quarantine(mid, buzz_dir=self.buzz_dir)
+                if hasattr(de, "rebuild_tier_ladders_from_cp"):
+                    de.rebuild_tier_ladders_from_cp(buzz_dir=self.buzz_dir)
+            except Exception:
+                pass
+        with self._lock:
+            self._cp_mtime = 0.0
+        return {
+            "ok": True,
+            "model": mid,
+            "released": bool(was_in_disk or was_in_mem),
+            "quarantined_models": self.get_quarantined_models(),
+        }
 
     def get_control_plane(self) -> dict[str, Any]:
         if not self.control_plane_path.exists():
@@ -1620,15 +1761,32 @@ def make_handler(state: RouterState):
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header(
                 "Access-Control-Allow-Headers",
                 "Authorization, Content-Type, X-Local-Router-Token, X-Buzz-Agent, X-Agent-Id, X-Agent-Slug, X-OrgFy-Agent, session_id, X-Session-Id",
             )
             self.end_headers()
 
+        def do_DELETE(self) -> None:
+            raw_path = self.path.split("?", 1)[0]
+            path, _ = extract_agent_path(raw_path)
+            for prefix in ("/quarantine/", "/v1/quarantine/"):
+                if path.startswith(prefix):
+                    raw_model = urllib.parse.unquote(path[len(prefix):]).strip()
+                    if not raw_model:
+                        self._send_json(400, {"ok": False, "error": {"message": "Modelo não informado"}})
+                        return
+                    res = state.release_quarantined_model(raw_model)
+                    self._send_json(200, res)
+                    return
+            self._send_json(404, {"error": {"message": f"Not found: {raw_path}"}})
+
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
+            if path in ("/quarantine", "/v1/quarantine"):
+                self._send_json(200, {"ok": True, "quarantined_models": state.get_quarantined_models()})
+                return
             if path in ("/health", "/v1/health"):
                 disc_report = None
                 rep_path = state.scratch_dir / "router-discovery-report.json"
@@ -1699,6 +1857,65 @@ def make_handler(state: RouterState):
             if path in ("/circuits/reset", "/v1/circuits/reset"):
                 cleared = state.reset_all_circuits()
                 self._send_json(200, {"ok": True, **cleared})
+                return
+            if path in ("/quarantine", "/v1/quarantine"):
+                content_len = int(self.headers.get("Content-Length") or 0)
+                raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
+                try:
+                    body = json.loads(raw_body.decode("utf-8"))
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": {"message": f"Invalid JSON body: {exc}"}})
+                    return
+                if not isinstance(body, dict):
+                    self._send_json(400, {"ok": False, "error": {"message": "JSON body must be an object"}})
+                    return
+                models_list = body.get("models")
+                if models_list is None and body.get("model"):
+                    models_list = [body.get("model")]
+                if not isinstance(models_list, list) or len(models_list) == 0:
+                    self._send_json(400, {"ok": False, "error": {"message": "Informe ao menos um modelo em 'models' ou 'model'"}})
+                    return
+                reason = str(body.get("reason") or "manual_error_quarantine")
+                ttl_raw = body.get("ttl_sec") if "ttl_sec" in body else body.get("ttlSec")
+                try:
+                    ttl_val = float(ttl_raw) if ttl_raw is not None and float(ttl_raw) > 0 else None
+                except Exception:
+                    ttl_val = None
+                st_raw = body.get("http_status") if "http_status" in body else body.get("httpStatus")
+                try:
+                    st_val = int(st_raw) if st_raw is not None else None
+                except Exception:
+                    st_val = None
+                res = state.quarantine_models(models_list, reason=reason, ttl_sec=ttl_val, http_status=st_val)
+                self._send_json(200, res)
+                return
+            if path in ("/quarantine/release", "/v1/quarantine/release"):
+                content_len = int(self.headers.get("Content-Length") or 0)
+                raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
+                try:
+                    body = json.loads(raw_body.decode("utf-8"))
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": {"message": f"Invalid JSON body: {exc}"}})
+                    return
+                if not isinstance(body, dict):
+                    self._send_json(400, {"ok": False, "error": {"message": "JSON body must be an object"}})
+                    return
+                raw_models = body.get("models")
+                if isinstance(raw_models, list) and len(raw_models) > 0:
+                    released_list = []
+                    for item in raw_models:
+                        m_str = item.get("model") if isinstance(item, dict) else str(item or "")
+                        if m_str and str(m_str).strip():
+                            r = state.release_quarantined_model(str(m_str).strip())
+                            released_list.append({"model": r.get("model"), "released": r.get("released")})
+                    self._send_json(200, {"ok": True, "released": released_list, "quarantined_models": state.get_quarantined_models()})
+                    return
+                single_model = str(body.get("model") or "").strip()
+                if not single_model:
+                    self._send_json(400, {"ok": False, "error": {"message": "Informe 'model' ou 'models' para soltar da quarentena"}})
+                    return
+                res = state.release_quarantined_model(single_model)
+                self._send_json(200, res)
                 return
 
             if path not in ("/v1/chat/completions", "/chat/completions", "/v1/messages", "/messages"):
@@ -2506,6 +2723,8 @@ def main() -> int:
     parser.add_argument("--health-json", action="store_true", help="Consulta /health do roteador local e imprime JSON")
     parser.add_argument("--metrics-json", action="store_true", help="Consulta /metrics do roteador local e imprime JSON")
     parser.add_argument("--reset-circuits", action="store_true", help="Reseta circuitos via POST /circuits/reset e imprime JSON")
+    parser.add_argument("--quarantine-models", default="", metavar="JSON", help="Coloca modelos em quarentena via POST /quarantine (com fallback offline em disco)")
+    parser.add_argument("--release-quarantine", default="", metavar="MODEL", help="Solta um modelo específico da quarentena via POST /quarantine/release (com fallback offline)")
     parser.add_argument("--probe-tier", default="", help="Envia probe de 4 tokens para o tier informado e imprime JSON")
     parser.add_argument("--probe-quality-tier", default="", help="Envia sonda de Tool-Calling (Quality Bench) para o tier informado no roteador local e imprime JSON")
     parser.add_argument("--set-tier-ladder", nargs=2, metavar=("GROUP", "JSON"), help="Define escada manual (modelo+API+ordem) para um tier")
@@ -2567,6 +2786,42 @@ def main() -> int:
         res = _local_http_call(args.host, args.port, "/circuits/reset", "POST", payload={}, timeout=4.0)
         print(json.dumps(res, ensure_ascii=False))
         return 0
+
+    if args.quarantine_models:
+        try:
+            parsed = json.loads(args.quarantine_models)
+            if isinstance(parsed, list):
+                payload = {"models": parsed, "reason": "manual_error_quarantine"}
+            elif isinstance(parsed, dict):
+                payload = parsed
+            else:
+                raise ValueError("JSON deve ser um objeto ou lista de modelos")
+        except Exception as exc:
+            print(json.dumps({"ok": False, "status": 400, "error": str(exc)}, ensure_ascii=False))
+            return 1
+        res = _local_http_call(args.host, args.port, "/quarantine", "POST", payload=payload, timeout=5.0)
+        if not res.get("ok") and int(res.get("status") or 0) == 0:
+            st_local = RouterState()
+            models_arg = payload.get("models") if isinstance(payload.get("models"), list) else ([payload.get("model")] if payload.get("model") else [])
+            body_local = st_local.quarantine_models(
+                models_arg,
+                reason=str(payload.get("reason") or "manual_error_quarantine"),
+                ttl_sec=payload.get("ttl_sec") if "ttl_sec" in payload else payload.get("ttlSec"),
+                http_status=payload.get("http_status") if "http_status" in payload else payload.get("httpStatus"),
+            )
+            res = {"ok": True, "status": 200, "offline_fallback": True, "body": body_local}
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
+    if args.release_quarantine:
+        target_model = str(args.release_quarantine).strip()
+        res = _local_http_call(args.host, args.port, "/quarantine/release", "POST", payload={"model": target_model}, timeout=5.0)
+        if not res.get("ok") and int(res.get("status") or 0) == 0:
+            st_local = RouterState()
+            body_local = st_local.release_quarantined_model(target_model)
+            res = {"ok": True, "status": 200, "offline_fallback": True, "body": body_local}
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
 
     if args.probe_tier:
         res = _local_http_call(

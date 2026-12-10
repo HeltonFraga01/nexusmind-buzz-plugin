@@ -23,7 +23,11 @@ import {
   type ModelCatalogSnapshot,
 } from "../services/model-catalog";
 import { fetchChannelMonitorModels } from "../services/channel-monitor";
-import { getRouterMetrics } from "../services/local-router";
+import {
+  formatQuarantineRemaining,
+  getRouterMetrics,
+  type RouterQuarantineInfo,
+} from "../services/local-router";
 import { createNexusMindApiClient } from "../services/nexusmind-api";
 import { createNexusMindMcpClient, shouldUseMcp } from "../services/nexusmind-mcp";
 import { wrapHostContextForChannelMonitor } from "../services/overview-data";
@@ -319,27 +323,27 @@ export const MODELS_TAB_BULK_ACTIONS: readonly BulkActionDefinition[] = Object.f
   { id: "enable_filtered", label: "Ativar filtrados", destructive: false },
   {
     id: "disable_filtered",
-    label: "Desativar filtrados",
+    label: "Desativar filtrados (permanente)",
     destructive: true,
-    confirmTitle: "Desativar modelos filtrados?",
-    confirmDescription: "Os modelos ativos no filtro atual serão ocultados do catálogo e removidos na próxima sincronização.",
+    confirmTitle: "Desativar modelos filtrados permanentemente?",
+    confirmDescription: "Desativação manual permanente: os modelos ativos no filtro atual serão ocultados do catálogo até você reativá-los manualmente.",
   },
   {
     id: "disable_free",
-    label: "Desativar modelos :free",
+    label: "Desativar modelos :free (permanente)",
     destructive: true,
-    confirmTitle: "Desativar modelos :free?",
-    confirmDescription: "Todos os modelos gratuitos (:free) do catálogo serão desativados para evitar limites de taxa.",
+    confirmTitle: "Desativar modelos :free permanentemente?",
+    confirmDescription: "Desativação manual permanente: os modelos gratuitos (:free) ficarão ocultos até você reativá-los manualmente.",
   },
   { id: "test_visible", label: "Testar visíveis", destructive: false },
   { id: "qualify_visible", label: "Qualificar visíveis", destructive: false },
   { id: "protect_vips", label: "Proteger VIPs", destructive: false },
   {
     id: "disable_unavailable",
-    label: "Desativar com erro",
+    label: "Quarentenar modelos com erro",
     destructive: true,
-    confirmTitle: "Desativar modelos com falha no teste?",
-    confirmDescription: "Modelos que falharam nos testes recentes serão desativados do catálogo local.",
+    confirmTitle: "Colocar modelos com erro em quarentena temporária?",
+    confirmDescription: "Modelos com falha nos testes recentes entram em quarentena com prazo no roteador local (sem desativação permanente) e são reavaliados automaticamente a cada 5 minutos.",
   },
   { id: "refresh_catalog", label: "Atualizar catálogo", destructive: false },
 ]);
@@ -1408,7 +1412,9 @@ export interface ModelsTabProps {
   onBatchTestVisible: (modelIds?: string[]) => void | Promise<void>;
   onBatchQualifyVisible: (modelIds?: string[]) => void | Promise<void>;
   onQuickProtectVips: () => void;
-  onBatchDisableUnavailable: () => void;
+  onBatchDisableUnavailable: () => void | Promise<void>;
+  routerQuarantines?: Record<string, RouterQuarantineInfo>;
+  onReleaseRouterQuarantine?: (modelId: string) => void | Promise<void>;
   onPullModels?: () => void | Promise<void>;
   // Catálogo dinâmico vivo (T181/T189/T204)
   catalogSnapshot?: ModelCatalogSnapshot | null;
@@ -1642,8 +1648,8 @@ export function createModelsTabComponent(ctx: any) {
               ]),
               renderIconAction(React, {
                 kind: "power",
-                "aria-label": row.isDisabled ? "Ativar modelo" : "Desativar modelo",
-                title: row.isDisabled ? "Ativar modelo" : "Desativar modelo",
+                "aria-label": row.isDisabled ? "Ativar modelo" : "Desativar modelo permanentemente",
+                title: row.isDisabled ? "Ativar modelo" : "Desativar modelo permanentemente (manual)",
                 active: !row.isDisabled,
                 destructive: !row.isDisabled,
                 hostUI,
@@ -2451,6 +2457,116 @@ export function createModelsTabComponent(ctx: any) {
               )
             );
           })
+        ),
+
+      // 1c. Modelos em quarentena temporária no roteador local (T215) com tempo restante e 'Soltar agora'
+      props.routerQuarantines &&
+        Object.keys(props.routerQuarantines).length > 0 &&
+        h(
+          "div",
+          {
+            className: "nm-surface",
+            "data-models-quarantine-panel": "true",
+            style: {
+              padding: "10px 12px",
+              marginBottom: "10px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+              border: "1px solid var(--nm-warn, var(--nm-border))",
+              borderRadius: "var(--radius-md, 8px)",
+              background: "var(--nm-surface, transparent)",
+            },
+          },
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "6px",
+              },
+            },
+            h(
+              "span",
+              { style: { fontSize: "12.5px", fontWeight: 600, color: "var(--nm-warn, var(--nm-fg))" } },
+              `Modelos em quarentena temporária (${Object.keys(props.routerQuarantines).length})`
+            ),
+            h(
+              "span",
+              { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+              "Reavaliação automática a cada 5 min — não altera desativação permanente"
+            )
+          ),
+          h(
+            "div",
+            { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+            ...Object.entries(props.routerQuarantines).map(([qKey, info]) => {
+              const modelId = info?.model || qKey;
+              const remainingLabel = formatQuarantineRemaining(info?.remaining_sec ?? 0);
+              return h(
+                "div",
+                {
+                  key: qKey,
+                  "data-quarantined-model-row": modelId,
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                    padding: "6px 8px",
+                    borderRadius: "6px",
+                    background: "var(--nm-inset, transparent)",
+                    border: "1px solid var(--nm-border)",
+                  },
+                },
+                h(
+                  "div",
+                  { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: "1 1 200px" } },
+                  h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                    h(
+                      "span",
+                      { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)" } },
+                      modelId
+                    ),
+                    h(
+                      "span",
+                      {
+                        className: "nm-pill nm-num",
+                        "data-tone": "warn",
+                        "data-quarantine-remaining": modelId,
+                        style: { fontSize: "10.5px" },
+                      },
+                      `Restam ${remainingLabel}`
+                    )
+                  ),
+                  info?.reason &&
+                    h(
+                      "span",
+                      { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                      info.reason
+                    )
+                ),
+                props.onReleaseRouterQuarantine &&
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "nm-btn",
+                      "data-release-quarantine": modelId,
+                      onClick: () => void props.onReleaseRouterQuarantine?.(modelId),
+                      style: { fontSize: "11px", padding: "4px 10px", flexShrink: 0 },
+                    },
+                    "Soltar agora"
+                  )
+              );
+            })
+          )
         ),
 
       // 2. Confirmação explícita para ações destrutivas em massa

@@ -3,12 +3,15 @@ import {
   LOCAL_ROUTER_BASE_URL,
   type RouterHealthResponse,
   type RouterMetricsResponse,
+  type RouterQuarantineInfo,
   type TierProbeResult,
   clearManualTierLadder,
+  formatQuarantineRemaining,
   getRouterHealth,
   getRouterMetrics,
   installRouterLaunchAgent,
   registerRouterProviderViaPlugin,
+  releaseRouterQuarantine,
   resetRouterCircuits,
   runRouterDiscoveryEval,
   saveManualTierLadder,
@@ -330,6 +333,8 @@ export function createLocalRouterTabComponent(ctx: Context) {
     const isOnline = Boolean(health?.online);
     const openModelCircuits = health?.open_circuits || {};
     const openProviderCircuits = health?.open_provider_circuits || {};
+    const quarantinedModels: Record<string, RouterQuarantineInfo> = health?.quarantined_models || {};
+    const quarantineEntries = Object.entries(quarantinedModels);
     const manualTierGroups = new Set(health?.manualTierGroups || []);
     const totalOpenCircuits =
       Object.keys(openModelCircuits).length + Object.keys(openProviderCircuits).length;
@@ -549,6 +554,110 @@ export function createLocalRouterTabComponent(ctx: Context) {
                 `${sanitizeDisplayModelName(mod)} (${Math.round(info.remaining_sec)}s)`
               )
             )
+          )
+        ),
+
+      // 3.2 Modelos em quarentena persistente com tempo restante e 'Soltar agora' (T215)
+      quarantineEntries.length > 0 &&
+        h(
+          "div",
+          {
+            className: "nm-surface",
+            "data-router-quarantines-panel": "true",
+            style: {
+              padding: "12px 14px",
+              borderColor: "var(--nm-warn-border)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            },
+          },
+          h(
+            "div",
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" } },
+            h(
+              "span",
+              { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-warn)" } },
+              `Modelos em quarentena (${quarantineEntries.length})`
+            ),
+            h(
+              "span",
+              { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+              "Reavaliação automática a cada 5 min — desativação permanente fica separada"
+            )
+          ),
+          h(
+            "div",
+            { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+            ...quarantineEntries.map(([qKey, info]) => {
+              const modelId = info?.model || qKey;
+              const isReleasing = busyAction === `release:${modelId}`;
+              return h(
+                "div",
+                {
+                  key: qKey,
+                  "data-router-quarantine-row": modelId,
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                    padding: "7px 10px",
+                    borderRadius: "6px",
+                    backgroundColor: "var(--surface-inset, var(--nm-inset))",
+                    border: "1px solid var(--border-primary, var(--nm-border))",
+                  },
+                },
+                h(
+                  "div",
+                  { style: { display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: "1 1 200px" } },
+                  h(
+                    "div",
+                    { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
+                    h(
+                      "span",
+                      { style: { fontSize: "12px", fontWeight: 600, color: "var(--nm-fg)" } },
+                      sanitizeDisplayModelName(modelId)
+                    ),
+                    h(
+                      "span",
+                      {
+                        className: "nm-pill nm-num",
+                        "data-tone": "warn",
+                        "data-quarantine-remaining": modelId,
+                        style: { fontSize: "10.5px" },
+                      },
+                      `Restam ${formatQuarantineRemaining(info?.remaining_sec ?? 0)}`
+                    ),
+                    info?.strikes > 0 &&
+                      h(
+                        "span",
+                        { className: "nm-pill nm-num", style: { fontSize: "10px" } },
+                        `${info.strikes}x`
+                      )
+                  ),
+                  info?.reason &&
+                    h(
+                      "span",
+                      { style: { fontSize: "11px", color: "var(--nm-muted)" } },
+                      info.reason
+                    )
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "nm-btn",
+                    "data-release-quarantine": modelId,
+                    disabled: Boolean(busyAction),
+                    onClick: () => void runAction(`release:${modelId}`, () => releaseRouterQuarantine(ctx, modelId)),
+                    style: { fontSize: "11px", padding: "4px 10px", flexShrink: 0 },
+                  },
+                  isReleasing ? "Soltando..." : "Soltar agora"
+                )
+              );
+            })
           )
         ),
 

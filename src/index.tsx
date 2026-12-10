@@ -134,12 +134,16 @@ import {
   buildChannelModelMatrixGrid,
 } from "./services/channel-monitor";
 import {
+  formatQuarantineRemaining,
   getRouterHealth,
   getRouterMetrics,
   qualifyModelForTier,
+  quarantineRouterModels,
   registerRouterProviderViaPlugin,
+  releaseRouterQuarantine,
   resetRouterCircuits,
   testRouterTier,
+  type RouterQuarantineInfo,
 } from "./services/local-router";
 import { NEXUSMIND_THEME_CSS, SEMANTIC_HEX_ALLOWLIST } from "./styles/nexusmind-theme";
 import {
@@ -1449,6 +1453,55 @@ function formatNumber(n: number = 0): string {
   return new Intl.NumberFormat("pt-BR").format(n);
 }
 
+export { formatQuarantineRemaining, quarantineRouterModels, releaseRouterQuarantine };
+
+export async function quarantineFailedModelsFromTests(params: {
+  ctx: any;
+  modelTests: Record<string, { status: string; error?: string; latency?: number }>;
+  models?: any[];
+  activeGroupsMap?: Record<string, any>;
+  quarantineFn?: typeof quarantineRouterModels;
+}): Promise<{
+  ok: boolean;
+  count: number;
+  message: string;
+  quarantined_models?: Record<string, RouterQuarantineInfo>;
+}> {
+  const failedEntries = Object.entries(params.modelTests || {}).filter(
+    ([_, t]) => t && t.status === "error"
+  );
+  if (failedEntries.length === 0) {
+    return {
+      ok: false,
+      count: 0,
+      message: "Nenhum modelo com erro identificado nos testes recentes.",
+    };
+  }
+  const modelsById = new Map<string, any>();
+  for (const m of params.models || []) {
+    if (m?.id) modelsById.set(String(m.id), m);
+  }
+  const payloadModels = failedEntries.map(([mid, testRes]) => {
+    const mObj = modelsById.get(mid);
+    let provider: string | undefined;
+    if (mObj && params.activeGroupsMap) {
+      const grps = getModelGroups(mObj, params.activeGroupsMap);
+      if (grps.length > 0) provider = grps[0];
+    }
+    const errText = String(testRes?.error || "Falha no teste recente").trim();
+    const statusMatch = errText.match(/\bHTTP\s*(\d{3})\b/i);
+    const httpStatus = statusMatch ? Number(statusMatch[1]) : undefined;
+    return {
+      model: mid,
+      provider,
+      reason: errText.slice(0, 160),
+      httpStatus,
+    };
+  });
+  const qFn = params.quarantineFn || quarantineRouterModels;
+  return qFn(params.ctx, payloadModels, "manual_error_quarantine");
+}
+
 export function apply(ctx: Context) {
   const React = ctx.react;
   const h = React.createElement;
@@ -1533,6 +1586,7 @@ export function apply(ctx: Context) {
     // T160: 6 abas v3 — Visão geral (inicial) | Uso | Modelos | Roteamento | Qualidade | Agentes [+ Vitrine dev]
     const [activeSection, setActiveSection] = React.useState<WorkspaceSection>(DEFAULT_WORKSPACE_SECTION);
     const [routerHealth, setRouterHealth] = React.useState<{ ok?: boolean; status?: string; openCircuits?: number } | null>(null);
+    const [routerQuarantines, setRouterQuarantines] = React.useState<Record<string, RouterQuarantineInfo>>({});
     const hostUI = React.useMemo(() => resolveHostUI(ctx), [ctx]);
     const devShowcaseEnabled = React.useMemo(() => isDevShowcaseEnabled(), []);
     const [showGatewayDetails, setShowGatewayDetails] = React.useState<boolean>(false);
@@ -1784,6 +1838,7 @@ export function apply(ctx: Context) {
               status: res.online ? "online" : "offline",
               openCircuits: openCount,
             });
+            setRouterQuarantines(res.quarantined_models || {});
           }
         })
         .catch(() => {});
@@ -2607,26 +2662,53 @@ print("SAVE_KEY_OK", json.dumps(res))
       });
     };
 
-    const handleBatchDisableUnavailable = () => {
-      const failed = Object.entries(modelTests)
-        .filter(([_, t]) => t.status === "error")
-        .map(([mid]) => mid);
-
-      if (failed.length === 0) {
+    const handleBatchDisableUnavailable = async () => {
+      const res = await quarantineFailedModelsFromTests({
+        ctx,
+        modelTests,
+        models,
+        activeGroupsMap: getActiveGroupsMap(),
+      });
+      if (res.count === 0 && !res.ok) {
         setStatusMessage({
           type: "info",
-          text: "Nenhum modelo com erro identificado nos testes recentes.",
+          text: res.message,
         });
         return;
       }
+      if (res.ok) {
+        if (res.quarantined_models) {
+          setRouterQuarantines(res.quarantined_models);
+        }
+        setStatusMessage({
+          type: "success",
+          text: res.message,
+        });
+      } else {
+        setStatusMessage({
+          type: "error",
+          text: res.message,
+        });
+      }
+    };
 
-      const next = Array.from(new Set([...disabledModels, ...failed]));
-      setDisabledModels(next);
-      localStorage.setItem("nexusmind_disabled_models", JSON.stringify(next));
-      setStatusMessage({
-        type: "success",
-        text: `${failed.length} modelo(s) indisponível(is) foram desativados do catálogo local.`,
-      });
+    const handleReleaseRouterQuarantine = async (modelId: string) => {
+      const res = await releaseRouterQuarantine(ctx, modelId);
+      if (res.ok) {
+        if (res.quarantined_models) {
+          setRouterQuarantines(res.quarantined_models);
+        } else {
+          setRouterQuarantines((prev) => {
+            const next = { ...prev };
+            delete next[modelId.toLowerCase()];
+            delete next[modelId];
+            return next;
+          });
+        }
+        setStatusMessage({ type: "success", text: res.message });
+      } else {
+        setStatusMessage({ type: "error", text: res.message });
+      }
     };
 
     const handleToggleModel = (mid: string) => {
@@ -3596,6 +3678,8 @@ print("SYNC_SUCCESS", json.dumps(res))
                       onBatchQualifyVisible: handleBatchQualifyVisible,
                       onQuickProtectVips: handleQuickProtectVips,
                       onBatchDisableUnavailable: handleBatchDisableUnavailable,
+                      routerQuarantines,
+                      onReleaseRouterQuarantine: handleReleaseRouterQuarantine,
                       onPullModels: handleSyncModelsToBuzz,
                       catalogSnapshot,
                       isConnected,
