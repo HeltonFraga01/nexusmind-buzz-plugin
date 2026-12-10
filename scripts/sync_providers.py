@@ -37,6 +37,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    from scripts import group_registry as _group_registry
+except ImportError:
+    import group_registry as _group_registry
+
 CATALOG_SCHEMA_VERSION = "1.1"
 SUPPORTED_CATALOG_VERSIONS = {1, 1.1, "1", "1.1"}
 PACKAGE_REL_ENTRY = "./packages/nexusmind"
@@ -366,15 +371,15 @@ def resolve_pi_api_and_base_url(
         if exp and exp.endswith("/antigravity/v1beta"):
             return ("google-generative-ai", exp)
         return ("google-generative-ai", f"{origin}/antigravity/v1beta")
-    if plat == "anthropic" or pid == "nexusmind_anthropic":
+    if plat == "anthropic":
         if exp:
             return ("anthropic-messages", exp[:-3] if exp.endswith("/v1") else exp)
         return ("anthropic-messages", origin)
-    if plat == "openai" or pid == "nexusmind_openai":
+    if plat == "openai":
         if exp and exp.endswith("/v1"):
             return ("openai-responses", exp)
         return ("openai-responses", f"{origin}/v1")
-    if plat == "grok" or pid == "nexusmind_grok":
+    if plat == "grok":
         if exp and exp.endswith("/v1"):
             return ("openai-completions", exp)
         return ("openai-completions", f"{origin}/v1")
@@ -936,6 +941,8 @@ def sync_providers_to_disk(
     pi_dir: Optional[str] = None,
     pi_models_paths: Optional[List[str]] = None,
     pi_auth_paths: Optional[List[str]] = None,
+    extra_auth_paths: Optional[List[str]] = None,
+    groups_registry_path: Optional[str] = None,
     package_source_dir: Optional[str] = None,
     control_plane_path: Optional[str] = None,
     routing_policy_path: Optional[str] = None,
@@ -944,7 +951,8 @@ def sync_providers_to_disk(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
-    Sincroniza catálogo unificado v1.1 para Pi 1.8.0 (`packages/nexusmind/catalog.json` + `settings.json` + `auth.json` 0600 + migração `models.json`)
+    Sincroniza catálogo unificado v1.1 para Pi 1.8.0 (`packages/nexusmind/catalog.json` + `settings.json` + `auth.json` 0600 + migração `models.json`),
+    registro dinâmico único (`nexusmind-groups.json` sem segredos)
     e Goose (`custom_providers/<pid>.json` com os mesmos modelos `chat` por grupo, sem corte de 40 modelos + `secrets.yaml` 0600).
     """
     # Compatibilidade com chamadores antigos que passavam pi_auth_paths/pi_models_paths sem pi_dir
@@ -961,6 +969,18 @@ def sync_providers_to_disk(
     auth_path = os.path.join(target_pi_dir, "auth.json")
     existing_auth = _load_json_safe(auth_path)
 
+    # T212: mescla chaves tanto de <target_pi_dir>/auth.json quanto de ~/.buzz/.pi/auth.json (e extras)
+    merged_auth_paths: List[Path] = [Path(auth_path)]
+    for extra in (extra_auth_paths or []):
+        if extra:
+            merged_auth_paths.append(Path(os.path.expanduser(extra)))
+    for extra in (pi_auth_paths or []):
+        if extra:
+            merged_auth_paths.append(Path(os.path.expanduser(extra)))
+    if extra_auth_paths is None and pi_dir is None:
+        merged_auth_paths.extend(_group_registry.default_auth_paths(pi_dir=target_pi_dir))
+    merged_disk_keys = _group_registry.load_all_auth_keys(auth_paths=merged_auth_paths, prefix="")
+
     keys: Dict[str, str] = dict(payload.get("effectiveKeys") or {})
     group_models: Dict[str, List[Any]] = payload.get("groupModels") or {}
     raw_group_models: Dict[str, List[Dict[str, Any]]] = payload.get("rawGroupModels") or {}
@@ -970,7 +990,7 @@ def sync_providers_to_disk(
         str(s.get("id")).strip(): s for s in providers_list if isinstance(s, dict) and s.get("id")
     }
 
-    # Resolve chaves efetivas (payload + auth.json existente), sem nunca perder chaves já salvas
+    # Resolve chaves efetivas (payload + todos os auth.json mesclados), sem nunca perder chaves já salvas
     effective_keys: Dict[str, str] = {}
     for pid, spec in specs_by_id.items():
         cand = str(keys.get(pid) or spec.get("key") or "").strip()
@@ -978,6 +998,10 @@ def sync_providers_to_disk(
             ex_entry = existing_auth.get(pid)
             if isinstance(ex_entry, dict) and is_usable_secret(ex_entry.get("key")):
                 cand = str(ex_entry["key"]).strip()
+        if not is_usable_secret(cand):
+            disk_cand = str(merged_disk_keys.get(pid) or "").strip()
+            if is_usable_secret(disk_cand):
+                cand = disk_cand
         effective_keys[pid] = cand if is_usable_secret(cand) else ""
 
     # Carrega tiers reais do Control Plane / Routing Policy
@@ -1037,7 +1061,7 @@ def sync_providers_to_disk(
                             }
                         )
 
-            if not prov_key and not raw_items and pid != LOCAL_ROUTER_PROVIDER_ID:
+            if not prov_key and pid != LOCAL_ROUTER_PROVIDER_ID:
                 code = "missing_local_secret" if has_active_key else "missing_group_key"
                 msg = (
                     f"chave {group_name} sem segredo neste computador"
@@ -1212,6 +1236,80 @@ def sync_providers_to_disk(
                 "has_secret": bool(effective_keys.get(pid)),
             }
 
+    # 6. T212: grava registro dinâmico único (~/.buzz/.scratch/nexusmind-groups.json) atomicamente e SEM segredos
+    gateway_origin_reg = str(payload.get("gatewayOrigin") or GATEWAY_ORIGIN_DEFAULT)
+    registry_entries: List[Dict[str, Any]] = []
+    seen_reg_pids = set()
+    for spec in providers_list:
+        pid = str(spec.get("id") or "").strip()
+        if not pid or pid == LOCAL_ROUTER_PROVIDER_ID or pid in seen_reg_pids:
+            continue
+        seen_reg_pids.add(pid)
+        group_name = str(spec.get("groupName") or spec.get("display_name") or pid).strip()
+        plat = normalize_platform_key(spec.get("platform"), pid)
+        api_kind, pi_base_url = resolve_pi_api_and_base_url(
+            plat,
+            pid,
+            gateway_origin=gateway_origin_reg,
+            explicit_base_url=spec.get("pi_baseUrl"),
+        )
+        has_key_flag = bool(effective_keys.get(pid))
+        cat_prov = catalog_prov_by_id.get(pid)
+        if cat_prov:
+            reg_models = [str(m.get("id")).strip() for m in (cat_prov.get("models") or []) if isinstance(m, dict) and m.get("id")]
+        else:
+            raw_m = raw_group_models.get(pid) or group_models.get(pid) or []
+            reg_models = [
+                str(r.get("id") if isinstance(r, dict) else r or "").strip()
+                for r in raw_m
+                if str(r.get("id") if isinstance(r, dict) else r or "").strip()
+            ]
+        registry_entries.append(
+            {
+                "provider_id": pid,
+                "group_id": spec.get("group_id") if spec.get("group_id") is not None else spec.get("groupId"),
+                "name": group_name,
+                "platform": plat,
+                "has_key": has_key_flag,
+                "endpoints": {
+                    "api": api_kind,
+                    "base_url": pi_base_url,
+                    "openai_base_url": str(spec.get("base_url") or f"{_strip_gateway_origin(gateway_origin_reg)}/v1"),
+                },
+                "models": reg_models,
+            }
+        )
+    for pid, prov in catalog_prov_by_id.items():
+        if pid == LOCAL_ROUTER_PROVIDER_ID or pid in seen_reg_pids:
+            continue
+        seen_reg_pids.add(pid)
+        plat = normalize_platform_key(None, pid)
+        reg_models = [str(m.get("id")).strip() for m in (prov.get("models") or []) if isinstance(m, dict) and m.get("id")]
+        registry_entries.append(
+            {
+                "provider_id": pid,
+                "group_id": None,
+                "name": str(prov.get("name") or pid),
+                "platform": plat,
+                "has_key": bool(effective_keys.get(pid) or merged_disk_keys.get(pid)),
+                "endpoints": {
+                    "api": str(prov.get("api") or "openai-completions"),
+                    "base_url": str(prov.get("baseUrl") or ""),
+                    "openai_base_url": f"{_strip_gateway_origin(gateway_origin_reg)}/v1",
+                },
+                "models": reg_models,
+            }
+        )
+
+    resolved_reg_path: Optional[Path] = None
+    if groups_registry_path:
+        resolved_reg_path = Path(os.path.expanduser(groups_registry_path))
+    elif control_plane_path:
+        resolved_reg_path = Path(os.path.expanduser(control_plane_path)).parent / _group_registry.REGISTRY_FILENAME
+    written_registry_path: Optional[str] = None
+    if registry_entries:
+        written_registry_path = str(_group_registry.write_groups_registry(registry_entries, registry_path=resolved_reg_path))
+
     existing_secrets = merge_goose_secrets(secrets_path, secrets_map)
 
     if update_keychain:
@@ -1228,6 +1326,7 @@ def sync_providers_to_disk(
         "catalog_path": pkg_info["catalog_path"],
         "settings_path": settings_path,
         "auth_path": auth_path,
+        "groups_registry_path": written_registry_path,
         "providers_synced": sorted(catalog_prov_by_id.keys()),
         "providers": provider_summary,
         "tiers": tiers,
@@ -1243,11 +1342,14 @@ def sync_providers_to_disk(
 
 def sync_from_payload(payload: Dict[str, Any], update_keychain: bool = True) -> Dict[str, Any]:
     buzz_scratch = os.path.expanduser("~/.buzz/.scratch")
+    buzz_pi_auth = os.path.expanduser("~/.buzz/.pi/auth.json")
     return sync_providers_to_disk(
         payload,
         goose_dir=os.path.expanduser("~/.config/goose/custom_providers"),
         secrets_path=os.path.expanduser("~/.config/goose/secrets.yaml"),
         pi_dir=resolve_pi_dir(payload.get("piDir")),
+        extra_auth_paths=[buzz_pi_auth],
+        groups_registry_path=os.path.join(buzz_scratch, _group_registry.REGISTRY_FILENAME),
         control_plane_path=os.path.join(buzz_scratch, "model-control-plane.json"),
         routing_policy_path=os.path.join(buzz_scratch, "nexusmind-routing-policy.json"),
         allow_live_fetch=bool(payload.get("allowLiveFetch", False)),
