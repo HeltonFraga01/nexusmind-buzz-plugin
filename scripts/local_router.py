@@ -311,10 +311,28 @@ def _resolve_real_home() -> Path:
 
 def _ssl_context() -> ssl.SSLContext | None:
     try:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        from tls_context import build_ssl_context
+        return build_ssl_context()
+    except Exception:
+        pass
+    try:
         import certifi  # type: ignore
         return ssl.create_default_context(cafile=certifi.where())
     except Exception:
-        return ssl.create_default_context()
+        pass
+    ctx = ssl.create_default_context()
+    if sys.platform == "darwin":
+        for ca_path in ("/opt/homebrew/etc/openssl@3/cert.pem", "/etc/ssl/cert.pem"):
+            if os.path.isfile(ca_path):
+                try:
+                    ctx.load_verify_locations(cafile=ca_path)
+                    return ctx
+                except Exception:
+                    continue
+    return ctx
 
 
 def _auth_read_candidates(buzz_dir: Path, pi_dir: Path | None = None) -> list[Path]:
@@ -2592,7 +2610,8 @@ def _local_http_call(
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctx_ssl = _ssl_context() if url.startswith("https://") else None
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx_ssl) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             try:
                 body = json.loads(raw)

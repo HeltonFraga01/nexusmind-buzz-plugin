@@ -134,11 +134,13 @@ import {
   buildChannelModelMatrixGrid,
 } from "./services/channel-monitor";
 import {
+  formatDiscoveryTlsError,
   getRouterHealth,
   getRouterMetrics,
   qualifyModelForTier,
   registerRouterProviderViaPlugin,
   resetRouterCircuits,
+  runRouterDiscoveryEval,
   testRouterTier,
 } from "./services/local-router";
 import { NEXUSMIND_THEME_CSS, SEMANTIC_HEX_ALLOWLIST } from "./styles/nexusmind-theme";
@@ -587,6 +589,8 @@ export {
   sanitizeDisplayModelName,
   ROUTING_RANKING_CSS,
   createLocalRouterTabComponent,
+  formatDiscoveryTlsError,
+  runRouterDiscoveryEval,
   createAutopilotFailoverTabComponent,
   renderRoutingSubnav,
   ROUTING_SUBSECTIONS,

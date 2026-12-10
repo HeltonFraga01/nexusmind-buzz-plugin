@@ -97,12 +97,24 @@ def _resolve_sessions_db() -> Path:
     return Path.home() / ".local" / "share" / "goose" / "sessions" / "sessions.db"
 
 
+def _load_tls_module() -> Any:
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import tls_context  # type: ignore
+    return tls_context
+
+
 def _ssl_context() -> ssl.SSLContext | None:
-    try:
-        import certifi  # type: ignore
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    return _load_tls_module().build_ssl_context()
+
+
+def _is_tls_error(exc: BaseException) -> bool:
+    return bool(_load_tls_module().is_tls_error(exc))
+
+
+def _format_tls_error_message(details: list[str] | None = None) -> str:
+    return str(_load_tls_module().format_tls_error_message(details))
 
 
 UNSUPPORTED_EXACT_IDS = {
@@ -1567,7 +1579,7 @@ def discover_models_from_4_apis(
                 "error": "missing_api_key",
             }
 
-    def _fetch_group(gid: str, key: str) -> tuple[str, list[dict[str, Any]], str | None]:
+    def _fetch_group(gid: str, key: str) -> tuple[str, list[dict[str, Any]], str | None, str | None]:
         req = urllib.request.Request(
             f"{upstream_base.rstrip('/')}/v1/models",
             headers={"Authorization": f"Bearer {key}", "User-Agent": "NexusMindDiscovery/2.0"},
@@ -1577,22 +1589,27 @@ def discover_models_from_4_apis(
             with urllib.request.urlopen(req, timeout=15, context=ctx_ssl) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
                 items = body.get("data") if isinstance(body, dict) else []
-                return gid, items if isinstance(items, list) else [], None
+                return gid, items if isinstance(items, list) else [], None, None
         except Exception as exc:
-            return gid, [], str(exc)[:140]
+            if _is_tls_error(exc):
+                return gid, [], "tls", str(exc)[:200]
+            return gid, [], str(exc)[:140], None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(4, len(active_keys) or 1)) as pool:
         futs = [pool.submit(_fetch_group, gid, key) for gid, key in active_keys.items()]
         for fut in concurrent.futures.as_completed(futs):
-            gid, items, err = fut.result()
+            gid, items, err, err_detail = fut.result()
             platform = platforms.get(gid, gid.removeprefix("nexusmind_") or "openai")
-            api_summary[gid] = {
+            summary_entry: dict[str, Any] = {
                 "provider": gid,
                 "platform": platform,
                 "online": err is None,
                 "rawCount": len(items),
                 "error": err,
             }
+            if err_detail:
+                summary_entry["errorDetail"] = err_detail
+            api_summary[gid] = summary_entry
             for item in items:
                 mid = str(item.get("id") or "").strip()
                 if not mid:
@@ -1754,14 +1771,18 @@ def probe_tool_calling(
             "error": f"HTTP {err.code}: {err_txt}".strip(": "),
         }
     except Exception as exc:
-        return {
+        is_tls = _is_tls_error(exc)
+        res: dict[str, Any] = {
             "online": False,
             "toolCallOk": False,
             "toolCallRate": 0.0,
             "schemaFidelity": 0.0,
             "latencyMs": int((time.time() - t0) * 1000),
-            "error": str(exc)[:120],
+            "error": "tls" if is_tls else str(exc)[:120],
         }
+        if is_tls:
+            res["errorDetail"] = str(exc)[:180]
+        return res
 
 
 def probe_agentic_multistep(
@@ -1867,6 +1888,8 @@ def probe_agentic_multistep(
                 pass
             return None, f"HTTP {err.code}: {err_txt}".strip(": ")
         except Exception as exc:
+            if _is_tls_error(exc):
+                return None, "tls"
             return None, str(exc)[:100]
 
     def _parse_response(raw: dict[str, Any]) -> tuple[list[tuple[str, str, dict[str, Any]]], str]:
@@ -2689,8 +2712,16 @@ def run_discover_and_eval(
     for gid, info in api_summary.items():
         info["approvedCount"] = approved_by_prov.get(gid, 0)
 
-    report = {
-        "ok": True,
+    tls_apis = [info for info in api_summary.values() if info.get("error") == "tls"]
+    has_tls_error = len(tls_apis) > 0
+    tls_details = [
+        f"{a.get('provider')}: {a.get('errorDetail') or 'TLS error'}"
+        for a in tls_apis
+    ]
+    tls_message = _format_tls_error_message(tls_details) if has_tls_error else None
+
+    report: dict[str, Any] = {
+        "ok": False if (has_tls_error and len(catalog) == 0) else True,
         "updatedAt": now_iso,
         "totalCatalog4Apis": len(catalog),
         "activeCandidates": len(active_candidates),
@@ -2708,6 +2739,18 @@ def run_discover_and_eval(
             for r in auto_pool[:15]
         ],
     }
+    if has_tls_error:
+        report["error"] = "tls"
+        report["errorMessage"] = tls_message
+        report["tlsErrorCount"] = len(tls_apis)
+        report["tlsErrors"] = [
+            {
+                "provider": a.get("provider"),
+                "platform": a.get("platform"),
+                "detail": a.get("errorDetail") or "",
+            }
+            for a in tls_apis
+        ]
     tmp_rep = report_path.with_suffix(".json.tmp")
     tmp_rep.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp_rep.replace(report_path)
@@ -2949,7 +2992,7 @@ def main() -> int:
 
     res = run_discover_and_eval(max_models=args.max_models, force=args.force, workers=args.workers)
     print(json.dumps(res, indent=2, ensure_ascii=False))
-    return 0
+    return 0 if res.get("ok", True) else 1
 
 
 if __name__ == "__main__":

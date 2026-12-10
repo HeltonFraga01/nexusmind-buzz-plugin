@@ -27,12 +27,11 @@ UNATTRIBUTED_AGENT = "não atribuído"
 
 
 def _ssl_context() -> ssl.SSLContext | None:
-    try:
-        import certifi  # type: ignore
-
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from tls_context import build_ssl_context
+    return build_ssl_context()
 
 
 def extract_agent_from_session_id(session_id: Any) -> str:

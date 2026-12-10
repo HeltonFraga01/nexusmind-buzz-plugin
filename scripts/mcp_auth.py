@@ -24,14 +24,11 @@ def _write_session_secure(data):
     os.chmod(SESSION_FILE, 0o600)
 
 def get_ssl_context():
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from tls_context import build_ssl_context
+    return build_ssl_context()
 
 def run_oauth_flow():
     ctx = get_ssl_context()

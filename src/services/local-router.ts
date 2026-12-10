@@ -37,6 +37,11 @@ export interface RouterHealthResponse {
     delay_sec: number;
   };
   discovery_report?: {
+    ok?: boolean;
+    error?: string | null;
+    errorMessage?: string | null;
+    tlsErrorCount?: number;
+    tlsErrors?: Array<{ provider?: string; platform?: string; detail?: string }>;
     updatedAt?: string;
     totalCatalog4Apis?: number;
     activeCandidates?: number;
@@ -44,7 +49,15 @@ export interface RouterHealthResponse {
     approvedCount?: number;
     autoApprovedCount?: number;
     vipApprovedCount?: number;
-    apis?: Array<{ provider: string; platform: string; online: boolean; rawCount: number; approvedCount?: number }>;
+    apis?: Array<{
+      provider: string;
+      platform: string;
+      online: boolean;
+      rawCount: number;
+      approvedCount?: number;
+      error?: string | null;
+      errorDetail?: string | null;
+    }>;
   } | null;
   manualTierGroups?: string[];
   tierFallbackGroups: Record<string, Array<{ model: string; provider: string; score?: number; manual?: boolean }>>;
@@ -327,6 +340,27 @@ export async function registerRouterProviderViaPlugin(ctx: any): Promise<{ ok: b
   }
 }
 
+export function formatDiscoveryTlsError(
+  report: RouterHealthResponse["discovery_report"] | any
+): string | null {
+  if (!report || typeof report !== "object") return null;
+  const apis = Array.isArray(report.apis) ? report.apis : [];
+  const tlsApis = apis.filter((a: any) => a?.error === "tls");
+  const hasTls =
+    report.error === "tls" ||
+    Number(report.tlsErrorCount || 0) > 0 ||
+    tlsApis.length > 0;
+  if (!hasTls) return null;
+  if (typeof report.errorMessage === "string" && report.errorMessage.trim()) {
+    return report.errorMessage.trim();
+  }
+  const providers = tlsApis
+    .map((a: any) => a?.platform || a?.provider)
+    .filter(Boolean);
+  const suffix = providers.length > 0 ? ` (${providers.join(", ")})` : "";
+  return `Falha de certificado TLS ao consultar o gateway NexusMind${suffix}. Verifique certifi ou /etc/ssl/cert.pem no macOS.`;
+}
+
 export async function runRouterDiscoveryEval(
   ctx: any,
   options: { maxModels?: number; force?: boolean } = {}
@@ -336,6 +370,10 @@ export async function runRouterDiscoveryEval(
     if (options.force) cliArgs.push("--force");
     const { code, stdout } = await runRouterCliArgs(ctx, cliArgs);
     const parsed = parseJsonSafe(stdout);
+    const tlsErr = formatDiscoveryTlsError(parsed);
+    if (tlsErr) {
+      return { ok: false, report: parsed, message: tlsErr };
+    }
     if (code === 0 && parsed?.ok) {
       return {
         ok: true,
@@ -343,7 +381,7 @@ export async function runRouterDiscoveryEval(
         message: `Descoberta 4 APIs concluída: ${parsed.totalCatalog4Apis ?? 0} modelos no catálogo, ${parsed.activeCandidates ?? 0} ativos, ${parsed.approvedCount ?? 0} aprovados (${parsed.autoApprovedCount ?? 0} Auto · ${parsed.vipApprovedCount ?? 0} VIP).`,
       };
     }
-    return { ok: false, message: `Falha na descoberta/eval (exit ${code}): ${stdout.slice(0, 140)}` };
+    return { ok: false, report: parsed || undefined, message: `Falha na descoberta/eval (exit ${code}): ${stdout.slice(0, 140)}` };
   } catch (err: any) {
     return { ok: false, message: `Erro ao descobrir/testar modelos: ${err?.message || String(err)}` };
   }
