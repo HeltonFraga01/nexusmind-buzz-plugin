@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -206,7 +207,7 @@ def sanitize_group_entry(raw: dict[str, Any]) -> Optional[dict[str, Any]]:
             seen_models.add(mid)
             models_clean.append(mid)
 
-    return {
+    entry: dict[str, Any] = {
         "provider_id": provider_id,
         "group_id": group_id,
         "name": name,
@@ -215,6 +216,31 @@ def sanitize_group_entry(raw: dict[str, Any]) -> Optional[dict[str, Any]]:
         "endpoints": endpoints,
         "models": models_clean,
     }
+
+    if "free_tier" in raw and raw.get("free_tier") is not None:
+        entry["free_tier"] = bool(raw.get("free_tier"))
+
+    if "discovery_rps" in raw and raw.get("discovery_rps") is not None:
+        raw_rps = raw.get("discovery_rps")
+        if not isinstance(raw_rps, bool):
+            try:
+                rps_val = float(raw_rps)
+                if math.isfinite(rps_val) and rps_val > 0:
+                    entry["discovery_rps"] = rps_val
+            except (TypeError, ValueError):
+                pass
+
+    if "discovery_max_models" in raw and raw.get("discovery_max_models") is not None:
+        raw_max = raw.get("discovery_max_models")
+        if not isinstance(raw_max, bool):
+            try:
+                max_val = int(raw_max)
+                if max_val > 0:
+                    entry["discovery_max_models"] = max_val
+            except (TypeError, ValueError):
+                pass
+
+    return entry
 
 
 def write_groups_registry(

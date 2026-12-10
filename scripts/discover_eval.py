@@ -20,13 +20,15 @@ import re
 import sqlite3
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -212,6 +214,196 @@ def load_group_platforms(buzz_dir: Path | None = None) -> dict[str, str]:
                     provider_id=pid,
                 )
     return platforms
+
+
+DEFAULT_FREE_TIER_RPS = 0.25
+DEFAULT_FREE_TIER_INTERVAL_SEC = 1.0 / DEFAULT_FREE_TIER_RPS
+DEFAULT_FREE_TIER_MAX_MODELS = 5
+DEFAULT_RATE_LIMIT_DEFER_SEC = 3600.0
+RECENT_429_WINDOW_SEC = 21600.0
+
+
+def _parse_retry_after_seconds(err: BaseException) -> float | None:
+    hdrs = getattr(err, "headers", None)
+    if hdrs is None:
+        return None
+    raw = None
+    try:
+        raw = hdrs.get("Retry-After")
+    except Exception:
+        raw = None
+    if not raw:
+        return None
+    txt = str(raw).strip()
+    if not txt:
+        return None
+    try:
+        val = float(txt)
+        if math.isfinite(val) and val > 0:
+            return val
+    except Exception:
+        pass
+    try:
+        dt = parsedate_to_datetime(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        if math.isfinite(delta) and delta > 0:
+            return delta
+    except Exception:
+        pass
+    return None
+
+
+def _is_rate_limit_result(res: dict[str, Any] | None) -> bool:
+    if not isinstance(res, dict):
+        return False
+    if res.get("httpStatus") == 429:
+        return True
+    err_txt = str(res.get("error") or "").lower()
+    return "http 429" in err_txt or "too many requests" in err_txt
+
+
+def load_group_discovery_policies(buzz_dir: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Lê políticas dinâmicas de ritmo por grupo a partir de nexusmind-groups.json (sem lista fixa)."""
+    policies: dict[str, dict[str, Any]] = {}
+    groups, _, exists = _group_registry.load_groups_registry(buzz_dir=buzz_dir)
+    if not (exists and groups):
+        return policies
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        pid = str(g.get("provider_id") or "").strip()
+        if not pid:
+            continue
+        free_tier = bool(g.get("free_tier") is True)
+        rps: float | None = None
+        raw_rps = g.get("discovery_rps")
+        if raw_rps is not None and not isinstance(raw_rps, bool):
+            try:
+                val_rps = float(raw_rps)
+                if math.isfinite(val_rps) and val_rps > 0:
+                    rps = val_rps
+            except Exception:
+                rps = None
+        max_mod: int | None = None
+        raw_max = g.get("discovery_max_models")
+        if raw_max is not None and not isinstance(raw_max, bool):
+            try:
+                val_max = int(raw_max)
+                if val_max > 0:
+                    max_mod = val_max
+            except Exception:
+                max_mod = None
+        if rps is not None:
+            min_interval = 1.0 / rps
+        elif free_tier:
+            min_interval = DEFAULT_FREE_TIER_INTERVAL_SEC
+        else:
+            min_interval = 0.0
+        if max_mod is not None:
+            cap_models: int | None = max_mod
+        elif free_tier:
+            cap_models = DEFAULT_FREE_TIER_MAX_MODELS
+        else:
+            cap_models = None
+        policies[pid] = {
+            "free_tier": free_tier,
+            "discovery_rps": rps,
+            "min_interval_sec": min_interval,
+            "max_models_per_run": cap_models,
+        }
+    return policies
+
+
+def _load_previous_deferred_groups(report_path: Path) -> dict[str, dict[str, Any]]:
+    """Carrega grupos adiados por HTTP 429 do router-discovery-report.json anterior."""
+    out: dict[str, dict[str, Any]] = {}
+    if not report_path.exists():
+        return out
+    try:
+        data = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception:
+        return out
+    if not isinstance(data, dict):
+        return out
+    raw_deferred = data.get("deferredGroups")
+    if isinstance(raw_deferred, dict):
+        for gid, info in raw_deferred.items():
+            if not isinstance(gid, str) or not isinstance(info, dict):
+                continue
+            adiado_ate = info.get("adiado_ate")
+            ts = info.get("adiadoAteTs")
+            parsed_ts = float(ts) if isinstance(ts, (int, float)) else _parse_ts(adiado_ate)
+            if parsed_ts is not None and isinstance(adiado_ate, str) and adiado_ate.strip():
+                out[gid] = {
+                    "provider": gid,
+                    "adiado_ate": adiado_ate.strip(),
+                    "adiadoAteTs": parsed_ts,
+                    "reason": str(info.get("reason") or "HTTP 429"),
+                }
+    for api_entry in data.get("apis") or []:
+        if not isinstance(api_entry, dict):
+            continue
+        gid = str(api_entry.get("provider") or "").strip()
+        adiado_ate = api_entry.get("adiado_ate")
+        if not gid or not isinstance(adiado_ate, str) or not adiado_ate.strip():
+            continue
+        ts = api_entry.get("adiadoAteTs")
+        parsed_ts = float(ts) if isinstance(ts, (int, float)) else _parse_ts(adiado_ate)
+        if parsed_ts is None:
+            continue
+        prev = out.get(gid)
+        if prev is None or parsed_ts > float(prev.get("adiadoAteTs") or 0):
+            out[gid] = {
+                "provider": gid,
+                "adiado_ate": adiado_ate.strip(),
+                "adiadoAteTs": parsed_ts,
+                "reason": str(api_entry.get("rateLimitReason") or api_entry.get("error") or "HTTP 429"),
+            }
+    return out
+
+
+class _GroupDiscoveryPacer:
+    """Controla o espaçamento mínimo entre requisições HTTP de descoberta/sonda por grupo."""
+
+    def __init__(
+        self,
+        policies: dict[str, dict[str, Any]],
+        clock_fn: Callable[[], float] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> None:
+        self._policies = policies
+        self._clock = clock_fn or time.monotonic
+        self._sleep = sleep_fn or time.sleep
+        self._locks: dict[str, threading.Lock] = {}
+        self._last_ts: dict[str, float] = {}
+        self._meta_lock = threading.Lock()
+
+    def _get_lock(self, gid: str) -> threading.Lock:
+        with self._meta_lock:
+            lk = self._locks.get(gid)
+            if lk is None:
+                lk = threading.Lock()
+                self._locks[gid] = lk
+            return lk
+
+    def wait_slot(self, gid: str) -> None:
+        pol = self._policies.get(gid) or {}
+        min_interval = float(pol.get("min_interval_sec") or 0.0)
+        if min_interval <= 0.0:
+            return
+        lk = self._get_lock(gid)
+        with lk:
+            last = self._last_ts.get(gid)
+            now = float(self._clock())
+            if last is not None:
+                elapsed = now - last
+                remaining = min_interval - elapsed
+                if remaining > 0.0:
+                    self._sleep(remaining)
+                    now = float(self._clock())
+            self._last_ts[gid] = now
 
 
 def load_api_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[str, str]:
@@ -1556,6 +1748,9 @@ def discover_models_from_4_apis(
     api_keys: dict[str, str],
     upstream_base: str = UPSTREAM_BASE,
     group_platforms: dict[str, str] | None = None,
+    skip_groups: dict[str, dict[str, Any]] | None = None,
+    before_group_request: Callable[[str], None] | None = None,
+    on_group_rate_limit: Callable[[str, float | None, str], dict[str, Any]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Consulta GET /v1/models em paralelo nos grupos dinâmicos ativos e retorna (catalog_by_model, api_summary)."""
     ctx_ssl = _ssl_context() if upstream_base.startswith("https://") else None
@@ -1564,10 +1759,26 @@ def discover_models_from_4_apis(
     platforms = dict(PLATFORM_BY_PROVIDER)
     if group_platforms:
         platforms.update(group_platforms)
+    skipped_map = skip_groups or {}
 
     active_keys: dict[str, str] = {}
     for gid, key in api_keys.items():
         platform = platforms.get(gid, gid.removeprefix("nexusmind_") or "openai")
+        if gid in skipped_map:
+            defer_info = skipped_map[gid]
+            api_summary[gid] = {
+                "provider": gid,
+                "platform": platform,
+                "online": False,
+                "rawCount": 0,
+                "error": "rate_limited_deferred",
+                "rateLimited": True,
+                "deferred": True,
+                "adiado_ate": defer_info.get("adiado_ate"),
+                "adiadoAteTs": defer_info.get("adiadoAteTs"),
+                "rateLimitReason": defer_info.get("reason") or "HTTP 429",
+            }
+            continue
         if isinstance(key, str) and key.strip():
             active_keys[gid] = key.strip()
         else:
@@ -1579,7 +1790,9 @@ def discover_models_from_4_apis(
                 "error": "missing_api_key",
             }
 
-    def _fetch_group(gid: str, key: str) -> tuple[str, list[dict[str, Any]], str | None, str | None]:
+    def _fetch_group(gid: str, key: str) -> tuple[str, list[dict[str, Any]], str | None, str | None, dict[str, Any] | None]:
+        if before_group_request is not None:
+            before_group_request(gid)
         req = urllib.request.Request(
             f"{upstream_base.rstrip('/')}/v1/models",
             headers={"Authorization": f"Bearer {key}", "User-Agent": "NexusMindDiscovery/2.0"},
@@ -1589,16 +1802,33 @@ def discover_models_from_4_apis(
             with urllib.request.urlopen(req, timeout=15, context=ctx_ssl) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
                 items = body.get("data") if isinstance(body, dict) else []
-                return gid, items if isinstance(items, list) else [], None, None
+                return gid, items if isinstance(items, list) else [], None, None, None
+        except urllib.error.HTTPError as err:
+            err_txt = ""
+            try:
+                err_txt = err.read().decode("utf-8", errors="replace")[:120]
+            except Exception:
+                pass
+            err_msg = f"HTTP {err.code}: {err_txt}".strip(": ")
+            if err.code == 429:
+                retry_after = _parse_retry_after_seconds(err)
+                defer_meta: dict[str, Any] = {"httpStatus": 429, "rateLimited": True, "rateLimitReason": err_msg}
+                if on_group_rate_limit is not None:
+                    rec = on_group_rate_limit(gid, retry_after, err_msg)
+                    if isinstance(rec, dict):
+                        defer_meta["adiado_ate"] = rec.get("adiado_ate")
+                        defer_meta["adiadoAteTs"] = rec.get("adiadoAteTs")
+                return gid, [], err_msg[:140], None, defer_meta
+            return gid, [], err_msg[:140], None, {"httpStatus": int(err.code)}
         except Exception as exc:
             if _is_tls_error(exc):
-                return gid, [], "tls", str(exc)[:200]
-            return gid, [], str(exc)[:140], None
+                return gid, [], "tls", str(exc)[:200], None
+            return gid, [], str(exc)[:140], None, None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(4, len(active_keys) or 1)) as pool:
         futs = [pool.submit(_fetch_group, gid, key) for gid, key in active_keys.items()]
         for fut in concurrent.futures.as_completed(futs):
-            gid, items, err, err_detail = fut.result()
+            gid, items, err, err_detail, extra_meta = fut.result()
             platform = platforms.get(gid, gid.removeprefix("nexusmind_") or "openai")
             summary_entry: dict[str, Any] = {
                 "provider": gid,
@@ -1609,6 +1839,8 @@ def discover_models_from_4_apis(
             }
             if err_detail:
                 summary_entry["errorDetail"] = err_detail
+            if extra_meta:
+                summary_entry.update(extra_meta)
             api_summary[gid] = summary_entry
             for item in items:
                 mid = str(item.get("id") or "").strip()
@@ -1658,6 +1890,7 @@ def probe_tool_calling(
     api_key: str,
     upstream_base: str = UPSTREAM_BASE,
     timeout: float = 12.0,
+    before_request: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Sonda rápida e real de Tool-Calling + Schema JSON (1 chamada por modelo)."""
     is_anth = provider_id == "nexusmind_anthropic"
@@ -1716,8 +1949,10 @@ def probe_tool_calling(
             "messages": [{"role": "user", "content": prompt}],
         }
 
-    t0 = time.time()
     ctx_ssl = _ssl_context() if url.startswith("https://") else None
+    if before_request is not None:
+        before_request()
+    t0 = time.time()
     try:
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout, context=ctx_ssl) as resp:
@@ -1768,6 +2003,8 @@ def probe_tool_calling(
             "toolCallRate": 0.0,
             "schemaFidelity": 0.0,
             "latencyMs": int((time.time() - t0) * 1000),
+            "httpStatus": int(err.code),
+            "retryAfterSec": _parse_retry_after_seconds(err),
             "error": f"HTTP {err.code}: {err_txt}".strip(": "),
         }
     except Exception as exc:
@@ -1791,6 +2028,7 @@ def probe_agentic_multistep(
     api_key: str,
     upstream_base: str = UPSTREAM_BASE,
     timeout: float = 12.0,
+    before_request: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Sonda agêntica curta de 3 passos (2 tools encadeadas + resposta final em texto, timeout <= 12s/chamada)."""
     is_anth = provider_id == "nexusmind_anthropic"
@@ -1867,7 +2105,7 @@ def probe_agentic_multistep(
     ctx_ssl = _ssl_context() if url.startswith("https://") else None
     t_start = time.time()
 
-    def _post_turn(msgs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+    def _post_turn(msgs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None, int | None, float | None]:
         body: dict[str, Any] = {
             "model": model_id,
             "max_tokens": 220,
@@ -1876,21 +2114,23 @@ def probe_agentic_multistep(
         }
         if not is_anth:
             body["tool_choice"] = "auto"
+        if before_request is not None:
+            before_request()
         try:
             req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=call_timeout, context=ctx_ssl) as resp:
-                return json.loads(resp.read().decode("utf-8")), None
+                return json.loads(resp.read().decode("utf-8")), None, None, None
         except urllib.error.HTTPError as err:
             err_txt = ""
             try:
                 err_txt = err.read().decode("utf-8", errors="replace")[:100]
             except Exception:
                 pass
-            return None, f"HTTP {err.code}: {err_txt}".strip(": ")
+            return None, f"HTTP {err.code}: {err_txt}".strip(": "), int(err.code), _parse_retry_after_seconds(err)
         except Exception as exc:
             if _is_tls_error(exc):
-                return None, "tls"
-            return None, str(exc)[:100]
+                return None, "tls", None, None
+            return None, str(exc)[:100], None, None
 
     def _parse_response(raw: dict[str, Any]) -> tuple[list[tuple[str, str, dict[str, Any]]], str]:
         calls: list[tuple[str, str, dict[str, Any]]] = []
@@ -1924,9 +2164,13 @@ def probe_agentic_multistep(
                 calls.append((cid, cname, cargs))
         return calls, " ".join(text_parts).strip()
 
-    raw1, err1 = _post_turn(messages)
+    raw1, err1, status1, retry1 = _post_turn(messages)
     if err1 or not isinstance(raw1, dict):
-        return {"ok": False, "stepsCompleted": 0, "latencyMs": int((time.time() - t_start) * 1000), "error": err1 or "empty_step1"}
+        out1: dict[str, Any] = {"ok": False, "stepsCompleted": 0, "latencyMs": int((time.time() - t_start) * 1000), "error": err1 or "empty_step1"}
+        if status1 is not None:
+            out1["httpStatus"] = status1
+            out1["retryAfterSec"] = retry1
+        return out1
     calls1, _txt1 = _parse_response(raw1)
     step1_call = next((c for c in calls1 if c[1] == "get_ticket_info"), None)
     if not step1_call:
@@ -1944,9 +2188,13 @@ def probe_agentic_multistep(
         })
         messages.append({"role": "tool", "tool_call_id": cid1, "content": tool1_result})
 
-    raw2, err2 = _post_turn(messages)
+    raw2, err2, status2, retry2 = _post_turn(messages)
     if err2 or not isinstance(raw2, dict):
-        return {"ok": False, "stepsCompleted": 1, "latencyMs": int((time.time() - t_start) * 1000), "error": err2 or "empty_step2"}
+        out2: dict[str, Any] = {"ok": False, "stepsCompleted": 1, "latencyMs": int((time.time() - t_start) * 1000), "error": err2 or "empty_step2"}
+        if status2 is not None:
+            out2["httpStatus"] = status2
+            out2["retryAfterSec"] = retry2
+        return out2
     calls2, _txt2 = _parse_response(raw2)
     if any(c[1] == "get_ticket_info" for c in calls2):
         return {"ok": False, "stepsCompleted": 1, "latencyMs": int((time.time() - t_start) * 1000), "error": "repeated_step1_tool"}
@@ -1973,9 +2221,13 @@ def probe_agentic_multistep(
         })
         messages.append({"role": "tool", "tool_call_id": cid2, "content": tool2_result})
 
-    raw3, err3 = _post_turn(messages)
+    raw3, err3, status3, retry3 = _post_turn(messages)
     if err3 or not isinstance(raw3, dict):
-        return {"ok": False, "stepsCompleted": 2, "latencyMs": int((time.time() - t_start) * 1000), "error": err3 or "empty_step3"}
+        out3: dict[str, Any] = {"ok": False, "stepsCompleted": 2, "latencyMs": int((time.time() - t_start) * 1000), "error": err3 or "empty_step3"}
+        if status3 is not None:
+            out3["httpStatus"] = status3
+            out3["retryAfterSec"] = retry3
+        return out3
     calls3, txt3 = _parse_response(raw3)
     if calls3:
         return {"ok": False, "stepsCompleted": 2, "latencyMs": int((time.time() - t_start) * 1000), "error": "step3_did_not_finish_tool_loop"}
@@ -2446,6 +2698,8 @@ def run_discover_and_eval(
     max_models: int = 150,
     force: bool = False,
     workers: int = 6,
+    sleep_fn: Callable[[float], None] | None = None,
+    clock_fn: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     bdir = buzz_dir or _resolve_buzz_dir()
     scratch = bdir / ".scratch"
@@ -2453,8 +2707,47 @@ def run_discover_and_eval(
     cp_path = scratch / "model-control-plane.json"
     report_path = scratch / "router-discovery-report.json"
 
+    now_ts = time.time()
+    now_iso = datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat()
+
     api_keys = load_api_keys(bdir)
     group_platforms = load_group_platforms(bdir)
+    group_policies = load_group_discovery_policies(bdir)
+    prev_deferred = _load_previous_deferred_groups(report_path)
+    active_deferred: dict[str, dict[str, Any]] = {}
+    for gid, dinfo in prev_deferred.items():
+        until_ts = float(dinfo.get("adiadoAteTs") or 0.0)
+        if until_ts > now_ts:
+            active_deferred[gid] = dinfo
+        elif 0.0 <= (now_ts - until_ts) < RECENT_429_WINDOW_SEC:
+            pol = dict(group_policies.get(gid) or {})
+            pol["min_interval_sec"] = max(float(pol.get("min_interval_sec") or 0.0), DEFAULT_FREE_TIER_INTERVAL_SEC)
+            if pol.get("max_models_per_run") is None:
+                pol["max_models_per_run"] = DEFAULT_FREE_TIER_MAX_MODELS
+            group_policies[gid] = pol
+
+    deferred_groups: dict[str, dict[str, Any]] = dict(active_deferred)
+    defer_lock = threading.Lock()
+
+    def _mark_group_rate_limited(gid: str, retry_after_sec: float | None, reason: str) -> dict[str, Any]:
+        if retry_after_sec is not None and math.isfinite(retry_after_sec) and retry_after_sec > 0:
+            defer_sec = max(60.0, float(retry_after_sec))
+        else:
+            defer_sec = DEFAULT_RATE_LIMIT_DEFER_SEC
+        until_ts = time.time() + defer_sec
+        until_iso = datetime.fromtimestamp(until_ts, tz=timezone.utc).isoformat()
+        rec = {
+            "provider": gid,
+            "adiado_ate": until_iso,
+            "adiadoAteTs": until_ts,
+            "reason": str(reason or "HTTP 429")[:140],
+        }
+        with defer_lock:
+            deferred_groups[gid] = rec
+        return rec
+
+    pacer = _GroupDiscoveryPacer(group_policies, clock_fn=clock_fn, sleep_fn=sleep_fn)
+
     blocked, vip, auto_overrides, auto_protect_anthropic, pol_raw = load_policy(scratch)
     usage_sample, nm_usage = load_nm_usage(scratch)
     prod_24h = load_prod_24h(scratch_dir=scratch)
@@ -2477,6 +2770,9 @@ def run_discover_and_eval(
         api_keys,
         upstream_base=upstream_base,
         group_platforms=group_platforms,
+        skip_groups=active_deferred,
+        before_group_request=pacer.wait_slot,
+        on_group_rate_limit=_mark_group_rate_limited,
     )
 
     active_candidates: list[dict[str, Any]] = []
@@ -2536,13 +2832,11 @@ def run_discover_and_eval(
                 break
         to_eval = interleaved
 
-    now_ts = time.time()
-    now_iso = datetime.now(timezone.utc).isoformat()
     evaluated_rows: list[dict[str, Any]] = []
     tested_now = 0
     reused_cached = 0
 
-    def _eval_one(cand: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    def _eval_one(cand: dict[str, Any]) -> tuple[dict[str, Any], bool, dict[str, Any] | None]:
         mid = cand["model"]
         ml = mid.lower()
         prov = cand["provider"]
@@ -2577,15 +2871,36 @@ def run_discover_and_eval(
                 row["evalScore"] = fresh_scores["geral"]
                 row["qualityScore"] = int(round(fresh_scores["geral"]))
                 row["eligibleForAuto"] = bool(row.get("evalApproved") and cand["policyState"] == "auto")
-                return row, False
+                return row, False, None
 
         key = api_keys.get(prov) or next(iter(api_keys.values()))
-        probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base)
-        multistep = (
-            probe_agentic_multistep(mid, prov, key, upstream_base=upstream_base, timeout=12.0)
-            if (probe["online"] and probe["toolCallOk"])
-            else {"ok": False, "stepsCompleted": 0, "latencyMs": 0, "error": probe["error"]}
-        )
+        before_req = lambda g=prov: pacer.wait_slot(g)
+        probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base, before_request=before_req)
+        rate_limit_hit: dict[str, Any] | None = None
+        if _is_rate_limit_result(probe):
+            rate_limit_hit = {
+                "retryAfterSec": probe.get("retryAfterSec"),
+                "reason": str(probe.get("error") or "HTTP 429"),
+            }
+            multistep = {"ok": False, "stepsCompleted": 0, "latencyMs": 0, "error": probe["error"]}
+        else:
+            multistep = (
+                probe_agentic_multistep(
+                    mid,
+                    prov,
+                    key,
+                    upstream_base=upstream_base,
+                    timeout=12.0,
+                    before_request=before_req,
+                )
+                if (probe["online"] and probe["toolCallOk"])
+                else {"ok": False, "stepsCompleted": 0, "latencyMs": 0, "error": probe["error"]}
+            )
+            if _is_rate_limit_result(multistep):
+                rate_limit_hit = {
+                    "retryAfterSec": multistep.get("retryAfterSec"),
+                    "reason": str(multistep.get("error") or "HTTP 429"),
+                }
         passed_probes = bool(probe["online"] and probe["toolCallOk"] and multistep["ok"])
 
         tier_scores = {
@@ -2629,17 +2944,54 @@ def run_discover_and_eval(
             "testedAt": now_iso,
             "testedAtTs": now_ts,
         }
-        return row, True
+        return row, True, rate_limit_hit
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(6, workers))) as pool:
-        futs = [pool.submit(_eval_one, c) for c in to_eval]
-        for fut in concurrent.futures.as_completed(futs):
-            row, was_tested = fut.result()
-            evaluated_rows.append(row)
+    by_group_eval: dict[str, list[dict[str, Any]]] = {}
+    for cand in to_eval:
+        by_group_eval.setdefault(cand["provider"], []).append(cand)
+
+    def _eval_group(gid: str, cands: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
+        with defer_lock:
+            if gid in deferred_groups:
+                return []
+        pol = group_policies.get(gid) or {}
+        max_live = pol.get("max_models_per_run")
+        live_tested = 0
+        group_out: list[tuple[dict[str, Any], bool]] = []
+        for cand in cands:
+            with defer_lock:
+                if gid in deferred_groups:
+                    break
+            ml = cand["model"].lower()
+            prev = prev_models.get(ml)
+            is_cached = bool(
+                not force
+                and prev
+                and prev.get("evalApproved")
+                and prev.get("online")
+                and (now_ts - float(prev.get("testedAtTs") or 0) < 21600)
+            )
+            if not is_cached and max_live is not None and live_tested >= int(max_live):
+                break
+            row, was_tested, rate_limit_hit = _eval_one(cand)
+            group_out.append((row, was_tested))
             if was_tested:
-                tested_now += 1
-            else:
-                reused_cached += 1
+                live_tested += 1
+            if rate_limit_hit is not None:
+                _mark_group_rate_limited(gid, rate_limit_hit.get("retryAfterSec"), str(rate_limit_hit.get("reason") or "HTTP 429"))
+                break
+        return group_out
+
+    max_group_workers = max(1, min(6, workers, len(by_group_eval) or 1))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_group_workers) as pool:
+        futs = [pool.submit(_eval_group, gid, cands) for gid, cands in by_group_eval.items()]
+        for fut in concurrent.futures.as_completed(futs):
+            for row, was_tested in fut.result():
+                evaluated_rows.append(row)
+                if was_tested:
+                    tested_now += 1
+                else:
+                    reused_cached += 1
 
     # Mescla modelos avaliados com anteriores aprovados que ainda não estejam bloqueados
     merged_by_model: dict[str, dict[str, Any]] = {}
@@ -2711,6 +3063,12 @@ def run_discover_and_eval(
         approved_by_prov[p] = approved_by_prov.get(p, 0) + 1
     for gid, info in api_summary.items():
         info["approvedCount"] = approved_by_prov.get(gid, 0)
+        if gid in deferred_groups:
+            dinfo = deferred_groups[gid]
+            info["rateLimited"] = True
+            info["adiado_ate"] = dinfo.get("adiado_ate")
+            info["adiadoAteTs"] = dinfo.get("adiadoAteTs")
+            info["rateLimitReason"] = dinfo.get("reason") or "HTTP 429"
 
     tls_apis = [info for info in api_summary.values() if info.get("error") == "tls"]
     has_tls_error = len(tls_apis) > 0
@@ -2733,6 +3091,7 @@ def run_discover_and_eval(
         "skippedDisabled": skipped_disabled,
         "skippedGarbage": skipped_garbage,
         "apis": list(api_summary.values()),
+        "deferredGroups": deferred_groups,
         "tierCounts": {k: len(v) for k, v in tier_groups.items()},
         "topApprovedAuto": [
             {"model": r["model"], "provider": r["provider"], "score": r["evalScore"], "latencyMs": r["latencyMs"]}
