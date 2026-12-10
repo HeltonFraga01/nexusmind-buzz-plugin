@@ -8,6 +8,7 @@ import type { Context } from "@buzz/author";
 import { resolveHostUI, type HostUIRegistry } from "../ui/host-ui";
 import { formatRelativeAge, toEpochMs } from "../ui/DataAge";
 import { createTrendAreaChartComponent } from "../ui/TrendAreaChart";
+import { renderHorizontalBar } from "../ui/HorizontalBar";
 import { UNATTRIBUTED_AGENT } from "../services/usage-by-agent";
 import {
   formatBlockErrorMessage,
@@ -1098,14 +1099,12 @@ export function createOverviewTabComponent(ctx: Context) {
                     h("span", { className: "ov-bar-sub" }, item.subtitle)
                   )
                 ),
-                h(
-                  "div",
-                  { className: "ov-bar-track" },
-                  h("div", {
-                    className: "ov-bar-fill",
-                    style: { width: `${barPct.toFixed(1)}%` },
-                  })
-                )
+                renderHorizontalBar(React, {
+                  pct: barPct,
+                  minVisiblePct: item.costUsd > 0 ? 3 : 0,
+                  tone: "accent",
+                  className: "ov-bar-track",
+                })
               );
             })
           )
@@ -1271,14 +1270,12 @@ export function createOverviewTabComponent(ctx: Context) {
                     )
                   )
                 ),
-                h(
-                  "div",
-                  { className: "ov-bar-track" },
-                  h("div", {
-                    className: "ov-bar-fill",
-                    style: { width: `${pct.toFixed(1)}%` },
-                  })
-                )
+                renderHorizontalBar(React, {
+                  pct,
+                  minVisiblePct: ag.actual_cost > 0 ? 3 : 0,
+                  tone: "accent",
+                  className: "ov-bar-track",
+                })
               );
             })
           )

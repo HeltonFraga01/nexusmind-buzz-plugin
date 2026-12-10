@@ -77,6 +77,33 @@ export function renderGatewayHealthPill(React: any, health: GatewayHealthInfo) {
   );
 }
 
+export function renderNexusMindLogo(
+  React: any,
+  opts: { size?: number; className?: string } = {}
+) {
+  const h = React.createElement;
+  const size = opts.size ?? 16;
+  return h(
+    "svg",
+    {
+      className: opts.className ? `nm-brand-svg ${opts.className}` : "nm-brand-svg",
+      viewBox: "0 0 24 24",
+      width: size,
+      height: size,
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": "true",
+      "data-nm-brand-logo": "true",
+    },
+    h("path", { d: "M5 18V6l14 12V6" }),
+    h("circle", { cx: 5, cy: 6, r: 1.6, fill: "currentColor", stroke: "none" }),
+    h("circle", { cx: 19, cy: 18, r: 1.6, fill: "currentColor", stroke: "none" })
+  );
+}
+
 export interface AppShellTab<Value extends string = string> {
   id: Value;
   label: string;
@@ -93,6 +120,7 @@ export interface AppShellProps<Value extends string = string> {
   onTabChange: (tab: Value) => void;
   tabVariant?: "navigation" | "segmented";
   tabsStyle?: "v3" | "host";
+  headerStyle?: "v3" | "host";
   headerVariant?: "default" | "compact" | "card";
   navLabel?: string;
   actions?: any;
@@ -106,6 +134,7 @@ export function renderAppShell<Value extends string = string>(React: any, props:
   const HostPanelHeader = props.hostUI?.PanelHeader;
   const HostTabs = props.hostUI?.Tabs;
   const tabVariant = props.tabVariant ?? "segmented";
+  const useHostHeader = typeof HostPanelHeader === "function" && props.headerStyle !== "v3";
   const useHostTabs = typeof HostTabs === "function" && props.tabsStyle !== "v3";
 
   const tabsItems: HostUITabItem<Value>[] = props.tabs.map((t) => ({
@@ -153,32 +182,36 @@ export function renderAppShell<Value extends string = string>(React: any, props:
 
   const titleNode = h(
     "span",
-    { className: "nm-brand" },
+    { className: "nm-brand", "data-nm-brand": "true" },
     props.icon ? h("span", { className: "nm-brand-mark", "aria-hidden": "true" }, props.icon) : null,
     h("span", { className: "nm-shell-title" }, props.title),
     props.statusBadge ?? null
   );
 
-  // T160: NUNCA passar `navigation` ao PanelHeader do host (senão a marca some).
-  const headerNode =
-    typeof HostPanelHeader === "function"
-      ? h(HostPanelHeader, {
-          title: titleNode,
-          actions: props.actions,
-          variant: props.headerVariant ?? "default",
-        })
-      : h(
-          "header",
-          { className: "nm-shell-header nm-top", "data-shell-mode": "fallback" },
-          h(
-            "div",
-            { className: "nm-brand" },
-            props.icon ? h("span", { className: "nm-brand-mark", "aria-hidden": "true" }, props.icon) : null,
-            h("h1", { className: "nm-shell-title" }, props.title),
-            props.statusBadge ?? null
-          ),
-          props.actions ? h("div", { className: "nm-shell-actions" }, props.actions) : null
-        );
+  // T160/T207: com headerStyle="v3", renderiza cabeçalho próprio (tokens do host)
+  // para garantir logo + "NexusMind" + saúde sempre visíveis à esquerda ao lado das ações.
+  const headerNode = useHostHeader
+    ? h(HostPanelHeader, {
+        title: titleNode,
+        actions: props.actions,
+        variant: props.headerVariant ?? "default",
+      })
+    : h(
+        "header",
+        {
+          className: "nm-shell-header nm-top",
+          "data-shell-mode": props.headerStyle === "v3" ? "v3" : "fallback",
+          "data-nm-header": "true",
+        },
+        h(
+          "div",
+          { className: "nm-brand", "data-nm-brand": "true" },
+          props.icon ? h("span", { className: "nm-brand-mark", "aria-hidden": "true" }, props.icon) : null,
+          h("h1", { className: "nm-shell-title" }, props.title),
+          props.statusBadge ?? null
+        ),
+        props.actions ? h("div", { className: "nm-shell-actions" }, props.actions) : null
+      );
 
   const navWrapNode = useHostTabs
     ? h("div", { className: "nm-shell-nav-wrap" }, navigationNode)
@@ -188,7 +221,7 @@ export function renderAppShell<Value extends string = string>(React: any, props:
     "div",
     {
       className: "nm-shell",
-      "data-host-ui-header": typeof HostPanelHeader === "function" ? "true" : "false",
+      "data-host-ui-header": useHostHeader ? "true" : "false",
       "data-host-ui-tabs": useHostTabs ? "true" : "false",
     },
     headerNode,

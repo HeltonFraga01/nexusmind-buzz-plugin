@@ -49,6 +49,7 @@ import {
 } from "../ui/IconAction";
 import { formatRelativeAge, toEpochMs } from "../ui/DataAge";
 import { resolveHostUI, type HostUIRegistry } from "../ui/host-ui";
+import { renderHorizontalBar, type HorizontalBarTone } from "../ui/HorizontalBar";
 import type { ModelCatalogSnapshot } from "../services/model-catalog";
 
 export const CONTROL_PLANE_CACHE_KEY = "nexusmind_routing_control_plane_cache_v1";
@@ -1909,24 +1910,14 @@ export function createModelRankingTabComponent(
                     }),
                     h("span", { className: "rt-model-bar-name" }, m.displayName)
                   ),
-                  h(
-                    "div",
-                    {
-                      className: "rt-track-wrap",
-                      title: `Nota ${fmtScorePtBr(m.score)} (limiar de aprovação: ${MODEL_RANKING_APPROVAL_THRESHOLD})`,
-                    },
-                    h("div", { className: "rt-track-approved-zone", "aria-hidden": "true" }),
-                    h("div", {
-                      className: "rt-track-threshold",
-                      "data-threshold-marker": String(MODEL_RANKING_APPROVAL_THRESHOLD),
-                      "aria-hidden": "true",
-                    }),
-                    h("div", {
-                      className: "rt-track-fill",
-                      "data-tone": tone,
-                      style: { width: `${Math.max(3, Math.min(100, m.score))}%` },
-                    })
-                  ),
+                  renderHorizontalBar(React, {
+                    pct: m.score,
+                    minVisiblePct: 3,
+                    tone: tone as HorizontalBarTone,
+                    thresholdPct: MODEL_RANKING_APPROVAL_THRESHOLD,
+                    title: `Nota ${fmtScorePtBr(m.score)} (limiar de aprovação: ${MODEL_RANKING_APPROVAL_THRESHOLD})`,
+                    className: "rt-track-wrap",
+                  }),
                   h("span", { className: "rt-bar-score" }, fmtScorePtBr(m.score)),
                   h("span", { className: "rt-bar-lat" }, fmtMs(m.latencyMs))
                 );
@@ -2025,15 +2016,13 @@ export function createModelRankingTabComponent(
                       h("span", null, fmtMs(p.avgLatencyMs))
                     )
                   ),
-                  h(
-                    "div",
-                    { className: "rt-track-wrap", title: `${p.approved} de ${p.total} aprovados (${pct}%)` },
-                    h("div", {
-                      className: "rt-track-fill",
-                      "data-tone": barTone,
-                      style: { width: `${Math.max(pct > 0 ? 4 : 0, pct)}%` },
-                    })
-                  )
+                  renderHorizontalBar(React, {
+                    pct,
+                    minVisiblePct: pct > 0 ? 4 : 0,
+                    tone: barTone as HorizontalBarTone,
+                    title: `${p.approved} de ${p.total} aprovados (${pct}%)`,
+                    className: "rt-track-wrap",
+                  })
                 );
               })
             ),

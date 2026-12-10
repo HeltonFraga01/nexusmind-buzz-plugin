@@ -8,6 +8,7 @@
 
 import type { Context } from "@buzz/author";
 import type { QualityProbeResult } from "../services/quality-bench";
+import { renderHorizontalBar } from "../ui/HorizontalBar";
 import {
   CHANNEL_MONITOR_RANGES,
   type ChannelMonitorBundle,
@@ -701,29 +702,13 @@ export function createQualityTabComponent(ctx: Context) {
                       h(
                         "div",
                         { style: { display: "flex", alignItems: "center", gap: "8px" } },
-                        h(
-                          "div",
-                          {
-                            "data-quality-score-bar": "true",
-                            style: {
-                              width: "64px",
-                              height: "5px",
-                              borderRadius: "999px",
-                              backgroundColor: "var(--surface-inset)",
-                              overflow: "hidden",
-                              flexShrink: 0,
-                            },
-                          },
-                          barScore !== null &&
-                            h("div", {
-                              style: {
-                                width: `${Math.max(4, barScore)}%`,
-                                height: "100%",
-                                borderRadius: "999px",
-                                backgroundColor: toneColor(barTone),
-                              },
-                            })
-                        ),
+                        renderHorizontalBar(React, {
+                          pct: barScore ?? 0,
+                          minVisiblePct: barScore !== null && barScore > 0 ? 4 : 0,
+                          tone: barTone === "error" ? "danger" : barTone,
+                          style: { width: "64px", flexShrink: 0 },
+                          dataAttrs: { "data-quality-score-bar": "true" },
+                        }),
                         h(
                           "span",
                           { style: { fontSize: "11.5px", fontWeight: 600, color: "var(--text-primary)" } },

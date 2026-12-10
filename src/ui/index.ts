@@ -7,6 +7,7 @@ export {
 } from "./host-ui";
 export {
   renderAppShell,
+  renderNexusMindLogo,
   deriveGatewayHealth,
   renderGatewayHealthPill,
   type AppShellProps,
@@ -47,6 +48,12 @@ export {
   type BarListProps,
   type BarListItem,
 } from "./Charts";
+export {
+  renderHorizontalBar,
+  resolveHorizontalBarPct,
+  type HorizontalBarProps,
+  type HorizontalBarTone,
+} from "./HorizontalBar";
 export {
   createTrendAreaChartComponent,
   nextTrendGradientId,

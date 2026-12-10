@@ -308,7 +308,7 @@ test("T146: KpiTile, MetricChip, StatusBorder, Charts (SVG puro), EmptyState e S
       { label: "tier/fast", value: 36, valueLabel: "36%", tone: "ok" },
     ],
   });
-  assert.ok(collectNodes(bar).some((n) => n.type === "svg"));
+  assert.ok(collectNodes(bar).some((n) => n.props?.["data-nm-hbar"] === "true"));
   assert.ok(collectText(bar).includes("tier/code"));
 
   // EmptyState (fallback + ctx.ui.EmptyState)

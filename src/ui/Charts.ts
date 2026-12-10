@@ -1,3 +1,5 @@
+import { renderHorizontalBar } from "./HorizontalBar";
+
 export type ChartTone = "accent" | "ok" | "warn" | "danger" | "info";
 
 function toneToStrokeVar(tone: ChartTone = "accent"): string {
@@ -280,7 +282,6 @@ export function renderBarList(React: any, props: BarListProps) {
     },
     items.map((item, idx) => {
       const pct = Math.max(0, Math.min(100, (Math.max(0, item.value) / computedMax) * 100));
-      const fill = toneToStrokeVar(item.tone);
       return h(
         "div",
         {
@@ -330,32 +331,11 @@ export function renderBarList(React: any, props: BarListProps) {
               : null
           )
         ),
-        h(
-          "svg",
-          {
-            viewBox: "0 0 100 6",
-            width: "100%",
-            height: 6,
-            preserveAspectRatio: "none",
-            "aria-hidden": "true",
-          },
-          h("rect", {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 6,
-            rx: 3,
-            fill: "var(--nm-surface)",
-          }),
-          h("rect", {
-            x: 0,
-            y: 0,
-            width: Number(pct.toFixed(2)),
-            height: 6,
-            rx: 3,
-            fill,
-          })
-        )
+        renderHorizontalBar(React, {
+          pct,
+          tone: item.tone ?? "accent",
+          minVisiblePct: item.value > 0 ? 2 : 0,
+        })
       );
     })
   );
