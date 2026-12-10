@@ -10,6 +10,8 @@
 //  - user_get_usage_stats (query: start_date, end_date, ...)
 //  - user_list_usage (query: page, page_size <= 100, start_date, end_date, ...)
 //  - user_list_api_keys (query: page, page_size <= 100, ...)
+//  - user_reveal_api_key (id: number) — T216a/T216b (sempre sem cache)
+//  - user_create_api_key (idempotency_key, body: { name, group_id, ... }) — T216b (sempre sem cache)
 //  - user_list_groups
 //  - user_get_platform_quotas
 //  - user_get_model_catalog (query: if_none_match)
@@ -17,6 +19,7 @@
 
 import {
   type ApiKeyDto,
+  type CreateApiKeyRequestDto,
   type DashboardTrendResponseDto,
   type HostRequestOptions,
   type HostRequestResponse,
@@ -234,6 +237,8 @@ export function isMcpToolNotFoundError(
     lower.includes("tool not found") ||
     lower.includes("method not found") ||
     lower.includes("not found: user_get_model_catalog") ||
+    lower.includes("not found: user_reveal_api_key") ||
+    (lower.includes("user_reveal_api_key") && lower.includes("not found")) ||
     lower.includes("unrecognized tool") ||
     lower.includes("unsupported tool")
   );
@@ -1083,7 +1088,7 @@ export function createNexusMindMcpClient(
       );
     },
 
-    /** 5. user_list_api_keys */
+    /** 5. user_list_api_keys (sanitiza eventuais segredos antes de cachear em localStorage) */
     listApiKeys: (
       params: { page?: number; page_size?: number; search?: string; status?: string; group_id?: number } = {},
       opts?: { bypassCache?: boolean }
@@ -1103,7 +1108,7 @@ export function createNexusMindMcpClient(
           cacheKey: `api_keys:${JSON.stringify(query)}`,
           bypassCache: opts?.bypassCache,
           transform: (raw) => {
-            const items: ApiKeyDto[] = Array.isArray(raw)
+            const rawItems: ApiKeyDto[] = Array.isArray(raw)
               ? raw
               : Array.isArray(raw?.items)
               ? raw.items
@@ -1112,6 +1117,12 @@ export function createNexusMindMcpClient(
               : Array.isArray(raw?.data)
               ? raw.data
               : [];
+            // T216b: nunca persistir campo `key` (segredo) no cache de localStorage
+            const items: ApiKeyDto[] = rawItems.map((item) => {
+              if (!item || typeof item !== "object") return item;
+              const { key: _omittedSecret, ...safeItem } = item as any;
+              return safeItem as ApiKeyDto;
+            });
             const total = toFiniteNumber(raw?.total, items.length);
             const pageSizeNum = toFiniteNumber(raw?.page_size, safePageSize) || safePageSize;
             return {
@@ -1123,6 +1134,45 @@ export function createNexusMindMcpClient(
             };
           },
           isEmpty: (d) => !Array.isArray(d.items) || d.items.length === 0,
+        }
+      );
+    },
+
+    /** 5b. user_reveal_api_key (T216a/T216b: revela o segredo de uma chave ativa — NUNCA cacheado) */
+    revealApiKey: (id: number): Promise<ResourceState<ApiKeyDto>> => {
+      const numericId = Math.floor(Number(id));
+      return callTool<ApiKeyDto>(
+        "user_reveal_api_key",
+        { id: numericId },
+        {
+          bypassCache: true,
+        }
+      );
+    },
+
+    /** 5c. user_create_api_key (T216b: cria chave para um grupo via MCP — NUNCA cacheado) */
+    createApiKey: (
+      payload: CreateApiKeyRequestDto,
+      opts?: { idempotencyKey?: string }
+    ): Promise<ResourceState<ApiKeyDto>> => {
+      const groupPart = typeof payload.group_id === "number" ? `g${payload.group_id}` : "g0";
+      const randomPart = Math.random().toString(36).slice(2, 10);
+      const idempotencyKey =
+        (opts?.idempotencyKey && opts.idempotencyKey.trim()) ||
+        `buzz-key-${groupPart}-${nowFn()}-${randomPart}`;
+      const body = cleanQueryObject({
+        name: payload.name,
+        group_id: payload.group_id,
+        quota: payload.quota,
+        expires_in_days: payload.expires_in_days,
+        ip_whitelist: payload.ip_whitelist,
+        ip_blacklist: payload.ip_blacklist,
+      });
+      return callTool<ApiKeyDto>(
+        "user_create_api_key",
+        { idempotency_key: idempotencyKey, body },
+        {
+          bypassCache: true,
         }
       );
     },
