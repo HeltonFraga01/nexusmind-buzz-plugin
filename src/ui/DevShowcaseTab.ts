@@ -159,7 +159,7 @@ export function createDevShowcaseTabComponent(React: any) {
             })
           ),
 
-      // 2. MetricChips + StatusBorder (Hermes LED)
+      // 2. MetricChips + StatusBorder (LED)
       h(
         "div",
         { className: "nm-showcase-grid" },

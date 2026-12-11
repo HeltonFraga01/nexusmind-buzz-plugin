@@ -276,7 +276,7 @@ test("T146: KpiTile, MetricChip, StatusBorder, Charts (SVG puro), EmptyState e S
   assert.equal(chipSuc.props["data-tone"], "ok");
   assert.equal(chipCost.props["data-kind"], "cost");
 
-  // StatusBorder (4 estados Hermes-inspired)
+  // StatusBorder (4 estados LED)
   for (const status of ["ok", "degraded", "failover", "idle"]) {
     const sb = mod.renderStatusBorder(React, {
       status,

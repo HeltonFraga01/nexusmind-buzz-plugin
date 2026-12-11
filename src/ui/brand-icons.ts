@@ -39,7 +39,6 @@ export interface HostBrandIconsRegistry {
   kimi?: any;
   goose?: any;
   pi?: any;
-  hermes?: any;
   builderlab?: any;
   foundNames: string[];
 }
@@ -56,7 +55,6 @@ const HOST_ICON_CANDIDATE_KEYS: Array<{
   { brand: "kimi", keys: ["KimiLogoIcon", "KimiLogoArtwork", "KimiIcon", "kimi"] },
   { brand: "goose", keys: ["GooseLogoIcon", "GooseLogoArtwork", "goose"] },
   { brand: "pi", keys: ["PiLogoIcon", "PiLogoArtwork", "pi"] },
-  { brand: "hermes", keys: ["HermesLogoArtwork", "HermesLogoIcon", "hermes"] },
   { brand: "builderlab", keys: ["BuilderlabLogoIcon", "BuilderlabLogoArtwork", "builderlab"] },
 ];
 

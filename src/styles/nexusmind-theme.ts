@@ -510,7 +510,7 @@ export const NEXUSMIND_THEME_CSS = `
   font-variant-numeric: tabular-nums;
 }
 
-/* ── StatusBorder (borda LED sutil inspirada no Hermes) ──────────────────── */
+/* ── StatusBorder (borda LED sutil) ──────────────────────────────────────── */
 .nm-status-border {
   position: relative;
   border-radius: var(--nm-radius-card);
