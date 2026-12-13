@@ -461,7 +461,7 @@ def is_retriable_error(status: int, body_text: str) -> bool:
     ):
         return True
     if status == 400:
-        if any(k in low for k in ("tool calling", "no target in combo", "not supported", "unsupported model")):
+        if any(k in low for k in ("tool calling", "no target in combo", "not supported", "unsupported model", "degraded function")):
             return True
     return False
 
