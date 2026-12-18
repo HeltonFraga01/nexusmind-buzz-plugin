@@ -339,6 +339,12 @@ AUTO_TIER_SCORE_KEY: dict[str, str] = {
 }
 MIN_MODELS_PER_AUTO_TIER = 2
 
+# Aprovação por tier (ROTEADOR-APROVACAO-POR-TIER): usa a melhor nota entre
+# tier2_balanced, tier3_frontier e reasoning (nunca a nota geral sozinha).
+TIER_APPROVAL_KEYS: tuple[str, ...] = ("tier2_balanced", "tier3_frontier", "reasoning")
+APROVAL_TIER_FLOOR = 70.0
+MIN_TIER_SCORE_FOR_LADDER = 70.0
+
 _INFRA_QUARANTINE_MARKERS = (
     "http 400",
     "http 401",
@@ -2125,6 +2131,23 @@ def score_for_tier(
     return round(max(0.0, min(99.5, score)), 1)
 
 
+def _tier_approval_score(tier_scores: dict[str, float]) -> float:
+    """Nota de aprovação: a melhor nota entre tier2_balanced, tier3_frontier e reasoning."""
+    return max(float(tier_scores.get(k) or 0.0) for k in TIER_APPROVAL_KEYS)
+
+
+def modelo_aprovado_por_tier(
+    passed_probes: bool, tier_scores: dict[str, float]
+) -> tuple[bool, float]:
+    """Regra única de aprovação (falha fechada), usada pela descoberta e pelo qualify_single_model.
+
+    Aprova somente se passou nas duas provas E a melhor nota de tier (tier2_balanced,
+    tier3_frontier ou reasoning) for >= 70. A nota geral sozinha nunca aprova.
+    """
+    score = _tier_approval_score(tier_scores)
+    return bool(passed_probes and score >= APROVAL_TIER_FLOOR), score
+
+
 def _interleave_by_provider(rows: list[dict[str, Any]], tier_key: str, limit: int = 5) -> list[dict[str, Any]]:
     ranked = sorted(
         rows,
@@ -2224,7 +2247,11 @@ def _build_diverse_tier_ladders(
     used_families: set[str] = set()
 
     def _pick_tier(pool: list[dict[str, Any]], tier_key: str, limit: int = 5) -> list[dict[str, Any]]:
-        ladder = _interleave_by_provider(pool, tier_key, limit=max(limit * 3, 15))
+        eligible = [
+            r for r in pool
+            if float((r.get("tierScores") or {}).get(tier_key, r.get("evalScore", 0)) or 0.0) >= MIN_TIER_SCORE_FOR_LADDER
+        ]
+        ladder = _interleave_by_provider(eligible, tier_key, limit=max(limit * 3, 15))
         if not ladder:
             return []
         top_score = float(ladder[0].get("score") or 0)
@@ -2592,8 +2619,8 @@ def run_discover_and_eval(
                     for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
                 }
                 row["tierScores"] = fresh_scores
-                row["evalScore"] = fresh_scores["geral"]
-                row["qualityScore"] = int(round(fresh_scores["geral"]))
+                row["evalScore"] = _tier_approval_score(fresh_scores)
+                row["qualityScore"] = int(round(row["evalScore"]))
                 row["eligibleForAuto"] = bool(row.get("evalApproved") and cand["policyState"] == "auto")
                 return row, False
 
@@ -2624,8 +2651,7 @@ def run_discover_and_eval(
             ) if passed_probes else 0.0
             for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
         }
-        eval_score = tier_scores["geral"]
-        approved = bool(passed_probes and eval_score >= 70.0)
+        approved, eval_score = modelo_aprovado_por_tier(passed_probes, tier_scores)
         probe_err = probe["error"] or (None if multistep["ok"] else f"multistep_probe_failed: {multistep['error']}")
         row = {
             "model": mid,
@@ -2855,8 +2881,7 @@ def qualify_single_model(
         ) if passed_probes else 0.0
         for t in ("geral", "tier1_fast", "tier2_balanced", "tier3_frontier", "reasoning", "decision")
     }
-    eval_score = tier_scores["geral"]
-    approved = bool(passed_probes and eval_score >= 70.0)
+    approved, eval_score = modelo_aprovado_por_tier(passed_probes, tier_scores)
     probe_err = probe["error"] or (None if multistep["ok"] else f"multistep_probe_failed: {multistep['error']}")
     if not approved and not probe_err:
         probe_err = f"score_below_threshold ({eval_score:.1f} < 70.0)"
