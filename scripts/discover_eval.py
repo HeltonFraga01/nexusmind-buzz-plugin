@@ -158,6 +158,22 @@ def is_free_model(model_id: str) -> bool:
     return ":free" in m or "-free" in m or "/free" in m or m.endswith("free")
 
 
+_EVAL_TIMEOUT_DEFAULT_SEC = 90.0
+
+
+def _eval_timeout(timeout: float | None = None) -> float:
+    """Tempo de espera único do eval (padrão 90 s), sobrescrito por NEXUSMIND_EVAL_TIMEOUT_SEC."""
+    if timeout is not None:
+        try:
+            return float(timeout)
+        except (TypeError, ValueError):
+            pass
+    try:
+        return float(os.environ.get("NEXUSMIND_EVAL_TIMEOUT_SEC", _EVAL_TIMEOUT_DEFAULT_SEC))
+    except (TypeError, ValueError):
+        return _EVAL_TIMEOUT_DEFAULT_SEC
+
+
 def _read_union_auth_keys(buzz_dir: Path, pi_dir: Path | None = None) -> dict[str, str]:
     """Lê a UNIÃO de chaves `nexusmind_*` na precedência documentada (T214):
     PI_CODING_AGENT_DIR|~/.pi/agent/auth.json > buzz_dir/.pi/auth.json > buzz_dir/.pi/agent/auth.json.
@@ -1657,9 +1673,10 @@ def probe_tool_calling(
     provider_id: str,
     api_key: str,
     upstream_base: str = UPSTREAM_BASE,
-    timeout: float = 12.0,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Sonda rápida e real de Tool-Calling + Schema JSON (1 chamada por modelo)."""
+    timeout = _eval_timeout(timeout)
     is_anth = provider_id == "nexusmind_anthropic"
     url = f"{upstream_base.rstrip('/')}{'/v1/messages' if is_anth else '/v1/chat/completions'}"
     headers = {"Content-Type": "application/json", "User-Agent": "NexusMindDiscoveryEval/2.0"}
@@ -1790,12 +1807,12 @@ def probe_agentic_multistep(
     provider_id: str,
     api_key: str,
     upstream_base: str = UPSTREAM_BASE,
-    timeout: float = 12.0,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
-    """Sonda agêntica curta de 3 passos (2 tools encadeadas + resposta final em texto, timeout <= 12s/chamada)."""
+    """Sonda agêntica curta de 3 passos (2 tools encadeadas + resposta final em texto)."""
+    timeout = _eval_timeout(timeout)
     is_anth = provider_id == "nexusmind_anthropic"
     url = f"{upstream_base.rstrip('/')}{'/v1/messages' if is_anth else '/v1/chat/completions'}"
-    call_timeout = min(float(timeout), 12.0)
     headers = {"Content-Type": "application/json", "User-Agent": "NexusMindDiscoveryEval/2.0"}
     if is_anth:
         headers.update({
@@ -1878,7 +1895,7 @@ def probe_agentic_multistep(
             body["tool_choice"] = "auto"
         try:
             req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=call_timeout, context=ctx_ssl) as resp:
+            with urllib.request.urlopen(req, timeout=float(timeout), context=ctx_ssl) as resp:
                 return json.loads(resp.read().decode("utf-8")), None
         except urllib.error.HTTPError as err:
             err_txt = ""
@@ -2446,6 +2463,7 @@ def run_discover_and_eval(
     max_models: int = 150,
     force: bool = False,
     workers: int = 6,
+    probe_timeout: float | None = None,
 ) -> dict[str, Any]:
     bdir = buzz_dir or _resolve_buzz_dir()
     scratch = bdir / ".scratch"
@@ -2580,19 +2598,24 @@ def run_discover_and_eval(
                 return row, False
 
         key = api_keys.get(prov) or next(iter(api_keys.values()))
-        probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base)
+        timeout = _eval_timeout(probe_timeout)
+        probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base, timeout=timeout)
         multistep = (
-            probe_agentic_multistep(mid, prov, key, upstream_base=upstream_base, timeout=12.0)
+            probe_agentic_multistep(mid, prov, key, upstream_base=upstream_base, timeout=timeout)
             if (probe["online"] and probe["toolCallOk"])
             else {"ok": False, "stepsCompleted": 0, "latencyMs": 0, "error": probe["error"]}
         )
         passed_probes = bool(probe["online"] and probe["toolCallOk"] and multistep["ok"])
 
+        speed_latency_ms = probe["latencyMs"]
+        if multistep["ok"] and isinstance(multistep.get("latencyMs"), (int, float)) and multistep["latencyMs"] > 0:
+            speed_latency_ms = max(speed_latency_ms, int(multistep["latencyMs"] / 3.0))
+
         tier_scores = {
             t: score_for_tier(
                 mid,
                 t,
-                probe["latencyMs"],
+                speed_latency_ms,
                 calls,
                 prod_pct,
                 loops_24h=loops_24h,
@@ -2762,12 +2785,13 @@ def qualify_single_model(
     provider_id: str,
     buzz_dir: Path | None = None,
     upstream_base: str = UPSTREAM_BASE,
-    timeout: float = 15.0,
+    timeout: float | None = None,
     key_override: str | None = None,
 ) -> dict[str, Any]:
     """Roda teste real de qualificação (Tool-Calling + Sonda Agêntica 3-passos + Score >= 70) em 1 modelo
     e atualiza atomicamente model-control-plane.json + tierFallbackGroups + router-discovery-report.json.
     """
+    timeout = _eval_timeout(timeout)
     mid = (model_id or "").strip()
     if not mid:
         return {"ok": False, "error": "model_id vazio"}
@@ -2804,7 +2828,7 @@ def qualify_single_model(
 
     probe = probe_tool_calling(mid, prov, key, upstream_base=upstream_base, timeout=timeout)
     multistep = (
-        probe_agentic_multistep(mid, prov, key, upstream_base=upstream_base, timeout=min(timeout, 12.0))
+        probe_agentic_multistep(mid, prov, key, upstream_base=upstream_base, timeout=timeout)
         if (probe["online"] and probe["toolCallOk"])
         else {"ok": False, "stepsCompleted": 0, "latencyMs": 0, "error": probe["error"]}
     )
@@ -2814,11 +2838,15 @@ def qualify_single_model(
     prod_pct = prod.get("successRate24hPct")
     t24 = telemetry_24h.get(ml) or {}
 
+    speed_latency_ms = probe["latencyMs"]
+    if multistep["ok"] and isinstance(multistep.get("latencyMs"), (int, float)) and multistep["latencyMs"] > 0:
+        speed_latency_ms = max(speed_latency_ms, int(multistep["latencyMs"] / 3.0))
+
     tier_scores = {
         t: score_for_tier(
             mid,
             t,
-            probe["latencyMs"],
+            speed_latency_ms,
             calls,
             prod_pct,
             loops_24h=int(loop_counts_24h.get(ml, 0)),
@@ -2975,6 +3003,7 @@ def main() -> int:
     parser.add_argument("--max-models", type=int, default=80, help="Máximo de modelos ativos para testar (0 = todos)")
     parser.add_argument("--force", action="store_true", help="Ignora cache de 6h e retesta todos os candidatos")
     parser.add_argument("--workers", type=int, default=4, help="Concorrência máxima de sondas (default: 4)")
+    parser.add_argument("--probe-timeout", type=float, default=None, help="Tempo de espera das sondas em segundos (default: 90, ou NEXUSMIND_EVAL_TIMEOUT_SEC)")
     parser.add_argument("--qualify-model", nargs=2, metavar=("MODEL", "PROVIDER"), help="Qualifica um único modelo para os Tiers")
     parser.add_argument("--purge-stalled-quarantine", action="store_true", help="Remove entradas STALLED_THINKING puras da quarentena (dry-run por padrão)")
     parser.add_argument("--apply", action="store_true", help="Aplica de fato a migração --purge-stalled-quarantine")
@@ -2986,11 +3015,15 @@ def main() -> int:
         return 0 if res.get("ok") else 1
 
     if args.qualify_model:
-        res = qualify_single_model(args.qualify_model[0], args.qualify_model[1])
+        res = qualify_single_model(
+            args.qualify_model[0], args.qualify_model[1], timeout=args.probe_timeout
+        )
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res.get("ok") else 1
 
-    res = run_discover_and_eval(max_models=args.max_models, force=args.force, workers=args.workers)
+    res = run_discover_and_eval(
+        max_models=args.max_models, force=args.force, workers=args.workers, probe_timeout=args.probe_timeout
+    )
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0 if res.get("ok", True) else 1
 
